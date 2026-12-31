@@ -51,10 +51,19 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
 )
 
 PROOF_TRAILER_KEY = "Ci-Proof"
-PROOF_VERSION = 3
-DIGEST_HEX = 32
-STAMP_HEX = 32
-MAX_COMPACT_TRAILER_BYTES = 512
+
+
+@dataclass(frozen=True)
+class ProofFormat:
+    version: int = 3
+    digest_hex: int = 32
+    stamp_hex: int = 32
+    max_compact_trailer_bytes: int = 512
+
+
+PROOF = ProofFormat()
+
+
 DEFAULT_REPO_SCOPE = "forge-ci/soldr"
 DEFAULT_LINT_JOB = "ci.yml:lint"
 PYTHON_TESTS_JOB = "ci.yml:python-tests"
@@ -350,7 +359,7 @@ class CompactProof:
             self.body_without_auth(), sort_keys=True, separators=(",", ":")
         )
         payload = f"ci-proof-v3\n{self.tree}\n{','.join(self.parents)}\n{canonical}"
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:STAMP_HEX]
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[: PROOF.stamp_hex]
 
     def stamped(self) -> CompactProof:
         return replace(
@@ -673,7 +682,7 @@ def _digest_domain_entries_offline(
     for entry in entries:
         if _path_in_domain_offline(entry.path, domain, embedded):
             hasher.update(f"{entry.filemode} {entry.blob_sha} {entry.path}\n".encode())
-    return hasher.hexdigest()[:DIGEST_HEX]
+    return hasher.hexdigest()[: PROOF.digest_hex]
 
 
 async def _compute_domain_digest_offline(repo: Path, rev: str, domain: DomainId) -> str:
@@ -851,7 +860,7 @@ async def build_compact_proof(
         )
     digests = tuple(digest_list)
     record = CompactProof(
-        v=PROOF_VERSION,
+        v=PROOF.version,
         surface=surface_id_wire(surface),
         cmd=spec.canonical_cmd,
         domains=digests,
@@ -885,9 +894,9 @@ def _validate_proof_trailers(trailers: Sequence[str]) -> None:
         if "\n" in line or not line.startswith(f"{PROOF_TRAILER_KEY}: "):
             raise ValueError("Ci-Proof trailer must be a single canonical line")
         encoded_len = len(line.encode("utf-8"))
-        if encoded_len > MAX_COMPACT_TRAILER_BYTES:
+        if encoded_len > PROOF.max_compact_trailer_bytes:
             raise ValueError(
-                f"Ci-Proof trailer exceeds {MAX_COMPACT_TRAILER_BYTES} B ({encoded_len} B)"
+                f"Ci-Proof trailer exceeds {PROOF.max_compact_trailer_bytes} B ({encoded_len} B)"
             )
 
 
@@ -963,9 +972,9 @@ async def emit_commit_proofs(
         )
         line = proof.trailer_line()
         size = proof.byte_length()
-        if size > MAX_COMPACT_TRAILER_BYTES:
+        if size > PROOF.max_compact_trailer_bytes:
             raise ValueError(
-                f"surface {surface_id_wire(surface)} trailer is {size} B (> {MAX_COMPACT_TRAILER_BYTES} B)"
+                f"surface {surface_id_wire(surface)} trailer is {size} B (> {PROOF.max_compact_trailer_bytes} B)"
             )
         trailers.append(line)
         max_bytes = max(max_bytes, size)

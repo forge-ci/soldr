@@ -742,9 +742,16 @@ _GIB = 1024**3
 _ESTIMATED_CROSS_TARGET_DIR_BYTES = 3 * _GIB
 _WORKSPACE_DISK_HEADROOM_BYTES = 2 * _GIB
 _AMPLE_DISK_BYTES = 128 * _GIB
-_HIGH_VCPU_THRESHOLD = 16
-_CI_MAX_CROSS_TARGETS = 2
-_DEFAULT_MAX_CROSS_TARGETS = 3
+
+
+@dataclass(frozen=True)
+class CrossTargetLimits:
+    high_vcpu_threshold: int = 16
+    ci_max: int = 2
+    default_max: int = 3
+
+
+CROSS_TARGETS = CrossTargetLimits()
 
 
 @dataclass(frozen=True)
@@ -754,9 +761,9 @@ class CrossTargetConcurrencyPolicy:
     estimated_dir_bytes: int = _ESTIMATED_CROSS_TARGET_DIR_BYTES
     disk_headroom_bytes: int = _WORKSPACE_DISK_HEADROOM_BYTES
     ample_ci_disk_bytes: int = _AMPLE_DISK_BYTES
-    high_vcpu_threshold: int = _HIGH_VCPU_THRESHOLD
-    ci_max_cross_targets: int = _CI_MAX_CROSS_TARGETS
-    default_max_cross_targets: int = _DEFAULT_MAX_CROSS_TARGETS
+    high_vcpu_threshold: int = CROSS_TARGETS.high_vcpu_threshold
+    ci_max_cross_targets: int = CROSS_TARGETS.ci_max
+    default_max_cross_targets: int = CROSS_TARGETS.default_max
 
 
 DEFAULT_CROSS_TARGET_POLICY = CrossTargetConcurrencyPolicy()

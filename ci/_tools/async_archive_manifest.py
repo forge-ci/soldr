@@ -26,10 +26,17 @@ from ._async_transport import (
 )
 
 DEFAULT_WINDOWS_SYSTEM_TAR = Path(r"C:\Windows\System32\tar.exe")
-MIN_ZSTD_LEVEL = 1
-MAX_ZSTD_LEVEL = 22
-MIN_LONG_WINDOW_LOG = 10
-MAX_LONG_WINDOW_LOG = 31
+
+
+@dataclass(frozen=True)
+class ZstdLimits:
+    min_level: int = 1
+    max_level: int = 22
+    min_long_window_log: int = 10
+    max_long_window_log: int = 31
+
+
+ZSTD_LIMITS = ZstdLimits()
 
 
 def _reject_control_chars(value: str, label: str) -> None:
@@ -66,9 +73,9 @@ def _validate_absolute_nonroot_posix_path(path: Path | str, label: str) -> str:
 
 
 def _validate_zstd_level(level: int) -> int:
-    if not (MIN_ZSTD_LEVEL <= level <= MAX_ZSTD_LEVEL):
+    if not (ZSTD_LIMITS.min_level <= level <= ZSTD_LIMITS.max_level):
         raise ValueError(
-            f"zstd compression level must be in {MIN_ZSTD_LEVEL}..{MAX_ZSTD_LEVEL}, "
+            f"zstd compression level must be in {ZSTD_LIMITS.min_level}..{ZSTD_LIMITS.max_level}, "
             f"got {level!r}"
         )
     return level
@@ -76,11 +83,11 @@ def _validate_zstd_level(level: int) -> int:
 
 def _validate_long_window_log(window_log: int) -> int:
     if window_log != 0 and not (
-        MIN_LONG_WINDOW_LOG <= window_log <= MAX_LONG_WINDOW_LOG
+        ZSTD_LIMITS.min_long_window_log <= window_log <= ZSTD_LIMITS.max_long_window_log
     ):
         raise ValueError(
             f"zstd long_window_log must be 0 or in "
-            f"{MIN_LONG_WINDOW_LOG}..{MAX_LONG_WINDOW_LOG}, got {window_log!r}"
+            f"{ZSTD_LIMITS.min_long_window_log}..{ZSTD_LIMITS.max_long_window_log}, got {window_log!r}"
         )
     return window_log
 
@@ -538,10 +545,7 @@ class AsyncArchiveManifest:
 
 __all__ = [
     "DEFAULT_WINDOWS_SYSTEM_TAR",
-    "MAX_LONG_WINDOW_LOG",
-    "MAX_ZSTD_LEVEL",
-    "MIN_LONG_WINDOW_LOG",
-    "MIN_ZSTD_LEVEL",
+    "ZSTD_LIMITS",
     "AsyncArchiveManifest",
     "AsyncArchiveOptions",
     "ExportSparseTarZstRequest",
@@ -557,4 +561,5 @@ __all__ = [
     "TarZstdExtractStrategy",
     "ZstdDecompressStdoutRequest",
     "ZstdDecompressToFileRequest",
+    "ZstdLimits",
 ]

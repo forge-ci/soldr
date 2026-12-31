@@ -76,15 +76,24 @@ _ABI_INCOMPAT_MARKERS = (
     "exec format error",
     "illegal instruction",
 )
-_ELF_MACHINES_X86_64 = 62
-_ELF_MACHINES_AARCH64 = 183
-_ELF_MACHINES_X86 = 3
-_ELF_MACHINES_ARM = 40
+
+
+class ElfMachine(Enum):
+    X86_64 = 62
+    AARCH64 = 183
+    X86 = 3
+    ARM = 40
+
+    # stringly: edge
+    def to_wire(self) -> int:
+        return self.value
+
+
 _ELF_MACHINE_NAMES: dict[int, str] = {
-    _ELF_MACHINES_X86_64: "x86_64",
-    _ELF_MACHINES_AARCH64: "aarch64",
-    _ELF_MACHINES_X86: "i386",
-    _ELF_MACHINES_ARM: "arm",
+    ElfMachine.X86_64.to_wire(): "x86_64",
+    ElfMachine.AARCH64.to_wire(): "aarch64",
+    ElfMachine.X86.to_wire(): "i386",
+    ElfMachine.ARM.to_wire(): "arm",
 }
 
 
@@ -279,7 +288,7 @@ def _check_elf_arch(header: bytes, target: str) -> BinaryHeaderCheck:
         )
     expected_arch = _parse_target_arch(target)
     observed_name = _ELF_MACHINE_NAMES.get(e_machine, f"e_machine={e_machine}")
-    if expected_arch is TargetArch.X86_64 and e_machine != _ELF_MACHINES_X86_64:
+    if expected_arch is TargetArch.X86_64 and e_machine != ElfMachine.X86_64.to_wire():
         return BinaryHeaderCheck(
             rejection_category=DriverRejectionCategory.INCOMPATIBLE,
             failed_invariant=DriverInvariant.BINARY_PLATFORM_COMPATIBLE,
@@ -288,7 +297,10 @@ def _check_elf_arch(header: bytes, target: str) -> BinaryHeaderCheck:
                 f"'{target}' (expected x86_64)"
             ),
         )
-    if expected_arch is TargetArch.AARCH64 and e_machine != _ELF_MACHINES_AARCH64:
+    if (
+        expected_arch is TargetArch.AARCH64
+        and e_machine != ElfMachine.AARCH64.to_wire()
+    ):
         return BinaryHeaderCheck(
             rejection_category=DriverRejectionCategory.INCOMPATIBLE,
             failed_invariant=DriverInvariant.BINARY_PLATFORM_COMPATIBLE,

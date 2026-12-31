@@ -1,7 +1,7 @@
 """Complete failed-check logs survive the bounded console tail (soldr#3564).
 
 The gate captures a check's output in a temporary file, prints only the last
-`LOG_TAIL_CHARS` characters when the check fails, and discards the capture.
+`LOG_EXCERPT.tail_chars` characters when the check fails, and discards the capture.
 The head of a long failure -- the failing assertions of a 3,500-test nextest
 run, exactly the evidence needed to triage it -- was gone before anyone could
 read it, and the outer `ci-lint` lane log, which receives only what this
@@ -101,7 +101,7 @@ def test_failed_check_persists_complete_output_and_prints_a_bounded_tail(
     captured = capsys.readouterr()
     out = captured.out
     assert code == 1  # exit behavior is unchanged
-    assert GATE.LOG_TAIL_CHARS == TAIL_CHARS
+    assert GATE.LOG_EXCERPT.tail_chars == TAIL_CHARS
     logs = sorted((git_dir / "local-gate" / "logs").rglob("*.log"))
     assert len(logs) == 1  # one durable file for the one failed check
     assert str(logs[0]) in out  # the exact path is echoed

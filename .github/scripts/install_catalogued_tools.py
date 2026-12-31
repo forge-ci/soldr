@@ -95,13 +95,27 @@ def _valid_publication_slot(slot: JsonObject) -> bool:
 
 
 SUPPORTED_TARGETS: set[str] = {t.as_str() for t in load_release_included_triples()}
-DOWNLOAD_TIMEOUT_SECS = 120
-SMOKE_TIMEOUT_SECS = 30
-DOWNLOAD_ATTEMPTS = 3
-RETRY_BASE_DELAY_SECS = 0.5
-MAX_PART_BYTES = 95 * 1024 * 1024
-MAX_PARTS = 4096
-MAX_ASSET_BYTES = 8 * 1024 * 1024 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class InstallSettings:
+    download_timeout_secs: int = 120
+    smoke_timeout_secs: int = 30
+    download_attempts: int = 3
+    retry_base_delay_secs: float = 0.5
+
+
+INSTALL = InstallSettings()
+
+
+@dataclass(frozen=True)
+class CatalogueLimits:
+    max_part_bytes: int = 95 * 1024 * 1024
+    max_parts: int = 4096
+    max_asset_bytes: int = 8 * 1024 * 1024 * 1024 * 1024
+
+
+CATALOGUE = CatalogueLimits()
 CATALOGUE_CAPABILITY = 2
 
 T = TypeVar("T")
@@ -207,7 +221,7 @@ class InstalledTool:
 
 def retry_network(action: Callable[[], T], *, label: str) -> T:
     """Retry bounded transient I/O failures without weakening verification."""
-    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+    for attempt in range(1, INSTALL.download_attempts + 1):
         try:
             return action()
         except (
@@ -216,12 +230,12 @@ def retry_network(action: Callable[[], T], *, label: str) -> T:
             ConnectionError,
             http.client.IncompleteRead,
         ) as error:
-            if attempt == DOWNLOAD_ATTEMPTS:
+            if attempt == INSTALL.download_attempts:
                 raise OriginFetchError(
-                    f"{label} failed after {DOWNLOAD_ATTEMPTS} attempts: {type(error).__name__}",
+                    f"{label} failed after {INSTALL.download_attempts} attempts: {type(error).__name__}",
                     failover=is_failover_error(error),
                 ) from None
-            time.sleep(RETRY_BASE_DELAY_SECS * (2 ** (attempt - 1)))
+            time.sleep(INSTALL.retry_base_delay_secs * (2 ** (attempt - 1)))
     raise AssertionError("retry loop exhausted without returning or raising")
 
 
@@ -322,7 +336,7 @@ def safe_source_path(value: object) -> bool:
 def parse_catalogue_entry(entry: JsonObject, *, asset: str) -> CatalogueEntry:  # noqa: C901
     """Validate the catalogue-v2 direct/multipart transport union into a typed record."""
     size_bytes = entry.get("size_bytes")
-    if not positive_int(size_bytes) or size_bytes > MAX_ASSET_BYTES:
+    if not positive_int(size_bytes) or size_bytes > CATALOGUE.max_asset_bytes:
         raise SystemExit(f"catalogue row {asset} has invalid size_bytes")
     sha = entry.get("sha256")
     if not valid_sha256(sha) or not isinstance(sha, str):
@@ -378,7 +392,7 @@ def parse_catalogue_entry(entry: JsonObject, *, asset: str) -> CatalogueEntry:  
             urls=tuple(validated_urls),
         )
 
-    if len(parts) > MAX_PARTS:
+    if len(parts) > CATALOGUE.max_parts:
         raise SystemExit(f"catalogue row {asset} has too many parts")
     min_client_version = entry.get("min_client_version")
     if min_client_version != CATALOGUE_CAPABILITY:
@@ -407,7 +421,7 @@ def parse_catalogue_entry(entry: JsonObject, *, asset: str) -> CatalogueEntry:  
         ):
             raise SystemExit(f"catalogue row {asset} has non-contiguous parts")
         part_size: object = part.get("size_bytes")
-        if not positive_int(part_size) or part_size > MAX_PART_BYTES:
+        if not positive_int(part_size) or part_size > CATALOGUE.max_part_bytes:
             raise SystemExit(
                 f"catalogue row {asset} part {expected_number} has invalid size_bytes"
             )
@@ -491,7 +505,7 @@ def select_entry(
 def fetch_bytes(url: str, *, label: str) -> bytes:
     def read() -> bytes:
         request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
-        with open_url(request, timeout=DOWNLOAD_TIMEOUT_SECS) as response:
+        with open_url(request, timeout=INSTALL.download_timeout_secs) as response:
             return cast(bytes, response.read())
 
     return retry_network(read, label=label)
@@ -570,8 +584,8 @@ def validate_publication_state(  # noqa: C901
     if (
         partitioner.get("version") != 1
         or not positive_int(partitioner.get("target_bytes"))
-        or partitioner["target_bytes"] > MAX_PART_BYTES
-        or partitioner.get("max_bytes") != MAX_PART_BYTES
+        or partitioner["target_bytes"] > CATALOGUE.max_part_bytes
+        or partitioner.get("max_bytes") != CATALOGUE.max_part_bytes
     ):
         raise SystemExit("publication state has invalid default partitioner")
 
@@ -630,13 +644,13 @@ def validate_publication_state(  # noqa: C901
         if (
             not valid_sha256(asset_sha)
             or not positive_int(asset_size)
-            or asset_size > MAX_ASSET_BYTES
+            or asset_size > CATALOGUE.max_asset_bytes
             or published_partitioner.get("version") != 1
             or not positive_int(target_bytes)
-            or target_bytes > MAX_PART_BYTES
+            or target_bytes > CATALOGUE.max_part_bytes
             or not isinstance(parts_list_obj, list)
             or not parts_list_obj
-            or len(cast(list[object], parts_list_obj)) > MAX_PARTS
+            or len(cast(list[object], parts_list_obj)) > CATALOGUE.max_parts
         ):
             raise SystemExit(f"publication asset {asset_sha} is invalid")
         parts_list = cast(list[object], parts_list_obj)
@@ -654,7 +668,7 @@ def validate_publication_state(  # noqa: C901
                 part.get("number") != expected_number
                 or not valid_sha256(part_sha)
                 or not positive_int(part_size)
-                or part_size > MAX_PART_BYTES
+                or part_size > CATALOGUE.max_part_bytes
                 or (expected_number < len(parts_list) and part_size != target_bytes)
                 or (expected_number == len(parts_list) and part_size > target_bytes)
                 or part.get("path") != expected_path
@@ -711,7 +725,7 @@ def validate_publication_state(  # noqa: C901
             or not valid_sha256(oid)
             or not valid_sha256(logical.get("metadata_fingerprint"))
             or not positive_int(size)
-            or size > MAX_ASSET_BYTES
+            or size > CATALOGUE.max_asset_bytes
             or not isinstance(provenance_obj, dict)
             or not provenance_obj
             or any(
@@ -890,7 +904,7 @@ def download_one_of(urls: Sequence[object], expected: str, output: Path) -> str:
                 source_url, headers={"Accept-Encoding": "identity"}
             )
             with (
-                open_url(request, timeout=DOWNLOAD_TIMEOUT_SECS) as response,
+                open_url(request, timeout=INSTALL.download_timeout_secs) as response,
                 output.open("wb") as handle,
             ):
                 shutil.copyfileobj(response, handle)
@@ -1076,7 +1090,7 @@ def smoke_version(binary: Path, *, tool: str, version: str, target: str) -> str:
         capture_output=True,
         env=_env.child_env(environment),
         text=True,
-        timeout=SMOKE_TIMEOUT_SECS,
+        timeout=INSTALL.smoke_timeout_secs,
     )
     output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part)
     if _delegated_to_msvc_linker(tool, output):

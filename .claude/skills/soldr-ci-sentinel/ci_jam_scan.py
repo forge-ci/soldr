@@ -59,11 +59,27 @@ DEFAULT_REPO = "forge-ci/soldr"
 DEFAULT_PR_LIMIT = 60
 DEFAULT_RUN_LIMIT = 20
 DEFAULT_TIMEOUT_SECS = 30.0
-DEFAULT_MAX_INSPECT_PER_CLUSTER = 2
-MAX_CLUSTERS_TO_INSPECT = 4
-READY_JAM_THRESHOLD = 2
-TOTAL_JAM_THRESHOLD = 3
-MERGE_GROUP_RED_THRESHOLD = 2
+
+
+@dataclass(frozen=True)
+class InspectionLimits:
+    max_per_cluster: int = 2
+    max_clusters: int = 4
+
+
+INSPECTION = InspectionLimits()
+
+
+@dataclass(frozen=True)
+class JamThresholds:
+    ready: int = 2
+    total: int = 3
+    merge_group_red: int = 2
+
+
+JAM = JamThresholds()
+
+
 SUMMARY_CHECK_NAME = "CI summary"
 
 _JOB_URL_RE = re.compile(r"/actions/runs/(\d+)/job/(\d+)")
@@ -737,7 +753,7 @@ def evaluate_main_health(runs: Sequence[WorkflowRunSnapshot]) -> MainBranchHealt
         main_push_red=main_push_red,
         merge_group_total=len(completed_mg),
         merge_group_failures=mg_failures,
-        merge_group_red=mg_failures >= MERGE_GROUP_RED_THRESHOLD,
+        merge_group_red=mg_failures >= JAM.merge_group_red,
     )
 
 
@@ -819,12 +835,12 @@ def _group_failing_prs(
 def _evaluate_cluster_jam(bucket: _ClusterBucket, main_is_red: bool) -> _JamEvaluation:
     ready_count = len(bucket.ready_pr_numbers)
     total_count = ready_count + len(bucket.draft_pr_numbers)
-    if ready_count >= READY_JAM_THRESHOLD:
+    if ready_count >= JAM.ready:
         return _JamEvaluation(
             is_jam=True,
             reason=f"{ready_count} READY PRs share failing check signature",
         )
-    if total_count >= TOTAL_JAM_THRESHOLD:
+    if total_count >= JAM.total:
         return _JamEvaluation(
             is_jam=True,
             reason=f"{total_count} open PRs share failing check signature",
@@ -992,7 +1008,7 @@ def _inspect_jam_clusters(
     max_per_cluster: int,
 ) -> tuple[ClusterInspections, ...]:
     inspections: list[ClusterInspections] = []
-    targets = [c for c in clusters if c.is_jam][:MAX_CLUSTERS_TO_INSPECT]
+    targets = [c for c in clusters if c.is_jam][: INSPECTION.max_clusters]
     for cluster in targets:
         items: list[JobInspection] = []
         seen_jobs: set[int] = set()
@@ -1019,7 +1035,7 @@ def scan_live(
     pr_limit: int = DEFAULT_PR_LIMIT,
     run_limit: int = DEFAULT_RUN_LIMIT,
     inspect_logs: bool = False,
-    max_inspect_per_cluster: int = DEFAULT_MAX_INSPECT_PER_CLUSTER,
+    max_inspect_per_cluster: int = INSPECTION.max_per_cluster,
     timeout: float = DEFAULT_TIMEOUT_SECS,
     runner: CommandRunner = default_runner,
 ) -> JamReport:
@@ -1198,7 +1214,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-inspect-per-cluster",
         type=int,
-        default=DEFAULT_MAX_INSPECT_PER_CLUSTER,
+        default=INSPECTION.max_per_cluster,
         help="Representative failing jobs to inspect per jam cluster",
     )
     parser.add_argument(

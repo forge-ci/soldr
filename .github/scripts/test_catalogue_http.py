@@ -57,7 +57,7 @@ class RedirectManifestTest(unittest.TestCase):
             manifest([FORGE, "ftp://bad.example"]),
             manifest(["https://user:pw@a.example"]),
             manifest(["https://a.example/x?token=1"]),
-            manifest([FORGE] * (ch.MAX_REDIRECT_ORIGINS + 1)),
+            manifest([FORGE] * (ch.REDIRECT.max_origins + 1)),
             json.dumps({"schema_version": 1}).encode(),
         ):
             with self.subTest(raw=raw[:60]):

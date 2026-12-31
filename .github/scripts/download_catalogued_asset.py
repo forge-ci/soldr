@@ -20,6 +20,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
@@ -41,11 +42,16 @@ class AssetMetadata(dict[str, object]):
     """Catalogued asset wire metadata object (PY-002)."""
 
 
-DOWNLOAD_ATTEMPTS = 5
-RETRY_BASE_DELAY_SECS = 1.0
-STALL_TIMEOUT_SECS = 120
-MAX_TRANSFER_SECS = 7200
-COPY_CHUNK_BYTES = 1024 * 1024
+@dataclass(frozen=True)
+class TransferLimits:
+    attempts: int = 5
+    retry_base_delay_secs: float = 1.0
+    stall_timeout_secs: int = 120
+    max_transfer_secs: int = 7200
+    copy_chunk_bytes: int = 1024 * 1024
+
+
+TRANSFER = TransferLimits()
 
 
 def sha256(path: Path) -> str:
@@ -61,13 +67,13 @@ def copy_response(response: Any, output: Path, *, append: bool) -> None:
     started = time.monotonic()
     with output.open("ab" if append else "wb") as handle:
         while True:
-            chunk = response.read(COPY_CHUNK_BYTES)
+            chunk = response.read(TRANSFER.copy_chunk_bytes)
             if not chunk:
                 return
             handle.write(chunk)
-            if time.monotonic() - started > MAX_TRANSFER_SECS:
+            if time.monotonic() - started > TRANSFER.max_transfer_secs:
                 raise TimeoutError(
-                    f"catalogue transfer exceeded {MAX_TRANSFER_SECS} seconds"
+                    f"catalogue transfer exceeded {TRANSFER.max_transfer_secs} seconds"
                 )
 
 
@@ -86,7 +92,7 @@ def download_one_of(
     for raw_url in urls:
         url = validate_https_url(raw_url, label="catalogued asset URL")
         output.unlink(missing_ok=True)
-        for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        for attempt in range(1, TRANSFER.attempts + 1):
             offset = output.stat().st_size if output.exists() else 0
             headers = {"Accept-Encoding": "identity"}
             if offset:
@@ -96,7 +102,7 @@ def download_one_of(
                 headers=headers,
             )
             try:
-                with open_url(request, timeout=STALL_TIMEOUT_SECS) as response:
+                with open_url(request, timeout=TRANSFER.stall_timeout_secs) as response:
                     append = bool(offset and response_supports_resume(response, offset))
                     copy_response(response, output, append=append)
                 actual_size = output.stat().st_size
@@ -123,12 +129,12 @@ def download_one_of(
                 last_error = exc
                 print(
                     f"catalogue download failed attempt={attempt}/"
-                    f"{DOWNLOAD_ATTEMPTS} url={display_url(url)} "
+                    f"{TRANSFER.attempts} url={display_url(url)} "
                     f"error={type(exc).__name__}",
                     file=sys.stderr,
                 )
-                if attempt < DOWNLOAD_ATTEMPTS:
-                    time.sleep(RETRY_BASE_DELAY_SECS * (2 ** (attempt - 1)))
+                if attempt < TRANSFER.attempts:
+                    time.sleep(TRANSFER.retry_base_delay_secs * (2 ** (attempt - 1)))
         output.unlink(missing_ok=True)
     error_kind = type(last_error).__name__ if last_error is not None else "unknown"
     raise SystemExit(f"all catalogue URLs failed: {error_kind}")

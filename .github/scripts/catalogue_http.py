@@ -10,6 +10,7 @@ import json
 import sys
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Mapping, TextIO, TypeVar, cast
@@ -123,9 +124,17 @@ DEFAULT_TOOLCHAIN_REDIRECT_URL = "https://forge-ci.github.io/soldr-redirect.v1.j
 TOOLCHAIN_ORIGIN_ENV_VAR = EnvKey.SOLDR_TOOLCHAIN_ORIGIN.value
 TOOLCHAIN_REDIRECT_URL_ENV_VAR = EnvKey.SOLDR_TOOLCHAIN_REDIRECT_URL.value
 TOOLCHAIN_REDIRECT_ENV_VAR = EnvKey.SOLDR_TOOLCHAIN_REDIRECT.value
-REDIRECT_TIMEOUT_SECS = 5
-MAX_REDIRECT_BODY_BYTES = 64 * 1024
-MAX_REDIRECT_ORIGINS = 16
+
+
+@dataclass(frozen=True)
+class RedirectLimits:
+    timeout_secs: int = 5
+    max_body_bytes: int = 64 * 1024
+    max_origins: int = 16
+
+
+REDIRECT = RedirectLimits()
+
 
 T = TypeVar("T")
 
@@ -162,7 +171,7 @@ def is_failover_error(error: BaseException) -> bool:
 
 def parse_redirect_manifest(raw: bytes) -> list[str] | None:
     """Return the manifest's origins, or None when it is not acceptable."""
-    if len(raw) > MAX_REDIRECT_BODY_BYTES:
+    if len(raw) > REDIRECT.max_body_bytes:
         return None
     try:
         raw_payload: object = json.loads(raw.decode("utf-8"))
@@ -183,7 +192,7 @@ def parse_redirect_manifest(raw: bytes) -> list[str] | None:
     if not isinstance(origins_obj, list) or not origins_obj:
         return None
     origins = cast(list[object], origins_obj)
-    if len(origins) > MAX_REDIRECT_ORIGINS:
+    if len(origins) > REDIRECT.max_origins:
         return None
     accepted: list[str] = []
     for origin_obj in origins:
@@ -212,8 +221,8 @@ def fetch_redirect_origins(url: str) -> list[str] | None:
     """One bounded attempt at the redirect manifest; never raises."""
     try:
         request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
-        with open_url(request, timeout=REDIRECT_TIMEOUT_SECS) as response:
-            raw: bytes = response.read(MAX_REDIRECT_BODY_BYTES + 1)
+        with open_url(request, timeout=REDIRECT.timeout_secs) as response:
+            raw: bytes = response.read(REDIRECT.max_body_bytes + 1)
     except (SystemExit, OSError, ValueError, http.client.HTTPException):
         return None
     return parse_redirect_manifest(raw)

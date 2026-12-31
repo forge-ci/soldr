@@ -685,9 +685,15 @@ def run_captured(argv: list[str], *, scrub_soldr_reentrancy: bool = False) -> Ca
 # complete output goes to a durable file instead (soldr#3564). When saving the
 # full log fails, keep a bounded head excerpt (first actionable diagnostic)
 # plus the tail inline and never direct users to a missing log path (soldr#5453).
-LOG_TAIL_CHARS = 20000
-LOG_HEAD_CHARS = 4000
-LOG_ACTIONABLE_CHARS = 2000
+@dataclass(frozen=True)
+class LogExcerptLimits:
+    tail_chars: int = 20000
+    head_chars: int = 4000
+    actionable_chars: int = 2000
+
+
+LOG_EXCERPT = LogExcerptLimits()
+
 
 _ACTIONABLE_DIAGNOSTIC_RE = re.compile(
     r"(?i)(?:^|\b)(?:error(?:\[[^\]]+\])?:|fail(?:ed)?:|traceback\b|"
@@ -853,7 +859,7 @@ def persist_failed_log(log_dir: Path, result: Result) -> Path | None:
 
 
 def _first_actionable_excerpt(
-    middle: str, *, max_chars: int = LOG_ACTIONABLE_CHARS
+    middle: str, *, max_chars: int = LOG_EXCERPT.actionable_chars
 ) -> str | None:
     lines = middle.splitlines()
     for idx, line in enumerate(lines):
@@ -879,32 +885,32 @@ def format_failure_lines(result: Result, persisted: PersistedLog) -> tuple[str, 
     body = result.output.rstrip()
     if persisted.status is LogPersistStatus.SAVED and persisted.path is not None:
         lines.append(f"full log: {persisted.path}")
-        if len(body) > LOG_TAIL_CHARS:
+        if len(body) > LOG_EXCERPT.tail_chars:
             lines.append(
-                f"(console tail: last {LOG_TAIL_CHARS} of {len(body)} chars;"
+                f"(console tail: last {LOG_EXCERPT.tail_chars} of {len(body)} chars;"
                 " the complete output is in the full log above)"
             )
-        lines.append(body[-LOG_TAIL_CHARS:])
+        lines.append(body[-LOG_EXCERPT.tail_chars :])
         return tuple(lines)
 
     write_error = persisted.error or "log directory unavailable"
     lines.append(f"full log: unavailable ({write_error})")
-    if len(body) <= LOG_TAIL_CHARS:
+    if len(body) <= LOG_EXCERPT.tail_chars:
         lines.append(body)
         return tuple(lines)
-    if len(body) <= LOG_HEAD_CHARS + LOG_TAIL_CHARS:
+    if len(body) <= LOG_EXCERPT.head_chars + LOG_EXCERPT.tail_chars:
         lines.append(
             f"(full log unavailable: {write_error}; showing all {len(body)} chars inline)"
         )
         lines.append(body)
         return tuple(lines)
 
-    head = body[:LOG_HEAD_CHARS]
-    middle = body[LOG_HEAD_CHARS : len(body) - LOG_TAIL_CHARS]
-    tail = body[-LOG_TAIL_CHARS:]
+    head = body[: LOG_EXCERPT.head_chars]
+    middle = body[LOG_EXCERPT.head_chars : len(body) - LOG_EXCERPT.tail_chars]
+    tail = body[-LOG_EXCERPT.tail_chars :]
     lines.append(
         f"(full log unavailable: {write_error}; showing first {len(head)} chars"
-        f" and last {LOG_TAIL_CHARS} of {len(body)} chars; re-run `$ {command}`"
+        f" and last {LOG_EXCERPT.tail_chars} of {len(body)} chars; re-run `$ {command}`"
         " to capture complete output)"
     )
     lines.append(head)

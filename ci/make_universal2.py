@@ -26,17 +26,30 @@ import argparse
 import struct
 import sys
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
 
-MH_MAGIC_64 = 0xFEEDFACF
-MH_CIGAM_64 = 0xCFFAEDFE
-FAT_MAGIC = 0xCAFEBABE
-CPU_TYPE_X86_64 = 0x01000007
-CPU_TYPE_ARM64 = 0x0100000C
+
+class MachMagic(Enum):
+    MAGIC_64 = 0xFEEDFACF
+    CIGAM_64 = 0xCFFAEDFE
+    FAT = 0xCAFEBABE
+    FAT_SWAPPED = 0xBEBAFECA
+
+
+class CpuType(Enum):
+    X86_64 = 0x01000007
+    ARM64 = 0x0100000C
+
+    # stringly: edge
+    def to_wire(self) -> int:
+        return self.value
+
+
 # Apple's lipo aligns arm64 slices to 16K pages and x86_64 to 4K.
-DEFAULT_ALIGN = {CPU_TYPE_X86_64: 12, CPU_TYPE_ARM64: 14}
-NAMES = {CPU_TYPE_X86_64: "x86_64", CPU_TYPE_ARM64: "arm64"}
+DEFAULT_ALIGN = {CpuType.X86_64.to_wire(): 12, CpuType.ARM64.to_wire(): 14}
+NAMES = {CpuType.X86_64.to_wire(): "x86_64", CpuType.ARM64.to_wire(): "arm64"}
 
 
 @dataclass(frozen=True)
@@ -59,21 +72,23 @@ class FatArch:
     align: int
 
 
+# stringly: edge
 def thin_info(path: Path) -> ThinSlice:
     """The cputype, cpusubtype and contents of one thin 64-bit Mach-O."""
     data = path.read_bytes()
     if len(data) < 16:
         raise SystemExit(f"{path}: too small to be a Mach-O")
     (magic,) = struct.unpack_from("<I", data, 0)
-    if magic in (FAT_MAGIC, 0xBEBAFECA):
+    if magic in (MachMagic.FAT.value, MachMagic.FAT_SWAPPED.value):
         raise SystemExit(f"{path}: already a fat binary; pass thin slices")
-    if magic not in (MH_MAGIC_64, MH_CIGAM_64):
+    if magic not in (MachMagic.MAGIC_64.value, MachMagic.CIGAM_64.value):
         raise SystemExit(f"{path}: not a 64-bit Mach-O (magic {magic:#x})")
-    endian = "<" if magic == MH_MAGIC_64 else ">"
+    endian = "<" if magic == MachMagic.MAGIC_64.value else ">"
     cputype, cpusubtype = struct.unpack_from(endian + "ii", data, 4)
     return ThinSlice(cputype, cpusubtype, data)
 
 
+# stringly: edge
 def build(out: Path, inputs: list[Path]) -> None:
     slices = [thin_info(p) for p in inputs]
 
@@ -97,7 +112,7 @@ def build(out: Path, inputs: list[Path]) -> None:
         )
         offset += len(thin.data)
 
-    blob = bytearray(struct.pack(">II", FAT_MAGIC, len(slices)))
+    blob = bytearray(struct.pack(">II", MachMagic.FAT.value, len(slices)))
     for arch in entries:
         blob += struct.pack(
             ">iiIII",

@@ -38,9 +38,7 @@ from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-posi
 
 DEFAULT_MIN_THIRD_PARTY_HIT_RATE_PCT: float = 99.0
 DEFAULT_MAX_COMPILE_WALL_SECONDS: float = 60.0
-DEFAULT_MAX_CONTEXT_NOT_FOUND: int = 25
-DEFAULT_MIN_THIRD_PARTY_SAMPLES: int = 10
-DEFAULT_MAX_INFRA_ERRORS: int = 0
+
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Only accept an optional top-level ISO-8601 CI timestamp prefix; never accept
@@ -173,9 +171,12 @@ class CompileBudgetPolicy:
 
     min_third_party_hit_rate_pct: float = DEFAULT_MIN_THIRD_PARTY_HIT_RATE_PCT
     max_compile_wall_seconds: float = DEFAULT_MAX_COMPILE_WALL_SECONDS
-    max_context_not_found: int = DEFAULT_MAX_CONTEXT_NOT_FOUND
-    min_third_party_samples: int = DEFAULT_MIN_THIRD_PARTY_SAMPLES
-    max_infra_errors: int = DEFAULT_MAX_INFRA_ERRORS
+    max_context_not_found: int = 25
+    min_third_party_samples: int = 10
+    max_infra_errors: int = 0
+
+
+DEFAULT_POLICY = CompileBudgetPolicy()
 
 
 @dataclass(frozen=True)
@@ -268,7 +269,7 @@ class BudgetCliArgs:
     cache_warmth: CacheWarmthState = CacheWarmthState.WARM_NODE_SLOT
     cache_invalidation_expected: bool = False
     print_cache_warmth: bool = False
-    policy: CompileBudgetPolicy = CompileBudgetPolicy()
+    policy: CompileBudgetPolicy = DEFAULT_POLICY
     json_out: Path | None = None
     summary_md_out: Path | None = None
 
@@ -1172,20 +1173,20 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> BudgetCliArgs:
     parser.add_argument(
         "--max-context-not-found",
         type=int,
-        default=DEFAULT_MAX_CONTEXT_NOT_FOUND,
-        help=f"Maximum zccache context_not_found count (default: {DEFAULT_MAX_CONTEXT_NOT_FOUND}).",
+        default=DEFAULT_POLICY.max_context_not_found,
+        help=f"Maximum zccache context_not_found count (default: {DEFAULT_POLICY.max_context_not_found}).",
     )
     parser.add_argument(
         "--min-samples",
         type=int,
-        default=DEFAULT_MIN_THIRD_PARTY_SAMPLES,
-        help=f"Minimum third-party records before gating hit rate (default: {DEFAULT_MIN_THIRD_PARTY_SAMPLES}).",
+        default=DEFAULT_POLICY.min_third_party_samples,
+        help=f"Minimum third-party records before gating hit rate (default: {DEFAULT_POLICY.min_third_party_samples}).",
     )
     parser.add_argument(
         "--max-infra-errors",
         type=int,
-        default=DEFAULT_MAX_INFRA_ERRORS,
-        help=f"Maximum allowed zccache internal/infra errors with exit_code < 0 (default: {DEFAULT_MAX_INFRA_ERRORS}).",
+        default=DEFAULT_POLICY.max_infra_errors,
+        help=f"Maximum allowed zccache internal/infra errors with exit_code < 0 (default: {DEFAULT_POLICY.max_infra_errors}).",
     )
     parser.add_argument(
         "--cache-warmth",

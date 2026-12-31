@@ -64,7 +64,7 @@ def publication_documents(entries: list[object] | None = None) -> PublicationDoc
         "partitioner_default": {
             "version": 1,
             "target_bytes": 32 * 1024 * 1024,
-            "max_bytes": script.MAX_PART_BYTES,
+            "max_bytes": script.CATALOGUE.max_part_bytes,
         },
         "published_at": 1,
         "retained_generations": [{"generation": GENERATION, "published_at": 1}],
@@ -93,7 +93,7 @@ class InstallCataloguedToolsTests(unittest.TestCase):
 
         self.assertEqual(catalogue["schema_version"], 2)
         self.assertEqual(urlopen.call_count, 3)
-        sleep.assert_called_once_with(script.RETRY_BASE_DELAY_SECS)
+        sleep.assert_called_once_with(script.INSTALL.retry_base_delay_secs)
 
     def test_catalogue_fetch_rejects_duplicate_keys_and_unbound_state(self) -> None:
         with self.assertRaisesRegex(SystemExit, "duplicate JSON key"):
