@@ -1333,5 +1333,20 @@ fn staged_rustc_dylint_660_optional_sidecar_passes_unexpected_link_output_guard(
         std::fs::read(sidecar.as_path()).unwrap(),
         b"dylint-660-sidecar-bytes"
     );
+
+    // soldr#5950: declaring that one copy must not admit any other library,
+    // not even the same crate's copy for another toolchain.
+    let rogue = plan
+        .root
+        .join("libsoldr_dylints@nightly-2026-08-15-x86_64-unknown-linux-gnu.so");
+    std::fs::write(&rogue, b"rogue").unwrap();
+    let err = plan
+        .materialize_without_cleanup(MaterializationMode::Auto)
+        .expect_err("an undeclared toolchain copy must still be rejected");
+    assert!(
+        err.to_string().contains("undeclared link artifact")
+            && err.to_string().contains("nightly-2026-08-15"),
+        "unexpected error: {err}"
+    );
     plan.cleanup().unwrap();
 }
