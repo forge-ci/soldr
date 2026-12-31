@@ -71,10 +71,26 @@ DEFAULT_REPO = "forge-ci/soldr"
 DEFAULT_TIMEOUT_SECS = 15.0
 FAST_TIMEOUT_SECS = 5.0
 MERGE_QUEUE_WINDOW_HOURS = 24
-DAILY_DEGRADED_STREAK = 3
-WEEKLY_DEGRADED_STREAK = 2
-RELEASE_BLACKOUT_RED_HOURS = 24
-UNPUBLISHED_VERSION_ALARM_HOURS = 48
+
+
+@dataclass(frozen=True)
+class DegradedStreaks:
+    daily: int = 3
+    weekly: int = 2
+
+
+DEGRADED_STREAK = DegradedStreaks()
+
+
+@dataclass(frozen=True)
+class ReleaseAlarms:
+    blackout_red_hours: int = 24
+    unpublished_version_hours: int = 48
+
+
+RELEASE_ALARMS = ReleaseAlarms()
+
+
 DRY_RUN_TITLE_PREFIX = "Release dry run"
 RELEASE_ATTEMPT_PREFIX = "release attempt "
 
@@ -1106,9 +1122,9 @@ def consecutive_failure_streak(runs: Sequence[WorkflowRun]) -> int:
 def _cadence_threshold(cadence: Cadence) -> int:
     match cadence:
         case Cadence.DAILY:
-            return DAILY_DEGRADED_STREAK
+            return DEGRADED_STREAK.daily
         case Cadence.WEEKLY:
-            return WEEKLY_DEGRADED_STREAK
+            return DEGRADED_STREAK.weekly
 
 
 def _classify_completed_run(
@@ -1778,16 +1794,16 @@ def evaluate_cb6_release_blackout(inp: ReleaseBlackoutInput) -> SignalReport:
         ok_notes.append("no active >=24h Auto Release blackout")
     elif streak.hours is None:
         ok_notes.append("Auto Release red timestamp unavailable")
-    elif streak.hours >= RELEASE_BLACKOUT_RED_HOURS:
+    elif streak.hours >= RELEASE_ALARMS.blackout_red_hours:
         red_reasons.append(
             f"Auto Release continuously red for {streak.hours:.1f}h "
-            f"(>= {RELEASE_BLACKOUT_RED_HOURS}h threshold; since run #{streak.first_red_run_id})"
+            f"(>= {RELEASE_ALARMS.blackout_red_hours}h threshold; since run #{streak.first_red_run_id})"
         )
         if streak.latest_url:
             urls.append(streak.latest_url)
     else:
         ok_notes.append(
-            f"Auto Release red {streak.hours:.1f}h (< {RELEASE_BLACKOUT_RED_HOURS}h blackout alarm)"
+            f"Auto Release red {streak.hours:.1f}h (< {RELEASE_ALARMS.blackout_red_hours}h blackout alarm)"
         )
 
     if inp.cargo_version_unpublished_since is not None:
@@ -1795,15 +1811,15 @@ def evaluate_cb6_release_blackout(inp: ReleaseBlackoutInput) -> SignalReport:
             0.0,
             (inp.now - inp.cargo_version_unpublished_since).total_seconds() / 3600.0,
         )
-        if unpublished_hours >= UNPUBLISHED_VERSION_ALARM_HOURS:
+        if unpublished_hours >= RELEASE_ALARMS.unpublished_version_hours:
             red_reasons.append(
                 f"Cargo.toml version unpublished for {unpublished_hours:.1f}h "
-                f"(>= {UNPUBLISHED_VERSION_ALARM_HOURS}h threshold)"
+                f"(>= {RELEASE_ALARMS.unpublished_version_hours}h threshold)"
             )
         else:
             ok_notes.append(
                 f"unpublished Cargo.toml age {unpublished_hours:.1f}h "
-                f"(< {UNPUBLISHED_VERSION_ALARM_HOURS}h)"
+                f"(< {RELEASE_ALARMS.unpublished_version_hours}h)"
             )
 
     lease_eval = _lease.evaluate_fleet_patch_lease(inp.fleet_patch_lease)

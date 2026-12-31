@@ -55,10 +55,25 @@ import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 DEFAULT_TARGET = "x86_64-pc-windows-msvc"
-DEFAULT_MAX_FILE_BYTES = 256 * 1024
-DEFAULT_MAX_TOTAL_BYTES = 2 * 1024 * 1024
-MAX_STDERR_EXCERPT_CHARS = 16_000
-MAX_FIRST_ERROR_CHARS = 320
+
+
+@dataclass(frozen=True)
+class RescueLimits:
+    max_file_bytes: int = 256 * 1024
+    max_total_bytes: int = 2 * 1024 * 1024
+
+
+RESCUE = RescueLimits()
+
+
+@dataclass(frozen=True)
+class ErrorLimits:
+    max_stderr_excerpt_chars: int = 16_000
+    max_first_error_chars: int = 320
+
+
+ERRORS = ErrorLimits()
+
 
 _WANTED_LOG_SUFFIXES: frozenset[str] = frozenset({".log", ".jsonl", ".txt"})
 _WANTED_LOG_NAMES: frozenset[str] = frozenset(
@@ -311,13 +326,13 @@ def parse_args(argv: Sequence[str] | None = None) -> SmokeConfig:
     parser.add_argument(
         "--max-file-bytes",
         type=int,
-        default=DEFAULT_MAX_FILE_BYTES,
+        default=RESCUE.max_file_bytes,
         help="Maximum bytes preserved per rescued log file.",
     )
     parser.add_argument(
         "--max-total-bytes",
         type=int,
-        default=DEFAULT_MAX_TOTAL_BYTES,
+        default=RESCUE.max_total_bytes,
         help="Maximum total bytes preserved across all rescued logs.",
     )
     parser.add_argument(
@@ -436,7 +451,9 @@ def redact_text(text: str, secrets: Sequence[str] = ()) -> str:
     return cleaned
 
 
-def first_non_empty_line(text: str, *, max_chars: int = MAX_FIRST_ERROR_CHARS) -> str:
+def first_non_empty_line(
+    text: str, *, max_chars: int = ERRORS.max_first_error_chars
+) -> str:
     """Return the first non-empty line collapsed to a bounded single line."""
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
@@ -621,7 +638,7 @@ def _copy_one_candidate(
         original_bytes=content.original_bytes,
         truncated=content.truncated,
         first_error=first_non_empty_line(content.text),
-        excerpt=content.text[:MAX_STDERR_EXCERPT_CHARS],
+        excerpt=content.text[: ERRORS.max_stderr_excerpt_chars],
     )
 
 
@@ -630,8 +647,8 @@ def rescue_soldr_logs(
     log_dir: Path | None,
     *,
     broker_log: Path | None = None,
-    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
-    max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
+    max_file_bytes: int = RESCUE.max_file_bytes,
+    max_total_bytes: int = RESCUE.max_total_bytes,
     secrets: Sequence[str] = (),
 ) -> RescueReport:
     """Rescue bounded, redacted daemon/broker logs before temp-dir teardown.

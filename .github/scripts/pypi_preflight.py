@@ -36,11 +36,20 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
     )
 
 PROJECT = "soldr"
-FILE_LIMIT_BYTES = 100 * 1000 * 1000
-SDIST_LIMIT_BYTES = 20 * 1024 * 1024  # 20 MiB hard budget (soldr#4202)
-PROJECT_LIMIT_BYTES = 10 * 1000 * 1000 * 1000
-DEFAULT_MIN_HEADROOM_BYTES = 300 * 1000 * 1000
-WARN_FRACTION = 0.9
+
+
+@dataclass(frozen=True)
+class StorageLimits:
+    file_limit_bytes: int = 100 * 1000 * 1000
+    sdist_limit_bytes: int = 20 * 1024 * 1024  # 20 MiB hard budget (soldr#4202)
+    project_limit_bytes: int = 10 * 1000 * 1000 * 1000
+    min_headroom_bytes: int = 300 * 1000 * 1000
+    warn_fraction: float = 0.9
+
+
+STORAGE = StorageLimits()
+
+
 PRUNE_SKILL_HINT = (
     "run the `/pypi-prune` skill (`~/.claude/skills/pypi-prune/SKILL.md`) to prune "
     "old releases on PyPI or request a higher project limit first"
@@ -126,8 +135,8 @@ def published_versions(document: object) -> frozenset[str]:
 def check_headroom(
     published: list[PublishedFile],
     *,
-    project_limit: int = PROJECT_LIMIT_BYTES,
-    min_headroom_bytes: int = DEFAULT_MIN_HEADROOM_BYTES,
+    project_limit: int = STORAGE.project_limit_bytes,
+    min_headroom_bytes: int = STORAGE.min_headroom_bytes,
 ) -> HeadroomVerdict:
     """Verify PyPI project storage has at least ``min_headroom_bytes`` free."""
     current = sum(item.size for item in published)
@@ -142,7 +151,7 @@ def check_headroom(
             f"{min_headroom_bytes}-byte ({min_headroom_bytes / 1_000_000:.1f} MB) "
             f"headroom floor; {PRUNE_SKILL_HINT}"
         )
-    elif current > WARN_FRACTION * project_limit:
+    elif current > STORAGE.warn_fraction * project_limit:
         warnings.append(
             f"PyPI project storage is at {current} of {project_limit} bytes "
             f"({current / project_limit:.0%}, {remaining / 1_000_000:.1f} MB free); "
@@ -175,9 +184,9 @@ def evaluate(
                 f"{wheel.name} is {wheel.size} bytes, over the {file_limit}-byte "
                 "PyPI per-file limit"
             )
-        if wheel.name.endswith(".tar.gz") and wheel.size > SDIST_LIMIT_BYTES:
+        if wheel.name.endswith(".tar.gz") and wheel.size > STORAGE.sdist_limit_bytes:
             failures.append(
-                f"{wheel.name} is {wheel.size} bytes, over the {SDIST_LIMIT_BYTES}-byte "
+                f"{wheel.name} is {wheel.size} bytes, over the {STORAGE.sdist_limit_bytes}-byte "
                 "sdist size budget (soldr#4202)"
             )
     already = {item.name for item in published}
@@ -190,7 +199,7 @@ def evaluate(
             f"{project_limit}-byte PyPI project limit (currently {current}); "
             f"{PRUNE_SKILL_HINT}"
         )
-    elif projected > WARN_FRACTION * project_limit:
+    elif projected > STORAGE.warn_fraction * project_limit:
         warnings.append(
             f"project total will reach {projected} of {project_limit} bytes "
             f"({projected / project_limit:.0%}); request a higher limit soon"
@@ -208,8 +217,8 @@ def fetch_project(project: str) -> object:
 def probe_project_headroom(
     project: str = PROJECT,
     *,
-    project_limit: int = PROJECT_LIMIT_BYTES,
-    min_headroom_bytes: int = DEFAULT_MIN_HEADROOM_BYTES,
+    project_limit: int = STORAGE.project_limit_bytes,
+    min_headroom_bytes: int = STORAGE.min_headroom_bytes,
     fetch: Callable[[str], object] = fetch_project,
 ) -> HeadroomVerdict:
     """Fetch PyPI project JSON and evaluate storage quota headroom."""
@@ -314,8 +323,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", default="dist")
     parser.add_argument("--project", default=PROJECT)
-    parser.add_argument("--file-limit-bytes", type=int, default=FILE_LIMIT_BYTES)
-    parser.add_argument("--project-limit-bytes", type=int, default=PROJECT_LIMIT_BYTES)
+    parser.add_argument(
+        "--file-limit-bytes", type=int, default=STORAGE.file_limit_bytes
+    )
+    parser.add_argument(
+        "--project-limit-bytes", type=int, default=STORAGE.project_limit_bytes
+    )
     parser.add_argument(
         "--min-headroom-bytes",
         type=int,

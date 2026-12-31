@@ -15,7 +15,7 @@ import tarfile
 import threading
 import time
 import urllib.error
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -1526,7 +1526,7 @@ def test_python_direct_r2_multipart_upload_no_auth_on_presigned_and_telemetry(
     srv, state = running.server, running.state
     state.fail_part_once.add(2)  # Force retry + backoff on part 2
     try:
-        monkeypatch.setattr(MOD, "DIRECT_R2_MIN_BYTES", 1024)
+        monkeypatch.setattr(MOD, "DIRECT_R2", replace(MOD.DIRECT_R2, min_bytes=1024))
         monkeypatch.setattr(MOD, "DIRECT_R2_INITIAL_BACKOFF_SECS", 0.01)
 
         dist = tmp_path / "dist"
@@ -1605,7 +1605,7 @@ def test_python_direct_r2_fallbacks_relay_chunked_and_http_unsupported(
     running = _start_direct_r2_server(init_mode="relay_chunked", part_size=4096)
     srv, state = running.server, running.state
     try:
-        monkeypatch.setattr(MOD, "DIRECT_R2_MIN_BYTES", 1024)
+        monkeypatch.setattr(MOD, "DIRECT_R2", replace(MOD.DIRECT_R2, min_bytes=1024))
         tar_path = tmp_path / "payload.tar"
         payload = b"fallback-payload" * 200
         tar_path.write_bytes(payload)
@@ -1624,9 +1624,11 @@ def test_python_direct_r2_fallbacks_relay_chunked_and_http_unsupported(
             assert state.part_puts == []
             assert state.complete_requests == []
 
-        # Below DIRECT_R2_MIN_BYTES skips /v1/direct-r2/init completely
+        # Below DIRECT_R2.min_bytes skips /v1/direct-r2/init completely
         init_count_before = len(state.init_requests)
-        monkeypatch.setattr(MOD, "DIRECT_R2_MIN_BYTES", len(payload) + 1)
+        monkeypatch.setattr(
+            MOD, "DIRECT_R2", replace(MOD.DIRECT_R2, min_bytes=len(payload) + 1)
+        )
         res_small = MOD.upload_direct_streaming(
             state.base_url, "up-tok", "soldr/90/small.tar", tar_path, ttl_secs=3600
         )
@@ -1634,7 +1636,7 @@ def test_python_direct_r2_fallbacks_relay_chunked_and_http_unsupported(
         assert len(state.init_requests) == init_count_before
 
         # End-to-end cmd_handoff with relay_chunked emits mode=direct
-        monkeypatch.setattr(MOD, "DIRECT_R2_MIN_BYTES", 1024)
+        monkeypatch.setattr(MOD, "DIRECT_R2", replace(MOD.DIRECT_R2, min_bytes=1024))
         state.init_mode = "relay_chunked"
         ho = argparse.Namespace(
             key="soldr/90/relay/ho.tar",

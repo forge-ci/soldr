@@ -25,9 +25,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
-DEFAULT_TOP_N: int = 20
-DEFAULT_TRACE_LINES: int = 6
-DEFAULT_TRACE_MAX_CHARS: int = 400
+
+@dataclass(frozen=True)
+class SummaryDefaults:
+    top_n: int = 20
+    trace_lines: int = 6
+    trace_max_chars: int = 400
+
+
+SUMMARY = SummaryDefaults()
+
+
 DEFAULT_TITLE: str = "Nextest Execution Summary"
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -504,7 +512,7 @@ def collect_report(
 
 def slowest_tests(
     cases: Sequence[TestCaseRecord],
-    top_n: int = DEFAULT_TOP_N,
+    top_n: int = SUMMARY.top_n,
 ) -> tuple[TestCaseRecord, ...]:
     """Return the top N slowest tests ordered descending by duration."""
     if top_n <= 0:
@@ -529,8 +537,8 @@ def _escape_md_cell(text: str) -> str:
 
 def _format_trace_preview(
     trace: str | None,
-    max_lines: int = DEFAULT_TRACE_LINES,
-    max_chars: int = DEFAULT_TRACE_MAX_CHARS,
+    max_lines: int = SUMMARY.trace_lines,
+    max_chars: int = SUMMARY.trace_max_chars,
 ) -> str:
     if not trace:
         return "—"
@@ -656,8 +664,8 @@ def render_markdown(
     report: ParsedTestReport,
     *,
     title: str = DEFAULT_TITLE,
-    top_n: int = DEFAULT_TOP_N,
-    trace_lines: int = DEFAULT_TRACE_LINES,
+    top_n: int = SUMMARY.top_n,
+    trace_lines: int = SUMMARY.trace_lines,
 ) -> str:
     """Render a crisp GitHub Actions `$GITHUB_STEP_SUMMARY` Markdown report."""
     lines: list[str] = [f"## {title}", ""]
@@ -725,14 +733,14 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> SummaryCliArgs:
     parser.add_argument(
         "--top-n",
         type=int,
-        default=DEFAULT_TOP_N,
-        help=f"Number of slowest tests to list (default: {DEFAULT_TOP_N}).",
+        default=SUMMARY.top_n,
+        help=f"Number of slowest tests to list (default: {SUMMARY.top_n}).",
     )
     parser.add_argument(
         "--trace-lines",
         type=int,
-        default=DEFAULT_TRACE_LINES,
-        help=f"Max trace lines per failure row (default: {DEFAULT_TRACE_LINES}).",
+        default=SUMMARY.trace_lines,
+        help=f"Max trace lines per failure row (default: {SUMMARY.trace_lines}).",
     )
     parser.add_argument(
         "--title",

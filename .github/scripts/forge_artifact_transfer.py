@@ -50,9 +50,18 @@ DEFAULT_COMPRESS = "auto"
 LOCAL_LAN_PROBE_TIMEOUT_SECS = 2.0
 LOCAL_LAN_STREAM_TIMEOUT_SECS = 120.0
 OIDC_TIMEOUT_SECS = 10.0
-DIRECT_R2_MIN_BYTES = 8 * 1024 * 1024
-DIRECT_R2_MAX_WORKERS = 3
-DIRECT_R2_MAX_PART_RETRIES = 3
+
+
+@dataclass(frozen=True)
+class DirectR2Limits:
+    min_bytes: int = 8 * 1024 * 1024
+    max_workers: int = 3
+    max_part_retries: int = 3
+
+
+DIRECT_R2 = DirectR2Limits()
+
+
 DIRECT_R2_INITIAL_BACKOFF_SECS = 0.25
 DIRECT_R2_MAX_BACKOFF_SECS = 30.0
 
@@ -933,7 +942,7 @@ def _upload_direct_r2_part(
     max_retries: int | None = None,
     initial_backoff: float | None = None,
 ) -> DirectR2CompletedPart:
-    retries = DIRECT_R2_MAX_PART_RETRIES if max_retries is None else max_retries
+    retries = DIRECT_R2.max_part_retries if max_retries is None else max_retries
     backoff = (
         DIRECT_R2_INITIAL_BACKOFF_SECS if initial_backoff is None else initial_backoff
     )
@@ -957,7 +966,7 @@ def _upload_direct_r2_parts_concurrent(
     *,
     max_workers: int | None = None,
 ) -> list[DirectR2CompletedPart]:
-    workers = DIRECT_R2_MAX_WORKERS if max_workers is None else max_workers
+    workers = DIRECT_R2.max_workers if max_workers is None else max_workers
     worker_count = max(1, min(workers, len(parts)))
     completed: list[DirectR2CompletedPart] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
@@ -1024,7 +1033,7 @@ def _try_upload_direct_r2(
     *,
     min_bytes: int | None = None,
 ) -> UploadResult | None:
-    threshold = DIRECT_R2_MIN_BYTES if min_bytes is None else min_bytes
+    threshold = DIRECT_R2.min_bytes if min_bytes is None else min_bytes
     if threshold <= 0 or file_digest.size_bytes < threshold:
         return None
     session = _init_direct_r2_session(base, token, key, file_digest, ttl_secs)

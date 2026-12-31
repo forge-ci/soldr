@@ -45,9 +45,7 @@ def _detect_host_os() -> _HostOs:
 
 _HOST_OS = _detect_host_os()
 
-DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024
-DEFAULT_MAX_STDERR_BYTES = 4 * 1024 * 1024
-DEFAULT_READ_CHUNK_BYTES = 8 * 1024
+
 DEFAULT_DEADLINE_SECS = 30.0
 DEFAULT_CLEANUP_BUDGET_SECS = 2.0
 
@@ -129,12 +127,15 @@ class CancellationToken:
 class OutputLimits:
     """Explicit stdout/stderr memory ceilings and chunk sizing."""
 
-    max_stdout_bytes: int = DEFAULT_MAX_STDOUT_BYTES
-    max_stderr_bytes: int = DEFAULT_MAX_STDERR_BYTES
-    read_chunk_bytes: int = DEFAULT_READ_CHUNK_BYTES
+    max_stdout_bytes: int = 16 * 1024 * 1024
+    max_stderr_bytes: int = 4 * 1024 * 1024
+    read_chunk_bytes: int = 8 * 1024
 
     def effective_chunk_size(self) -> int:
         return max(256, self.read_chunk_bytes)
+
+
+DEFAULT_OUTPUT_LIMITS = OutputLimits()
 
 
 @dataclass(frozen=True)
@@ -151,7 +152,7 @@ class AsyncCommandPolicy:
 
     deadline_secs: float = DEFAULT_DEADLINE_SECS
     cleanup_budget_secs: float = DEFAULT_CLEANUP_BUDGET_SECS
-    output_limits: OutputLimits = field(default_factory=OutputLimits)
+    output_limits: OutputLimits = DEFAULT_OUTPUT_LIMITS
     cancellation: CancellationToken | None = None
     env_overrides: tuple[EnvOverride, ...] = ()
     base_env: EnvMap | None = None

@@ -454,11 +454,16 @@ def entry_target_args(entry: BundleBin, target_args: Sequence[str]) -> "list[str
     return list(target_args)
 
 
-_ELF_PT_DYNAMIC = 2
-_ELF_PT_INTERP = 3
-_ELF_DT_NEEDED = 1
+class ElfSegment(Enum):
+    DYNAMIC = 2
+    INTERP = 3
 
 
+class ElfDynamicTag(Enum):
+    NEEDED = 1
+
+
+# stringly: edge
 def assert_static_elf(entry: BundleBin, executable: Path) -> None:
     """Refuse a ``linux-libc = "musl"`` bin that needs an interpreter or a
     shared library. static-pie keeps PT_DYNAMIC for its own relocations, so
@@ -474,16 +479,16 @@ def assert_static_elf(entry: BundleBin, executable: Path) -> None:
         kind, _flags, offset, _vaddr, _paddr, size = struct.unpack_from(
             "<IIQQQQ", data, phoff + index * phentsize
         )
-        if kind == _ELF_PT_INTERP:
+        if kind == ElfSegment.INTERP.value:
             raise BundleBinsError(
                 f"bundled bin `{entry.bin}` (linux-libc = musl) is dynamically linked"
             )
-        if kind == _ELF_PT_DYNAMIC:
+        if kind == ElfSegment.DYNAMIC.value:
             for cursor in range(offset, offset + size - 15, 16):
                 tag, _value = struct.unpack_from("<qQ", data, cursor)
                 if tag == 0:
                     break
-                if tag == _ELF_DT_NEEDED:
+                if tag == ElfDynamicTag.NEEDED.value:
                     raise BundleBinsError(
                         f"bundled bin `{entry.bin}` (linux-libc = musl) needs a shared library"
                     )

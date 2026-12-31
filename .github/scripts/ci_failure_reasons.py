@@ -44,9 +44,18 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{10,}\b"),
     re.compile(r"(https?://)[^/\s:@]+:[^/\s@]+@"),
 )
-_MAX_TESTS = 5
-_MAX_JOBS = 6
-_LOG_BYTES = 64 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class FailureReportLimits:
+    max_tests: int = 5
+    max_jobs: int = 6
+    log_bytes: int = 64 * 1024 * 1024
+
+
+REPORT = FailureReportLimits()
+
+
 DEFAULT_LOG_TIMEOUT_SECONDS = 15.0
 DEFAULT_CLEANUP_HEADROOM_SECONDS = 10.0
 MIN_FETCH_BUDGET_SECONDS = 0.5
@@ -242,8 +251,12 @@ def _infrastructure(lines: list[str], tests: list[str]) -> Reason | None:
 
 
 def _tests_reason(tests: list[str]) -> Reason:
-    shown = ", ".join(tests[:_MAX_TESTS])
-    more = f" and {len(tests) - _MAX_TESTS} more" if len(tests) > _MAX_TESTS else ""
+    shown = ", ".join(tests[: REPORT.max_tests])
+    more = (
+        f" and {len(tests) - REPORT.max_tests} more"
+        if len(tests) > REPORT.max_tests
+        else ""
+    )
     return Reason(
         f"{len(tests)} test(s) failed",
         f"{shown}{more}. Compare against main by test name; load-sensitive "
@@ -402,7 +415,7 @@ def fetch_log(
     )
     opener = urllib.request.build_opener(_NoAuthRedirect)
     with opener.open(request, timeout=timeout) as response:
-        raw: bytes = response.read(_LOG_BYTES)
+        raw: bytes = response.read(REPORT.log_bytes)
         return raw.decode("utf-8", errors="replace")
 
 
@@ -455,11 +468,11 @@ def fetch_log_bounded(
             status=LogFetchStatus.UNAVAILABLE,
             note=f"log unavailable: {detail}",
         )
-    if len(text.encode("utf-8", errors="replace")) >= _LOG_BYTES:
+    if len(text.encode("utf-8", errors="replace")) >= REPORT.log_bytes:
         return LogFetchResult(
             status=LogFetchStatus.TRUNCATED,
             text=text,
-            note=f"log truncated at {_LOG_BYTES // (1024 * 1024)} MiB",
+            note=f"log truncated at {REPORT.log_bytes // (1024 * 1024)} MiB",
         )
     return LogFetchResult(status=LogFetchStatus.OK, text=text)
 
@@ -552,7 +565,7 @@ def explain(
         if isinstance(j, Mapping)
         and str(cast(Mapping[str, object], j).get("name", "")) in failed
     ]
-    for job in matching[:_MAX_JOBS]:
+    for job in matching[: REPORT.max_jobs]:
         name = str(job.get("name", ""))
         step = failed_step_name(job)
         conclusion_label = str(job.get("conclusion") or "failure")

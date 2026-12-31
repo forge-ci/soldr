@@ -104,9 +104,15 @@ COLLECTED_NAMES = frozenset(
     }
 )
 
-DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024
-DEFAULT_MAX_TOTAL_BYTES = 32 * 1024 * 1024
-DEFAULT_MAX_DEPTH = 10
+
+@dataclass(frozen=True)
+class CollectionLimits:
+    max_file_bytes: int = 2 * 1024 * 1024
+    max_total_bytes: int = 32 * 1024 * 1024
+    max_depth: int = 10
+
+
+COLLECTION = CollectionLimits()
 
 
 def default_roots() -> list[Path]:
@@ -247,9 +253,9 @@ def collect(
     output: Path,
     roots: list[Path],
     prefixes: tuple[str, ...],
-    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
-    max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
-    max_depth: int = DEFAULT_MAX_DEPTH,
+    max_file_bytes: int = COLLECTION.max_file_bytes,
+    max_total_bytes: int = COLLECTION.max_total_bytes,
+    max_depth: int = COLLECTION.max_depth,
 ) -> CollectionIndex:
     """Copy every whitelisted fixture file into `output`. Returns the index."""
 
@@ -335,9 +341,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--root", action="append", type=Path, default=None)
     parser.add_argument("--prefix", action="append", default=None)
-    parser.add_argument("--max-file-bytes", type=int, default=DEFAULT_MAX_FILE_BYTES)
-    parser.add_argument("--max-total-bytes", type=int, default=DEFAULT_MAX_TOTAL_BYTES)
-    parser.add_argument("--max-depth", type=int, default=DEFAULT_MAX_DEPTH)
+    parser.add_argument("--max-file-bytes", type=int, default=COLLECTION.max_file_bytes)
+    parser.add_argument(
+        "--max-total-bytes", type=int, default=COLLECTION.max_total_bytes
+    )
+    parser.add_argument("--max-depth", type=int, default=COLLECTION.max_depth)
     parser.add_argument(
         "--strict",
         action="store_true",

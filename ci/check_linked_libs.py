@@ -48,11 +48,17 @@ from typing import BinaryIO, NamedTuple
 # --------------------------------------------------------------------------
 
 _ELF_MAGIC = b"\x7fELF"
-_PT_LOAD = 1
-_PT_DYNAMIC = 2
-_DT_NULL = 0
-_DT_NEEDED = 1
-_DT_STRTAB = 5
+
+
+class ElfSegment(Enum):
+    LOAD = 1
+    DYNAMIC = 2
+
+
+class ElfDynamicTag(Enum):
+    NULL = 0
+    NEEDED = 1
+    STRTAB = 5
 
 
 @dataclass(frozen=True)
@@ -76,6 +82,7 @@ def _elf_program_headers(f: BinaryIO, e_phoff: int, e_phentsize: int, e_phnum: i
         yield p_type, p_offset, p_vaddr, p_filesz, p_memsz
 
 
+# stringly: edge
 def read_elf_needed(f: BinaryIO) -> list[str] | None:  # noqa: C901
     """Return every `DT_NEEDED` name, or `None` if *f* is not a supported ELF.
 
@@ -117,9 +124,9 @@ def read_elf_needed(f: BinaryIO) -> list[str] | None:  # noqa: C901
     for p_type, p_offset, p_vaddr, p_filesz, p_memsz in _elf_program_headers(
         f, e_phoff, e_phentsize, e_phnum
     ):
-        if p_type == _PT_DYNAMIC:
+        if p_type == ElfSegment.DYNAMIC.value:
             dynamic_off, dynamic_size = p_offset, p_filesz
-        elif p_type == _PT_LOAD:
+        elif p_type == ElfSegment.LOAD.value:
             loads.append(
                 LoadSegment(vaddr=p_vaddr, memsz=p_memsz, file_offset=p_offset)
             )
@@ -135,11 +142,11 @@ def read_elf_needed(f: BinaryIO) -> list[str] | None:  # noqa: C901
     needed_offsets: list[int] = []
     for i in range(dynamic_size // 16):
         d_tag, d_val = struct.unpack_from("<QQ", raw, i * 16)
-        if d_tag == _DT_NULL:
+        if d_tag == ElfDynamicTag.NULL.value:
             break
-        if d_tag == _DT_NEEDED:
+        if d_tag == ElfDynamicTag.NEEDED.value:
             needed_offsets.append(d_val)
-        elif d_tag == _DT_STRTAB:
+        elif d_tag == ElfDynamicTag.STRTAB.value:
             strtab_vaddr = d_val
 
     if strtab_vaddr is None:
@@ -170,9 +177,13 @@ def read_elf_needed(f: BinaryIO) -> list[str] | None:  # noqa: C901
 # Mach-O (macOS)
 # --------------------------------------------------------------------------
 
-_MH_MAGIC_64 = 0xFEEDFACF
-_MH_CIGAM_64 = 0xCFFAEDFE
-_FAT_MAGIC = 0xCAFEBABE
+
+class MachMagic(Enum):
+    MH_MAGIC_64 = 0xFEEDFACF
+    MH_CIGAM_64 = 0xCFFAEDFE
+    FAT_MAGIC = 0xCAFEBABE
+
+
 _DYLIB_LOAD_COMMANDS = {
     0xC,  # LC_LOAD_DYLIB
     0x18,  # LC_LOAD_WEAK_DYLIB
@@ -211,6 +222,7 @@ def _macho_thin_dylibs(f: BinaryIO, base_offset: int, endian: str) -> list[str]:
     return names
 
 
+# stringly: edge
 def read_macho_dylibs(f: BinaryIO) -> list[str] | None:
     """Return every `LC_LOAD_DYLIB`-family name, or `None` if unsupported.
 
@@ -225,12 +237,12 @@ def read_macho_dylibs(f: BinaryIO) -> list[str] | None:
         return None
 
     magic_le = struct.unpack("<I", header)[0]
-    if magic_le in (_MH_MAGIC_64, _MH_CIGAM_64):
-        endian = "<" if magic_le == _MH_MAGIC_64 else ">"
+    if magic_le in (MachMagic.MH_MAGIC_64.value, MachMagic.MH_CIGAM_64.value):
+        endian = "<" if magic_le == MachMagic.MH_MAGIC_64.value else ">"
         return _macho_thin_dylibs(f, 0, endian)
 
     magic_be = struct.unpack(">I", header)[0]
-    if magic_be != _FAT_MAGIC:
+    if magic_be != MachMagic.FAT_MAGIC.value:
         return None
 
     f.seek(4)
@@ -249,8 +261,8 @@ def read_macho_dylibs(f: BinaryIO) -> list[str] | None:
         if len(inner_magic_bytes) < 4:
             continue
         inner_magic = struct.unpack("<I", inner_magic_bytes)[0]
-        if inner_magic in (_MH_MAGIC_64, _MH_CIGAM_64):
-            inner_endian = "<" if inner_magic == _MH_MAGIC_64 else ">"
+        if inner_magic in (MachMagic.MH_MAGIC_64.value, MachMagic.MH_CIGAM_64.value):
+            inner_endian = "<" if inner_magic == MachMagic.MH_MAGIC_64.value else ">"
             names.extend(_macho_thin_dylibs(f, slice_offset, inner_endian))
     return names
 

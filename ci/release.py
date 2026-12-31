@@ -115,8 +115,6 @@ class _HeadroomVerdictLike(Protocol):
 
 class _PypiPreflightModule(Protocol):
     PROJECT: str
-    PROJECT_LIMIT_BYTES: int
-    DEFAULT_MIN_HEADROOM_BYTES: int
 
     def fetch_project(self, project: str) -> object: ...
     def published_files(self, document: object) -> list[object]: ...
@@ -125,7 +123,7 @@ class _PypiPreflightModule(Protocol):
         self,
         published: list[object],
         *,
-        project_limit: int,
+        project_limit: int = ...,
         min_headroom_bytes: int,
     ) -> _HeadroomVerdictLike: ...
 
@@ -546,7 +544,6 @@ def check_registry_preflights(
 
     headroom = PYPI_PREFLIGHT.check_headroom(
         published,
-        project_limit=PYPI_PREFLIGHT.PROJECT_LIMIT_BYTES,
         min_headroom_bytes=MIN_PYPI_HEADROOM_BYTES,
     )
     if headroom.failures:

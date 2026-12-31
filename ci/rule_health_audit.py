@@ -42,10 +42,15 @@ JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
 ROOT = Path(__file__).resolve().parent.parent
 
-AGENTS_MAX_BYTES = 12_288
-AGENTS_MAX_LINES = 160
-OKF_MAX_BYTES = 6_144
-OKF_MAX_LINES = 120
+
+@dataclass(frozen=True)
+class DocumentLimits:
+    max_bytes: int
+    max_lines: int
+
+
+AGENTS_LIMITS = DocumentLimits(max_bytes=12_288, max_lines=160)
+OKF_LIMITS = DocumentLimits(max_bytes=6_144, max_lines=120)
 BASELINE_STALE_DAYS = 90
 
 REQUIRED_OKF_KEYS: tuple[str, ...] = (
@@ -363,8 +368,8 @@ def _check_agents_budget(repo_root: Path) -> AgentsCheckResult:
             path="AGENTS.md",
             byte_count=0,
             line_count=0,
-            max_bytes=AGENTS_MAX_BYTES,
-            max_lines=AGENTS_MAX_LINES,
+            max_bytes=AGENTS_LIMITS.max_bytes,
+            max_lines=AGENTS_LIMITS.max_lines,
             ok=False,
         )
         violation = Violation(
@@ -378,15 +383,15 @@ def _check_agents_budget(repo_root: Path) -> AgentsCheckResult:
     text = agents_path.read_text(encoding="utf-8")
     byte_count = len(text.encode("utf-8"))
     line_count = len(text.splitlines())
-    over_bytes = byte_count > AGENTS_MAX_BYTES
-    over_lines = line_count > AGENTS_MAX_LINES
+    over_bytes = byte_count > AGENTS_LIMITS.max_bytes
+    over_lines = line_count > AGENTS_LIMITS.max_lines
     ok = not (over_bytes or over_lines)
     report = AgentsReport(
         path="AGENTS.md",
         byte_count=byte_count,
         line_count=line_count,
-        max_bytes=AGENTS_MAX_BYTES,
-        max_lines=AGENTS_MAX_LINES,
+        max_bytes=AGENTS_LIMITS.max_bytes,
+        max_lines=AGENTS_LIMITS.max_lines,
         ok=ok,
     )
     if ok:
@@ -396,7 +401,7 @@ def _check_agents_budget(repo_root: Path) -> AgentsCheckResult:
         path="AGENTS.md",
         message=(
             f"AGENTS.md is {byte_count} bytes / {line_count} lines "
-            f"(limit: <= {AGENTS_MAX_BYTES} bytes and <= {AGENTS_MAX_LINES} lines)"
+            f"(limit: <= {AGENTS_LIMITS.max_bytes} bytes and <= {AGENTS_LIMITS.max_lines} lines)"
         ),
         fix=(
             "prune prose from AGENTS.md and move details into docs/ or an OKF note "
@@ -442,14 +447,14 @@ def _check_okf_note_structure(
 ) -> None:
     byte_count = len(text.encode("utf-8"))
     line_count = len(text.splitlines())
-    if byte_count > OKF_MAX_BYTES or line_count > OKF_MAX_LINES:
+    if byte_count > OKF_LIMITS.max_bytes or line_count > OKF_LIMITS.max_lines:
         violations.append(
             Violation(
                 code=ViolationCode.OKF_BUDGET,
                 path=rel_path,
                 message=(
                     f"OKF note is {byte_count} bytes / {line_count} lines "
-                    f"(limit: <= {OKF_MAX_BYTES} bytes and <= {OKF_MAX_LINES} lines)"
+                    f"(limit: <= {OKF_LIMITS.max_bytes} bytes and <= {OKF_LIMITS.max_lines} lines)"
                 ),
                 fix="tighten prose or split into two focused concept notes",
             )

@@ -8,7 +8,7 @@ import io
 import tempfile
 import unittest
 import urllib.error
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import ClassVar, Self
 from unittest import mock
@@ -141,7 +141,7 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
             script.download_verified(metadata.to_wire(), output)
 
         self.assertEqual(open_url.call_count, 2)
-        sleep.assert_called_once_with(script.RETRY_BASE_DELAY_SECS)
+        sleep.assert_called_once_with(script.TRANSFER.retry_base_delay_secs)
 
     def test_failed_signed_url_never_leaks_its_query_token(self) -> None:
         secret = "download-token-must-not-leak"
@@ -158,7 +158,7 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
                 "open_url",
                 side_effect=urllib.error.URLError(f"transport included {secret}"),
             ),
-            mock.patch.object(script, "DOWNLOAD_ATTEMPTS", 1),
+            mock.patch.object(script, "TRANSFER", replace(script.TRANSFER, attempts=1)),
             contextlib.redirect_stderr(stderr),
             self.assertRaisesRegex(SystemExit, "all catalogue URLs failed") as raised,
         ):
