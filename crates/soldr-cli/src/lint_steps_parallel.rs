@@ -35,6 +35,9 @@ pub(crate) use policy::{compute_per_lane_cargo_build_jobs, ESTIMATED_CROSS_TARGE
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+/// Directory below the base target dir that holds the per-check target dirs.
+pub(crate) const LINT_TARGETS_DIR: &str = "lint-targets";
+
 /// Refcounted in-process active-build guard backed by [`AtomicUsize`]
 /// (`ADV5-10`).
 ///
@@ -97,8 +100,8 @@ pub(crate) enum WaveMode<'a> {
 
 /// The Cargo target directory a step locks, or `None` when it locks none.
 ///
-/// Attestation runs a step only while no active step locks the same directory
-/// (soldr#4777). Cross-target steps get the same disjoint
+/// A step runs only while no active step locks the same directory (soldr#4777):
+/// Cargo would block it, and without a cache session it would fail (soldr#5950). Cross-target steps get the same disjoint
 /// `lint-targets/<subcommand>-<target>` directory the standard wave assigns,
 /// host Dylint builds under `<base>/dylint`, and host Clippy keeps `<base>`.
 /// Scheduling follows the directory, not the compiler: once Clippy and Dylint
@@ -173,7 +176,7 @@ fn disjoint_target_dir_for_step(step: &PlannedStep, base_target_dir: &Path) -> O
 }
 
 fn prune_ephemeral_target_dir(base_target_dir: &Path, target_dir: &Path) {
-    let lint_targets_root = base_target_dir.join("lint-targets");
+    let lint_targets_root = base_target_dir.join(LINT_TARGETS_DIR);
     if target_dir.parent() != Some(lint_targets_root.as_path()) {
         return;
     }
@@ -262,7 +265,7 @@ pub(crate) fn disjoint_target_dir(base_target_dir: &Path, args: &[String]) -> Op
     };
     Some(
         base_target_dir
-            .join("lint-targets")
+            .join(LINT_TARGETS_DIR)
             .join(format!("{subcommand}-{suffix}")),
     )
 }
@@ -697,7 +700,6 @@ fn can_launch_step(
     wave: &[&PlannedStep],
     active: &[RunningStep],
     ctx: &WaveLaunchContext<'_>,
-    attesting: bool,
 ) -> bool {
     if is_dylint_step(step) {
         let active_dylint = active
@@ -717,12 +719,11 @@ fn can_launch_step(
             return false;
         }
     }
-    !(attesting
-        && target_lock(step, ctx.base_target_dir).is_some_and(|lock| {
-            active.iter().any(|child| {
-                target_lock(wave[child.index], ctx.base_target_dir).as_ref() == Some(&lock)
-            })
-        }))
+    !target_lock(step, ctx.base_target_dir).is_some_and(|lock| {
+        active.iter().any(|child| {
+            target_lock(wave[child.index], ctx.base_target_dir).as_ref() == Some(&lock)
+        })
+    })
 }
 
 enum PrepPollState {
@@ -791,7 +792,7 @@ where
             {
                 let (index, targets) = &pending[position];
                 let index = *index;
-                if !can_launch_step(wave[index], wave, &active, ctx, attesting) {
+                if !can_launch_step(wave[index], wave, &active, ctx) {
                     position += 1;
                     continue;
                 }

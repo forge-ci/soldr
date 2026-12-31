@@ -37,7 +37,7 @@ fn readonly_shared_file_is_detached_without_unprotecting_blob() {
     std::fs::hard_link(&blob, &output).unwrap();
     mark_readonly(&blob);
 
-    let report = detach_target_tree(&target).unwrap();
+    let report = detach_target_tree(&target, DetachScope::Cargo).unwrap();
 
     assert_eq!(report.detached_shared, 1);
     assert_eq!(report.made_writable, 0);
@@ -61,7 +61,7 @@ fn writable_shared_file_is_detached_to_prevent_cache_poisoning() {
     std::fs::write(&blob, b"cached bytes").unwrap();
     std::fs::hard_link(&blob, &output).unwrap();
 
-    let report = detach_target_tree(&target).unwrap();
+    let report = detach_target_tree(&target, DetachScope::Cargo).unwrap();
 
     assert_eq!(report.detached_shared, 1);
     std::fs::write(&output, b"new compiler bytes").unwrap();
@@ -126,7 +126,7 @@ fn private_readonly_file_becomes_writable_without_copy() {
     std::fs::write(&output, b"private bytes").unwrap();
     mark_readonly(&output);
 
-    let report = detach_target_tree(&target).unwrap();
+    let report = detach_target_tree(&target, DetachScope::Cargo).unwrap();
 
     assert_eq!(report.detached_shared, 0);
     assert_eq!(report.made_writable, 1);
@@ -149,7 +149,7 @@ fn symlinks_are_not_followed() {
         return;
     }
 
-    let report = detach_target_tree(&target).unwrap();
+    let report = detach_target_tree(&target, DetachScope::Cargo).unwrap();
     assert_eq!(report.scanned_files, 0);
     assert!(std::fs::metadata(&outside_file)
         .unwrap()
@@ -171,7 +171,7 @@ fn active_build_lock_refuses_the_preflight() {
         .unwrap();
     kernal_api::fs_lock_exclusive(&lock).unwrap();
 
-    let error = detach_target_tree(&target).unwrap_err();
+    let error = detach_target_tree(&target, DetachScope::Cargo).unwrap_err();
     assert!(error.to_string().contains("build lock"));
 }
 
@@ -182,7 +182,7 @@ fn persistent_but_unlocked_build_lock_is_allowed() {
     std::fs::create_dir_all(&target).unwrap();
     std::fs::write(target.join(".cargo-lock"), b"").unwrap();
 
-    let report = detach_target_tree(&target).unwrap();
+    let report = detach_target_tree(&target, DetachScope::Cargo).unwrap();
     assert_eq!(report.detached_shared, 0);
 }
 
@@ -195,7 +195,7 @@ fn acquired_build_locks_remain_held_until_guard_drop() {
     std::fs::write(&lock_path, b"").unwrap();
 
     let root = opened_root(&target);
-    let guards = acquire_build_locks(&root).unwrap();
+    let guards = acquire_build_locks(&root, DetachScope::Cargo).unwrap();
     assert_eq!(guards.len(), 1);
     let contender = OpenOptions::new()
         .read(true)
@@ -223,7 +223,7 @@ fn nested_cross_target_build_lock_refuses_the_preflight() {
         .unwrap();
     kernal_api::fs_lock_exclusive(&lock).unwrap();
 
-    let error = detach_target_tree(&target).unwrap_err();
+    let error = detach_target_tree(&target, DetachScope::Cargo).unwrap_err();
     assert!(error.to_string().contains("aarch64-pc-windows-msvc"));
 }
 
@@ -236,7 +236,7 @@ fn detach_temporaries_are_not_scanned_or_mutated() {
     std::fs::write(&stale_temp, b"stale").unwrap();
     mark_readonly(&stale_temp);
 
-    let report = detach_target_tree(&target).unwrap();
+    let report = detach_target_tree(&target, DetachScope::Cargo).unwrap();
 
     assert_eq!(report.scanned_files, 0);
     assert!(std::fs::metadata(&stale_temp)
@@ -298,7 +298,7 @@ fn symlinked_target_root_is_resolved_and_prepared() {
         return;
     }
 
-    let report = detach_target_tree(&target_link).unwrap();
+    let report = detach_target_tree(&target_link, DetachScope::Cargo).unwrap();
 
     assert_eq!(report.made_writable, 1);
     assert!(!std::fs::metadata(&artifact)
@@ -324,7 +324,7 @@ fn opened_directory_capability_survives_ancestor_swap() {
     mark_readonly(&outside_artifact);
 
     let mut attempted = false;
-    let report = detach_target_tree_with_hook(&target, |opened| {
+    let report = detach_target_tree_with_hook(&target, DetachScope::Cargo, |opened| {
         if attempted || opened.file_name() != Some(OsStr::new("child")) {
             return;
         }
@@ -415,4 +415,98 @@ fn test_cargo_override_uses_default_target_without_metadata() {
             panic!("production resolution must not use the test seam")
         });
     assert!(metadata_result.is_err());
+}
+
+fn hold_lock(path: &Path) -> File {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"").unwrap();
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    kernal_api::fs_lock_exclusive(&lock).unwrap();
+    lock
+}
+
+/// soldr#5950: each build must refuse for a lock on a tree it writes, and
+/// only for that. `soldr lint` runs these builds at the same time.
+#[test]
+fn a_build_lock_refuses_only_the_builds_that_write_its_tree() {
+    use DetachScope::{Cargo, Dylint};
+    for (lock, refused, allowed) in [
+        ("debug/.cargo-build-lock", Cargo, Dylint),
+        ("debug/.cargo-artifact-lock", Cargo, Dylint),
+        ("x86_64-pc-windows-msvc/debug/.cargo-lock", Cargo, Dylint),
+        // A custom profile may be named `dylint`.
+        ("dylint/.cargo-lock", Cargo, Dylint),
+        ("dylint/target/nightly/debug/.cargo-lock", Dylint, Cargo),
+        ("dylint/libraries/one/release/.cargo-lock", Dylint, Cargo),
+    ] {
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let target = root.path().join("target");
+        let _held = hold_lock(&target.join(lock));
+
+        let error = detach_target_tree(&target, refused).unwrap_err();
+        assert!(error.to_string().contains("build lock"), "{lock}: {error}");
+        detach_target_tree(&target, allowed)
+            .unwrap_or_else(|error| panic!("{lock} blocked {allowed:?}: {error}"));
+    }
+}
+
+/// A cross-target check locks its own directory below the shared root. It
+/// must block a second build of that directory, but no host build.
+#[test]
+fn a_cross_target_lint_lock_refuses_only_its_own_target_dir() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let target = root.path().join("target");
+    let cross = target.join("lint-targets/clippy-aarch64-apple-darwin");
+    let _held = hold_lock(&cross.join("debug/.cargo-lock"));
+
+    detach_target_tree(&target, DetachScope::Cargo).unwrap();
+    detach_target_tree(&target, DetachScope::Dylint).unwrap();
+    assert!(detach_target_tree(&cross, DetachScope::Cargo).is_err());
+}
+
+#[test]
+fn each_scope_detaches_its_own_outputs_and_leaves_the_others_shared() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let blob = root.path().join("blob");
+    std::fs::write(&blob, b"artifact").unwrap();
+    let target = root.path().join("target");
+    let link = |relative: &str| {
+        let output = target.join(relative);
+        std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+        std::fs::hard_link(&blob, &output).unwrap();
+        output
+    };
+    let host = link("debug/deps/libapp.rmeta");
+    let dylint = link("dylint/target/nightly/debug/deps/libapp.rmeta");
+    let cross = link("lint-targets/clippy-x/debug/deps/libapp.rmeta");
+
+    let report = detach_target_tree(&target, DetachScope::Dylint).unwrap();
+    assert_eq!(report.detached_shared, 1);
+    assert_eq!(link_count(&dylint), 1);
+    assert_eq!(link_count(&host), 3);
+
+    let report = detach_target_tree(&target, DetachScope::Cargo).unwrap();
+    assert_eq!(report.detached_shared, 1);
+    assert_eq!(link_count(&host), 1);
+    assert_eq!(link_count(&cross), 2);
+}
+
+#[test]
+fn only_cargo_dylint_selects_the_dylint_scope() {
+    let scope = |args: &[&str]| {
+        DetachScope::for_args(
+            &args
+                .iter()
+                .map(|arg| (*arg).to_string())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(scope(&["dylint", "--all"]), DetachScope::Dylint);
+    assert_eq!(scope(&["+nightly", "dylint", "--all"]), DetachScope::Dylint);
+    assert_eq!(scope(&["clippy", "--workspace"]), DetachScope::Cargo);
+    assert_eq!(scope(&["build", "-p", "dylint"]), DetachScope::Cargo);
 }

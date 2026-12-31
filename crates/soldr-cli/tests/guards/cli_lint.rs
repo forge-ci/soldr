@@ -405,6 +405,105 @@ fn lint_rust_ignores_ambient_parent_shell_scripts_and_never_invokes_shellcheck()
     assert_lint_rust_invocations(&log);
 }
 
+/// soldr#5950: uncached `soldr lint` runs Clippy and Dylint together. Clippy
+/// holds its Cargo build lock below the shared target root, and Dylint, which
+/// writes none of Clippy's outputs, must still start.
+///
+/// The fake Clippy stays alive while this process holds the lock for it. The
+/// Dylint step runs `cargo-dylint --version` before its target preflight, so
+/// that fake waits for the lock and fixes the order of the two. The real
+/// tools are covered by `tests/lint_dylint_acceptance.sh`.
+#[test]
+fn uncached_lint_starts_dylint_while_clippy_holds_its_build_lock() {
+    if matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Windows
+    ) {
+        return;
+    }
+    const PATIENCE: Duration = Duration::from_secs(20);
+    let root = unique_temp_dir("lint-rust-uncached-lock");
+    let workspace = root.join("workspace");
+    fs::create_dir_all(&workspace).expect("create workspace dir");
+    pin_lint_toolchain(&workspace);
+    fs::write(workspace.join("Cargo.toml"), "[workspace]\nmembers = []\n")
+        .expect("write workspace manifest");
+    let tools = root.join("tools");
+    let mut command = build_lint_rust_command(&root, &workspace, &root.join("cargo.log"), &tools);
+    let cargo = fake_script_path(&tools, "cargo");
+    write_fake_script(
+        &cargo,
+        &r#"#!/bin/sh
+case "$1" in
+  clippy)
+    : > "@ROOT@/clippy.started"
+    waited=0
+    while [ ! -e "@ROOT@/unlocked" ] && [ "$waited" -lt 600 ]; do
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    ;;
+  dylint) : > "@ROOT@/dylint.started" ;;
+esac
+exit 0
+"#
+        .replace("@ROOT@", &root.display().to_string()),
+    );
+    let version = soldr_cli::fetch::known_tools::lookup_by_crate("cargo-dylint")
+        .and_then(|spec| spec.pinned_version)
+        .expect("cargo-dylint must have a registry pin");
+    write_fake_script(
+        &fake_script_path(&tools, "cargo-dylint"),
+        &r#"#!/bin/sh
+waited=0
+while [ ! -e "@ROOT@/locked" ] && [ "$waited" -lt 200 ]; do
+  sleep 0.1
+  waited=$((waited + 1))
+done
+echo "cargo-dylint @VERSION@"
+"#
+        .replace("@ROOT@", &root.display().to_string())
+        .replace("@VERSION@", version),
+    );
+    command
+        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrLintParallelism);
+
+    let mut child = tracked_child::spawn_tracked(&mut command).expect("spawn soldr lint rust");
+    let mut wait_for = |marker: &str| {
+        let started = Instant::now();
+        while !root.join(marker).exists() && started.elapsed() < PATIENCE {
+            if child.try_status().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        root.join(marker).exists()
+    };
+    let clippy_started = wait_for("clippy.started");
+    let profile = root.join("target/debug");
+    fs::create_dir_all(&profile).expect("create profile dir");
+    let lock = fs::File::create(profile.join(".cargo-build-lock")).expect("create build lock");
+    kernal_api::fs_lock_exclusive(&lock).expect("hold the build lock for Clippy");
+    fs::write(root.join("locked"), "").expect("let Dylint continue");
+    let overlapped = wait_for("dylint.started");
+    drop(lock);
+    fs::write(root.join("unlocked"), "").expect("release Clippy");
+
+    let output = child.wait_bounded(Duration::from_secs(120));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(clippy_started, "Clippy never started:\n{stderr}");
+    assert!(
+        !output.timed_out && output.status.is_some_and(|status| status.success()),
+        "uncached lint failed while Clippy held its build lock ({}):\n{stderr}",
+        output.disposition()
+    );
+    // A host with little memory or few CPUs plans one check at a time.
+    if stderr.contains("2 of 2 checks at once") {
+        assert!(overlapped, "Dylint waited for Clippy's lock:\n{stderr}");
+    }
+}
+
 fn assert_lint_rust_invocations(log: &Path) {
     let mut invocations = read_logged_cargo_invocations(log)
         .into_iter()

@@ -302,3 +302,22 @@ def test_evaluate_verdict_replay_requires_verdict_skip_and_zero_compiles() -> No
     assert bad_eval.exit_code == 3
     assert bad_eval.error is not None
     assert "verdict replay" in bad_eval.error.lower()
+
+
+def test_full_acceptance_lints_with_and_without_the_cache_at_default_parallelism() -> (
+    None
+):
+    """soldr#5950: a workaround variable in the script would hide the bug."""
+    assert "lint_dylint_acceptance.sh" in dylint_acceptance.BASH
+    script = (
+        Path(__file__)
+        .with_name("lint_dylint_acceptance.sh")
+        .read_text(encoding="utf-8")
+    )
+    assert "run_lint cached yes ||" in script
+    assert (
+        "run_lint uncached no SOLDR_CACHE_ENABLED=0 SOLDR_RUSTC_WRAPPER=none" in script
+    )
+    assert "export SOLDR_VERDICTS=off" in script
+    assert "SOLDR_LINT_PARALLELISM=" not in script
+    assert "unset SOLDR_CACHE_ENABLED SOLDR_LINT_PARALLELISM" in script

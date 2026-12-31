@@ -21,6 +21,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod scope;
+use scope::DetachScope;
+
 static DETACH_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const DETACH_TEMP_PREFIX: &str = ".soldr-no-cache-detach-";
 
@@ -43,7 +46,7 @@ pub(super) fn prepare_target_for_unmediated_build(
     child_command: &std::process::Command,
 ) -> Result<NoCacheDetachReport, SoldrError> {
     let target_dir = resolve_target_directory(tool, args, child_command)?;
-    detach_target_tree(&target_dir)
+    detach_target_tree(&target_dir, DetachScope::for_args(args))
 }
 
 /// Resolve the target root in the build tool's own order. Explicit CLI/env
@@ -157,8 +160,11 @@ fn build_no_cache_metadata_probe(
     (request, overlay)
 }
 
-fn detach_target_tree(target_dir: &Path) -> Result<NoCacheDetachReport, SoldrError> {
-    detach_target_tree_with_hook(target_dir, |_| {})
+fn detach_target_tree(
+    target_dir: &Path,
+    scope: DetachScope,
+) -> Result<NoCacheDetachReport, SoldrError> {
+    detach_target_tree_with_hook(target_dir, scope, |_| {})
 }
 
 struct OpenDirectory {
@@ -199,6 +205,7 @@ fn open_target_root(target_dir: &Path) -> Result<Option<OpenDirectory>, SoldrErr
 
 fn detach_target_tree_with_hook(
     target_dir: &Path,
+    scope: DetachScope,
     mut after_directory_open: impl FnMut(&Path),
 ) -> Result<NoCacheDetachReport, SoldrError> {
     let Some(root) = open_target_root(target_dir)? else {
@@ -215,7 +222,7 @@ fn detach_target_tree_with_hook(
     // Retain every acquired Cargo lock until the complete ownership
     // transition is done. Releasing each successful probe immediately would
     // leave a window for another Cargo process to start during the scan.
-    let _build_lock_guards = acquire_build_locks(&root)?;
+    let _build_lock_guards = acquire_build_locks(&root, scope)?;
     let mut pending = vec![root];
     while let Some(directory) = pending.pop() {
         for name in snapshot_directory(&directory, "read target directory")? {
@@ -233,7 +240,11 @@ fn detach_target_tree_with_hook(
             if kind == ContextPathKind::Symlink {
                 continue;
             }
+            let relative_path = directory.relative_path.join(&name);
             if kind == ContextPathKind::Directory {
+                if !scope.enters(&relative_path) {
+                    continue;
+                }
                 let Some(child) = open_child_directory(&directory, &name)? else {
                     continue;
                 };
@@ -241,7 +252,7 @@ fn detach_target_tree_with_hook(
                 pending.push(child);
                 continue;
             }
-            if kind != ContextPathKind::RegularFile {
+            if kind != ContextPathKind::RegularFile || !scope.owns(&relative_path) {
                 continue;
             }
             report.scanned_files += 1;
@@ -320,11 +331,12 @@ fn is_detach_temp(name: &OsStr) -> bool {
         .is_some_and(|name| name.starts_with(DETACH_TEMP_PREFIX))
 }
 
-/// Discover locks first, then acquire them in a stable order and retain the
+/// Discover this build's locks first, then acquire them in a stable order and retain the
 /// file guards through the full detach. Refusing is safer than racing an
 /// active compiler while replacing its outputs.
 fn acquire_build_locks(
     root: &OpenDirectory,
+    scope: DetachScope,
 ) -> Result<Vec<kernal_api::platform::fs::OwnedFileLock>, SoldrError> {
     let mut pending = vec![OpenDirectory {
         dir: root
@@ -355,14 +367,19 @@ fn acquire_build_locks(
             if kind == ContextPathKind::Symlink {
                 continue;
             }
+            let relative_path = directory.relative_path.join(&name);
             if kind == ContextPathKind::Directory {
+                if !scope.enters(&relative_path) {
+                    continue;
+                }
                 if let Some(child) = open_child_directory(&directory, &name)? {
                     pending.push(child);
                 }
             } else if kind == ContextPathKind::RegularFile
+                && scope.owns(&relative_path)
                 && crate::cache_lib::cargo_lock::is_cargo_lock_file_name(&name).is_some()
             {
-                lock_paths.push(directory.relative_path.join(name));
+                lock_paths.push(relative_path);
             }
         }
     }

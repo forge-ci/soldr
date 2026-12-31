@@ -155,10 +155,59 @@ fn a_full_dylint_allowance_holds_back_dylint_but_not_clippy() {
         started: Instant::now(),
         ephemeral_target_dir: None,
     }];
-    assert!(!can_launch_step(wave[1], &wave, &active, &ctx, false));
-    assert!(can_launch_step(wave[2], &wave, &active, &ctx, false));
+    assert!(!can_launch_step(wave[1], &wave, &active, &ctx));
+    assert!(can_launch_step(wave[2], &wave, &active, &ctx));
     ctx.max_dylint_steps = 2;
-    assert!(can_launch_step(wave[1], &wave, &active, &ctx, false));
+    assert!(can_launch_step(wave[1], &wave, &active, &ctx));
+    active[0].child.wait().unwrap();
+}
+
+/// soldr#5950: host Clippy and host Dylint lock different trees and must still
+/// overlap. Two steps that lock the same directory must not, in any mode.
+#[test]
+fn only_steps_locking_the_same_directory_wait_for_each_other() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let shared = [
+        "clippy",
+        "--target-dir",
+        "/custom",
+        "--target",
+        "aarch64-apple-darwin",
+    ];
+    let steps = [
+        cargo_step("clippy", &["clippy", "--workspace"]),
+        cargo_step("dylint", &["dylint", "--all"]),
+        cargo_step("clippy --target-dir", &shared),
+    ];
+    let wave: Vec<_> = steps.iter().collect();
+    let ctx = WaveLaunchContext {
+        soldr: &executable,
+        base_target_dir: dir.path(),
+        policy: crate::front_door_policy::FrontDoorPolicy::default(),
+        concurrency: 3,
+        max_cross_targets: 3,
+        max_dylint_steps: 2,
+        per_lane_cargo_build_jobs: None,
+        prune_ephemeral_targets: false,
+        verbose_progress: false,
+    };
+    let mut command = Command::new(&executable);
+    command
+        .args(["--list", "only_steps_locking_the_same_directory"])
+        .stdout(Stdio::null());
+    let mut active = vec![RunningStep {
+        index: 0,
+        label: "clippy".into(),
+        command_line: String::new(),
+        args: Vec::new(),
+        child: spawn_guarded(&mut command).unwrap(),
+        output_file: kernal_api::fs::TemporaryFile::anonymous().unwrap(),
+        started: Instant::now(),
+        ephemeral_target_dir: None,
+    }];
+    assert!(can_launch_step(wave[1], &wave, &active, &ctx));
+    assert!(!can_launch_step(wave[2], &wave, &active, &ctx));
     active[0].child.wait().unwrap();
 }
 

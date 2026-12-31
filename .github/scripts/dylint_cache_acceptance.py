@@ -489,6 +489,11 @@ else
     grep -F "soldr Dylint fixture diagnostic" "$output" >/dev/null
     rm -rf /tmp/dylint-acceptance/target-diagnostic
   done
+
+  # `soldr lint` starts Clippy and Dylint together, with and without the cache
+  # (soldr#5950). The cases above only run `cargo dylint` on its own.
+  bash "$REPO/tests/lint_dylint_acceptance.sh" \
+    "$SOLDR" /tmp/dylint-acceptance/lint
 fi
 """
 
