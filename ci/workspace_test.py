@@ -564,7 +564,7 @@ def host_environment(
         config_limit = _caller_config_max_parallel_compiles(caller, real_home)
         if config_limit is not None:
             # soldr-lint-ci: allow managed-build-defaults -- mirror explicit host config into the private root (#4210)
-            env["SOLDR_JOBS"] = str(config_limit)
+            env["SOLDR_JOBS"] = str(config_limit)  # ci-lint: allow GEN-012 preserve caller cap in isolated home
     # An explicit NEXTEST_TEST_THREADS (the caller's) stays authoritative.
     if "NEXTEST_TEST_THREADS" not in env:
         env["NEXTEST_TEST_THREADS"] = str(

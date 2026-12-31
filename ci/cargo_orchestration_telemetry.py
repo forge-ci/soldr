@@ -511,9 +511,9 @@ def run_case(
         environment.pop("SOLDR_JOBS", None)
     else:
         # soldr-lint-ci: allow managed-build-defaults -- measured job-count control against auto (#2878)
-        environment["CARGO_BUILD_JOBS"] = str(parsed_jobs)
+        environment["CARGO_BUILD_JOBS"] = str(parsed_jobs)  # ci-lint: allow GEN-012 benchmark control vs auto
         # soldr-lint-ci: allow managed-build-defaults -- match the producer count for this control only
-        environment["SOLDR_JOBS"] = str(parsed_jobs)
+        environment["SOLDR_JOBS"] = str(parsed_jobs)  # ci-lint: allow GEN-012 match control producer count
     environment["SOLDR_CI_ORCHESTRATION_TELEMETRY_JOBS"] = str(jobs)
     # The Cargo registry remains shared, but every measured graph must start
     # from no target artifacts, no Soldr compiler-cache entries, and no
