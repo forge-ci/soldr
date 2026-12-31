@@ -291,7 +291,7 @@ pub struct PyrighterLintConfig {
 impl Default for PyrighterLintConfig {
     fn default() -> Self {
         Self {
-            version: "0.6.0".into(),
+            version: "0.7.0".into(),
             source: PyrighterSource::GithubRelease,
             url: None,
             mode: BasedpyrightMode::All,

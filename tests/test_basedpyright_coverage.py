@@ -76,7 +76,7 @@ PROMOTED_STRICT_MODULES = (
 _PYRIGHT_STRICT_COMMENT_RE = re.compile(r"^#\s*pyright:\s*strict(?:\b|,)")
 
 
-PYRIGHTER_WHEEL_URL = "https://github.com/forge-ci/pyrighter/releases/download/v0.6.0/pyrighter-0.6.0-py3-none-any.whl"
+PYRIGHTER_WHEEL_URL = "https://github.com/forge-ci/pyrighter/releases/download/v0.7.0/pyrighter-0.7.0-py3-none-any.whl"
 
 
 def _basedpyright_cmd(*extra: str) -> list[str]:
@@ -186,13 +186,12 @@ def test_promoted_strict_modules_carry_pyright_strict_directive() -> None:
 
 def test_promoted_strict_modules_pass_basedpyright_zero_errors_and_warnings() -> None:
     """Promoted strict modules must pass pyrighter --threads 8 with 0 errors/warnings."""
-    baseline_mode = (
-        "lock" if (REPO_ROOT / ".pyrighter" / "baseline.json").is_file() else "discard"
-    )
+    # Only the full `soldr lint` run can tell whether the baseline is current. Some project rules do not
+    # report for explicit files, so their entries look fixed here, and `lock` exits nonzero for that.
     result = run_captured(
         _basedpyright_cmd(
             "--baselinemode",
-            baseline_mode,
+            "discard",
             "--threads",
             "8",
             "--outputjson",

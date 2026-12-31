@@ -54,7 +54,7 @@ dev = [
     # pyrighter 0.4.0+ enforces opt-out-only anti-hazard rules (KeyboardInterrupt,
     # subprocess encoding, CLI space-join, test reload, 1.5k/2.0k LOC) and fixes
     # the --threads worker deadlock on malformed baselines (forge-ci/pyrighter#17).
-    "pyrighter @ https://github.com/forge-ci/pyrighter/releases/download/v0.6.0/pyrighter-0.6.0-py3-none-any.whl",
+    "pyrighter @ https://github.com/forge-ci/pyrighter/releases/download/v0.7.0/pyrighter-0.7.0-py3-none-any.whl",
     "matplotlib>=3.10,<4",
 ]
 
