@@ -67,7 +67,7 @@ targets = [
 # this key.
 dylint_targets = ["lib", "bins"]
 # Pin the planner even when bootstrapping with an older default.
-python.pyrighter = { mode = "all", version = "0.7.0" }
+python.pyrighter = { mode = "all", version = "0.8.1" }
 
 # Use the same guard and policy implementations locally and at attestation.
 [[workspace.metadata.soldr.lint.check]]
