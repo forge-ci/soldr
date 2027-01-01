@@ -930,10 +930,8 @@ def _dag_satisfies_required_jobs(
 
 
 def _dag_is_fail_closed(dag: _DagResolutionLike) -> bool:
-    # Both defaults read a missing field as "not rejected". Kept as they were: #6020.
-    return getattr(dag, "rejected_reason", None) is not None or bool(
-        getattr(dag, "malformed", ())
-    )
+    # No defaults: a result without either field must reject, not pass as clean.
+    return dag.rejected_reason is not None or bool(dag.malformed)
 
 
 def _evaluate_v3_dag(
@@ -1331,9 +1329,8 @@ async def _verify_receipts(
         return list(v3_outcome.failures)
     attest = importlib.import_module("ci_lint.attestations")
     python = importlib.import_module("ci_lint.python_attestation")
-    # The default accepts the older basedpyright proof. Kept as it was: #6020.
     python_gates = (
-        getattr(python, "PYTHON_LINT_PYRIGHTER", python.PYTHON_LINT)
+        python.PYTHON_LINT_PYRIGHTER
         if python.python_changed(repo, base, head)
         else (python.PYTHON_UNCHANGED,)
     )
