@@ -27,6 +27,21 @@ use crate::core::TargetSpec;
 /// Reserved for the test harness. Never emit this option in nested commands.
 pub const TEST_CACHE_OPT_OUT: &str = "no-cache";
 
+/// soldr's private `cargo dylint` option: check Clippy in the same compiler
+/// pass. `=lib,bins` limits the repository's lint libraries, never Clippy.
+pub const DYLINT_WITH_CLIPPY: &str = "--with-clippy";
+
+/// Whether this argv is a Dylint pass that also runs Clippy.
+#[must_use]
+pub fn dylint_runs_clippy(args: &[String]) -> bool {
+    first_cargo_subcommand(args) == Some("dylint")
+        && args
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .filter_map(|arg| arg.strip_prefix(DYLINT_WITH_CLIPPY))
+            .any(|rest| rest.is_empty() || rest.starts_with('='))
+}
+
 /// Recognize the private top-level switch, including misplaced uses in Cargo args.
 pub fn is_test_cache_opt_out(arg: &str) -> bool {
     arg.strip_prefix("--") == Some(TEST_CACHE_OPT_OUT)

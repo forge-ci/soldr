@@ -60,6 +60,7 @@ case "${{1:-}}" in
   --version) printf 'cargo-dylint {dylint_version}\n'; exit 0 ;;
   --help) exit 0 ;;
 esac
+echo "dylint-env home=${{DYLINT_HOME:-<unset>}} path=${{DYLINT_DRIVER_PATH:-<unset>}}" >> "{log}"
 echo "cargo-dylint pair wrapper=${{RUSTC_WRAPPER:-<unset>}} mirror=${{SOLDR_EFFECTIVE_RUSTC_WRAPPER:-<unset>}}" >> "{log}"
 case "${{RUSTC_WRAPPER:-}}" in
   /*/soldr-dylint) ;;
@@ -459,6 +460,71 @@ fn dylint_component_conflict_preserves_rustup_stderr_and_names_reset() {
     assert!(
         !log.contains("toolchain uninstall"),
         "Soldr must only instruct the operator; it must not uninstall automatically: {log}"
+    );
+}
+
+/// soldr#6026: a soldr pinned to another Dylint used to overwrite the driver
+/// its caller shares with other tools.
+#[test]
+fn mismatched_caller_driver_is_left_alone_and_soldrs_own_is_used() {
+    if matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Windows
+    ) {
+        return;
+    }
+    let root = unique_temp_dir("dylint-foreign-driver");
+    let _broker = crate::common::BrokerHomeGuard::new(&root.join("cache"), &root.join("home"));
+    let mut command = dylint_command(&root);
+    let nightly = blessed_dylint_nightly();
+    let channel = format!("{nightly}-{}", soldr_cli::pyo3_detect::host_triple());
+    let caller = root.join("drivers").join(&channel);
+    let foreign = "#!/bin/sh\nprintf 'dylint-driver 6.6.0\\n'\n";
+    write_script(&caller.join("dylint-driver"), foreign.to_string());
+    // A local tool store serves soldr's own driver without the network.
+    let version = pinned_dylint_version();
+    let store = root.join("store");
+    let stored = store.join(format!("dylint-driver-{version}-{nightly}"));
+    fs::create_dir_all(&stored).expect("create tool store");
+    write_script(
+        &stored.join("dylint-driver"),
+        format!("#!/bin/sh\nprintf 'dylint-driver {version}\\n'\n"),
+    );
+    command
+        .env_key(soldr_cli::core::EnvKey::SoldrToolchainLower, &store)
+        .env_key(soldr_cli::core::EnvKey::SoldrManifestDisable, "1");
+
+    let output = command
+        .args(["cargo", "dylint", "--all"])
+        .output()
+        .expect("run soldr cargo dylint");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        fs::read_to_string(caller.join("dylint-driver")).expect("read caller driver"),
+        foreign,
+        "the caller's driver was replaced"
+    );
+    let names: Vec<_> = fs::read_dir(&caller)
+        .expect("list caller directory")
+        .map(|entry| entry.expect("caller entry").file_name())
+        .collect();
+    assert_eq!(names, ["dylint-driver"], "nothing may be added either");
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("leaving it unchanged").count(),
+        1,
+        "soldr must say once which driver it uses: {stderr}"
+    );
+    let log = fs::read_to_string(root.join("tool.log")).expect("read fake tool log");
+    let home = root
+        .join("cache/dylint/homes")
+        .join(format!("v{version}"))
+        .display()
+        .to_string();
+    assert!(
+        log.contains(&format!("dylint-env home={home} path=<unset>")),
+        "cargo-dylint must get soldr's own home: {log}"
     );
 }
 

@@ -1366,3 +1366,66 @@ fn meta_04_plan_passes_explicit_host_target_when_workspace_declares_explicit_hos
         "explicit-host plan must authorize cleanly: {report:?}"
     );
 }
+
+/// Every platform's Clippy and Dylint share a compiler, and the evidence of
+/// the shared steps still satisfies each platform's two gates.
+#[test]
+fn combined_plan_has_one_compile_per_scope_and_satisfies_both_gates() {
+    use crate::clippy_in_dylint::ClippyPass;
+
+    let host = "x86_64-unknown-linux-gnu";
+    let ordered: Vec<String> = NINE_TRIPLES.iter().map(|&t| t.to_owned()).collect();
+    let flags = ["--lib".to_owned(), "--bins".to_owned()];
+    let plan = |clippy_pass| {
+        let (mut steps, mut required_gates, mut proof) = (Vec::new(), Vec::new(), Vec::new());
+        plan_steps::push_rust_compile_steps(
+            &plan_steps::RustCompilePlanInputs {
+                ordered: &ordered,
+                host,
+                host_target_mode: crate::cargo_metadata_canonical::CanonicalTarget::Implicit,
+                full: false,
+                kernal_api_changed: false,
+                dylint_ws_scope: &scope::CargoScope::lib_bins(),
+                dylint_ws_flags: &flags,
+                skip_cross_dylint: false,
+                clippy_pass,
+            },
+            &mut steps,
+            &mut required_gates,
+            &mut proof,
+        );
+        AttestationPlan {
+            schema_version: PLAN_SCHEMA_VERSION,
+            host: host.to_owned(),
+            targets: ordered.clone(),
+            required_gates,
+            steps,
+            capabilities: Vec::new(),
+            rust_unchanged_reason: None,
+            cross_dylint_skip_reason: None,
+            proof_covered_gates: proof,
+        }
+    };
+    let (separate, combined) = (plan(ClippyPass::Separate), plan(ClippyPass::InDylint));
+    assert_eq!(combined.required_gates, separate.required_gates);
+    let labels: Vec<_> = combined.steps.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(combined.steps.len() * 2, separate.steps.len(), "{labels:?}");
+
+    let evidence = |exit_code: i32| {
+        let status = if exit_code == 0 {
+            StepStatus::Passed
+        } else {
+            StepStatus::Failed
+        };
+        combined
+            .steps
+            .iter()
+            .flat_map(|step| {
+                expand_rust_step_evidence(step, &step.argv, host, status, Some(exit_code), 1, None)
+            })
+            .collect::<Vec<_>>()
+    };
+    let report = evaluate_plan_report(&combined, evidence(0));
+    assert!(report.authorized, "{report:?}");
+    assert!(!evaluate_plan_report(&combined, evidence(1)).authorized);
+}

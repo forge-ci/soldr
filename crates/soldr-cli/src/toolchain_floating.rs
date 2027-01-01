@@ -307,7 +307,7 @@ pub(crate) fn maybe_dylint_upgrade_advisory(
 /// Multi-bundle `DylintDriverVersion` lookup for `channel` (soldr#5422).
 ///
 /// Resolves `channel` against the cached or embedded `dylint_bundles` map so
-/// coexisting bundles (for example `6.6.0-nightly-2026-11-13` and
+/// coexisting bundles (for example `6.8.0-nightly-2026-11-13` and
 /// `6.2.0-nightly-2026-08-15`) each stage into their own version-scoped driver
 /// directory (`<soldr_root>/dylint/drivers/v<ver>/`) without clashing. Falls
 /// back to [`DylintDriverVersion::pinned`] when no bundle matches.
@@ -315,11 +315,20 @@ pub(crate) fn driver_version_for_channel(
     channel: &str,
     paths: &SoldrPaths,
 ) -> Result<DylintDriverVersion, SoldrError> {
+    let pinned = DylintDriverVersion::pinned()?;
     let loaded = load_cached_or_embedded_toolchain_channels(paths);
+    // Two releases can serve one nightly; only ours matches our cargo-dylint.
+    if loaded
+        .manifest
+        .bundle_for_nightly_and_version(channel, &pinned.to_string())
+        .is_some()
+    {
+        return Ok(pinned);
+    }
     if let Some((_, bundle)) = loaded.manifest.bundle_for_nightly(channel) {
         return DylintDriverVersion::parse(&bundle.cargo_dylint_version);
     }
-    DylintDriverVersion::pinned()
+    Ok(pinned)
 }
 
 /// True when `channel` has a pre-deployed driver according to either the

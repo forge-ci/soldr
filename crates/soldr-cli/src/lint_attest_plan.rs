@@ -242,6 +242,8 @@ pub(crate) fn build_worker_rust_steps(
         dylint_ws_scope: &dylint_ws_scope,
         dylint_ws_flags: &dylint_ws_flags,
         skip_cross_dylint: !cross_dylint,
+        // `soldr lint` folds the finished step list itself.
+        clippy_pass: crate::clippy_in_dylint::ClippyPass::Separate,
     };
     let mut steps = Vec::new();
     let mut required_gates = Vec::new();
@@ -313,6 +315,9 @@ pub(crate) fn build_plan_with_decision(
                 dylint_ws_scope: &dylint_ws_scope,
                 dylint_ws_flags: &dylint_ws_flags,
                 skip_cross_dylint: skip_reason.is_some(),
+                clippy_pass: crate::clippy_in_dylint::clippy_pass(
+                    &crate::cargo_metadata_soldr::lint_config_from(root)?.0,
+                ),
             };
             plan_steps::push_rust_compile_steps(
                 &inputs,
@@ -424,7 +429,7 @@ pub(crate) fn evaluate_plan_report(
                             .map_or(planned.target.as_str(), |(target, _)| target);
                         if !step_matches_push_scope(
                             recorded,
-                            &planned.tool,
+                            gate_tool(gate, planned),
                             gate_target,
                             &plan.host,
                         ) {
@@ -733,6 +738,13 @@ fn append_proof_covered_dylint_evidence(
     }
 }
 
+/// The lint a gate asks for. A combined step covers gates of both.
+fn gate_tool<'a>(gate: &'a str, planned: &'a AttestPlanStep) -> &'a str {
+    gate.strip_prefix("rust/")
+        .and_then(|rest| rest.rsplit_once('/'))
+        .map_or(planned.tool.as_str(), |(_, tool)| tool)
+}
+
 fn expand_rust_step_evidence(
     planned_step: &AttestPlanStep,
     args: &[String],
@@ -765,7 +777,7 @@ fn expand_rust_step_evidence(
             StepEvidence {
                 gate: Some(gate.clone()),
                 label: planned_step.label.clone(),
-                tool: planned_step.tool.clone(),
+                tool: gate_tool(gate, planned_step).to_owned(),
                 target,
                 args: args.to_vec(),
                 status,

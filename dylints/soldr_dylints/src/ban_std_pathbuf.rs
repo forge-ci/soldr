@@ -18,6 +18,9 @@
 //!    and inferred local bindings via `check_local` (`pat_ty(local.pat)`),
 //!    skipping external macros, compiler desugarings, and plain local reads.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use rustc_errors::DiagDecorator;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::LocalDefId;
@@ -459,8 +462,21 @@ fn emit(cx: &LateContext<'_>, span: Span) {
     );
 }
 
+thread_local! {
+    /// Every expression, type and binding asks about its file, and the answer
+    /// walks both allowlists: without this it was 18% of checking `soldr_cli`.
+    static ENFORCED_FILES: RefCell<HashMap<String, bool>> = RefCell::default();
+}
+
 fn is_enforced_file(normalized: &str) -> bool {
-    filename_is_in_scope(normalized) && !is_exempt_or_allowlisted(normalized)
+    ENFORCED_FILES.with_borrow_mut(|known| {
+        if let Some(enforced) = known.get(normalized) {
+            return *enforced;
+        }
+        let enforced = filename_is_in_scope(normalized) && !is_exempt_or_allowlisted(normalized);
+        known.insert(normalized.to_owned(), enforced);
+        enforced
+    })
 }
 
 fn filename_is_in_scope(normalized: &str) -> bool {
@@ -480,7 +496,9 @@ fn filename_is_in_scope(normalized: &str) -> bool {
 }
 
 fn matches_suffix(normalized: &str, suffix: &str) -> bool {
-    normalized == suffix || normalized.ends_with(&format!("/{suffix}"))
+    normalized
+        .strip_suffix(suffix)
+        .is_some_and(|parent| parent.is_empty() || parent.ends_with('/'))
 }
 
 fn allowlist_entries(raw: &'static str) -> impl Iterator<Item = &'static str> {

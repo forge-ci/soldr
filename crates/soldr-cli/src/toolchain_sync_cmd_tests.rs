@@ -66,8 +66,8 @@ fn sync_check_detects_drift_without_modifying_disk_then_apply_updates_cleanly() 
     assert!(updated_lib_tc.contains("channel = \"nightly-2026-11-13\""));
 
     let updated_lib_cargo = std::fs::read_to_string(lib.join("Cargo.toml")).unwrap();
-    assert!(updated_lib_cargo.contains("dylint_linting = \"=6.6.0\""));
-    assert!(updated_lib_cargo.contains("version = \"=6.6.0\""));
+    assert!(updated_lib_cargo.contains("dylint_linting = \"=6.8.0\""));
+    assert!(updated_lib_cargo.contains("version = \"=6.8.0\""));
 
     // Second --check reports zero drift.
     let clean = sync_workspace_files(dir.path(), &resolved, true, true).unwrap();

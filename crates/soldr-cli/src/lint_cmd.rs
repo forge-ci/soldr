@@ -7,6 +7,7 @@ use crate::cargo_front_door;
 #[cfg(test)]
 use crate::cargo_metadata_soldr::DylintTarget;
 use crate::cargo_metadata_soldr::LintStep;
+use crate::clippy_in_dylint::ClippyPass;
 use crate::core::CommandEnvExt as _;
 use crate::core::SoldrError;
 use crate::current_soldr_binary;
@@ -402,7 +403,16 @@ impl LintPlan {
             self.mode,
             LintMode::Default | LintMode::Rust | LintMode::All
         );
-        crate::lint_checks::filter_steps_with_builtin_ci(plan, &self.check_filter, has_builtin_ci)
+        let selected = crate::lint_checks::filter_steps_with_builtin_ci(
+            plan,
+            &self.check_filter,
+            has_builtin_ci,
+        )?;
+        // `--only` and `--skip` name the two passes, so they choose first.
+        Ok(match crate::clippy_in_dylint::clippy_pass(&config) {
+            ClippyPass::InDylint => crate::clippy_in_dylint::fold_lint_steps(selected),
+            ClippyPass::Separate => selected,
+        })
     }
 
     fn append_repo_extras(

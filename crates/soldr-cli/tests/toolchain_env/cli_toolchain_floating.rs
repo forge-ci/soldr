@@ -40,7 +40,7 @@ fn cli_toolchain_resolve_and_sync_end_to_end_offline() {
     assert_eq!(doc["stable"], "1.101.0");
     assert_eq!(doc["resolved_rust_channel"], "1.101.0");
     assert_eq!(doc["nightly"], "nightly-2026-11-13");
-    assert_eq!(doc["dylint_version"], "6.6.0");
+    assert_eq!(doc["dylint_version"], "6.8.0");
     assert_eq!(doc["resolution_source"], "embedded-default");
 
     // 2. `soldr toolchain sync --check --offline` exits 1 on drift without modifying disk.
@@ -196,7 +196,7 @@ fn cli_strict_blessed_rejects_unblessed_compiler_and_legacy_dylint() {
         "{red_dylint_stderr}"
     );
     assert!(
-        red_dylint_stderr.contains("6.6.0-nightly-2026-11-13"),
+        red_dylint_stderr.contains("6.8.0-nightly-2026-11-13"),
         "{red_dylint_stderr}"
     );
 }
@@ -258,7 +258,7 @@ fn cli_allow_unblessed_emits_yellow_warning_and_blessed_default_is_silent() {
     );
     assert!(ansi_stderr.contains("\x1b[0m"), "{ansi_stderr:?}");
 
-    // 2. GREEN (Blessed default): floating (1.100.1) + 6.6.0-nightly-2026-11-13
+    // 2. GREEN (Blessed default): floating (1.100.1) + 6.8.0-nightly-2026-11-13
     //    succeeds with ZERO warnings.
     let blessed_ws = unique_temp_dir("blessed-default-zero-warnings");
     fs::write(
@@ -284,6 +284,6 @@ fn cli_allow_unblessed_emits_yellow_warning_and_blessed_default_is_silent() {
     assert_eq!(blessed_doc["resolved_rust_channel"], "1.100.1");
     assert_eq!(
         blessed_doc["resolved_dylint_bundle"],
-        "6.6.0-nightly-2026-11-13"
+        "6.8.0-nightly-2026-11-13"
     );
 }

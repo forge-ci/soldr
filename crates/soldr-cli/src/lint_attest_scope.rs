@@ -106,6 +106,17 @@ impl RustLintTool {
             Self::Dylint => "dylint",
         }
     }
+
+    /// The `soldr lint` step a planned step's wire name stands for.
+    pub(crate) fn step_kind(wire: &str) -> Option<crate::cargo_metadata_soldr::LintStep> {
+        use crate::cargo_metadata_soldr::LintStep;
+        [
+            (Self::Clippy, LintStep::Clippy),
+            (Self::Dylint, LintStep::Dylint),
+        ]
+        .into_iter()
+        .find_map(|(tool, step)| (tool.wire() == wire).then_some(step))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

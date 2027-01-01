@@ -12,7 +12,7 @@ Soldr Cargo builds. The choice applies to dev, test and release profiles.
 For example, run `SOLDR_CODEGEN_BACKEND=llvm soldr cargo test` to reproduce
 a failure with LLVM. Cargo keeps the project's toolchain pin. Soldr's own
 builds, Clippy and Dylint use nightly-2026-11-13. The lint library uses
-Dylint 6.6.0 with its matching driver.
+Dylint 6.8.0 with its matching driver.
 
 The [published catalogue](https://github.com/zackees/soldr-toolchain/issues/243)
 provides Forge v0.2.3 for Rust 1.99.1, 1.100.1 and nightly-2026-11-13

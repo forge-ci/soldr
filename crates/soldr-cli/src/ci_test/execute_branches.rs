@@ -461,6 +461,55 @@ pub(super) async fn run_stage_group_mode(
     }
 }
 
+/// The `clippy` stage, for a plan that has one.
+pub(super) async fn run_separate_clippy(
+    spawner: &impl StageSpawner,
+    plan: &CiTestPlan,
+    pass: ClippyPass,
+) -> Result<i32, SoldrError> {
+    match pass {
+        ClippyPass::Separate => run_group(spawner, plan, &["clippy"]).await,
+        ClippyPass::InDylint => Ok(0),
+    }
+}
+
+/// The lint library and then the analysis that also runs Clippy.
+pub(super) async fn run_combined_analysis(
+    factory: &StageCommandFactory,
+    plan: &CiTestPlan,
+    skip_libraries: bool,
+) -> Result<i32, SoldrError> {
+    let verifier = PlanDylintVerifier {
+        plan,
+        report_path: &factory.ci_test_report_path,
+    };
+    let mut branch = DylintBranch::compilation_from_plan(plan, skip_libraries, &verifier)?;
+    run_dylint_stages(factory, &mut branch, &verifier).await
+}
+
+/// Run a Dylint branch one stage after another, up to the first failure.
+pub(super) async fn run_dylint_stages(
+    spawner: &impl StageSpawner,
+    branch: &mut DylintBranch<'_>,
+    verifier: &impl DylintBranchVerifier,
+) -> Result<i32, SoldrError> {
+    while let Some(stage) = branch.current() {
+        let started = Instant::now();
+        let code = run_stage_group(spawner, &[stage]).await?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        spawner.record_stage_outcome(&stage.name, elapsed_ms, code);
+        eprintln!(
+            "soldr ci-test: stage `{}` completed in {} ms",
+            stage.name, elapsed_ms
+        );
+        if failure_code(code).is_some() {
+            return Ok(code);
+        }
+        let _ = branch.advance(verifier)?;
+    }
+    Ok(0)
+}
+
 async fn run_stage_lint(
     factory: &mut StageCommandFactory,
     plan: &CiTestPlan,
@@ -476,7 +525,7 @@ async fn run_stage_lint(
             message: "soldr ci-test: missing Dylint toolchain plan".into(),
         })?;
     let preparing = kernal_api::rt::tokio::spawn(prepare_dylint(dylint_plan));
-    let clippy = run_group(factory, plan, &["clippy"]).await;
+    let clippy = run_separate_clippy(factory, plan, clippy_pass_of(&plan.stages)).await;
     let prepared = preparing
         .await
         .map_err(|error| SoldrError::InvalidConfiguration {
@@ -502,19 +551,8 @@ async fn run_stage_lint(
     } else {
         DylintBranch::full_from_plan(plan, library_decision.skip, &verifier)?
     };
-    while let Some(stage) = branch.current() {
-        let started = Instant::now();
-        let code = run_stage_group(factory, &[stage]).await?;
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-        factory.record_stage_outcome(&stage.name, elapsed_ms, code);
-        eprintln!(
-            "soldr ci-test: stage `{}` completed in {} ms",
-            stage.name, elapsed_ms
-        );
-        if let Some(failure) = failure_code(code) {
-            return Ok(failure);
-        }
-        let _ = branch.advance(&verifier)?;
+    if let Some(failure) = failure_code(run_dylint_stages(factory, &mut branch, &verifier).await?) {
+        return Ok(failure);
     }
     if branch.libraries_built {
         dylint_library_marker::finish(&library_decision);

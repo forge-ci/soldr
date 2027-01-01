@@ -14,6 +14,7 @@ use soldr_cli_build::tools::{GitHubPin, PythonVersion};
 
 use super::{scope, AttestPlanOptions, AttestPlanStep, PlanStepKind};
 use crate::cargo_metadata_canonical::CanonicalTarget;
+use crate::clippy_in_dylint::ClippyPass;
 use crate::core::{SoldrError, TargetTriple};
 
 fn build_clippy_argv(
@@ -64,6 +65,7 @@ pub(crate) struct RustCompilePlanInputs<'a> {
     pub(crate) dylint_ws_scope: &'a scope::CargoScope,
     pub(crate) dylint_ws_flags: &'a [String],
     pub(crate) skip_cross_dylint: bool,
+    pub(crate) clippy_pass: ClippyPass,
 }
 
 struct RankedCollector {
@@ -302,7 +304,31 @@ pub(crate) fn push_rust_compile_steps(
         &mut collector,
         proof_covered_gates,
     );
-    steps.extend(collector.into_sorted_steps());
+    let planned = collector.into_sorted_steps();
+    steps.extend(match inputs.clippy_pass {
+        ClippyPass::InDylint => fold_clippy_into_dylint(planned),
+        ClippyPass::Separate => planned,
+    });
+}
+
+fn fold_clippy_into_dylint(steps: Vec<AttestPlanStep>) -> Vec<AttestPlanStep> {
+    let gates = |step: &AttestPlanStep| {
+        if step.covered_gates.is_empty() {
+            vec![step.gate.clone()]
+        } else {
+            step.covered_gates.clone()
+        }
+    };
+    crate::clippy_in_dylint::fold_pairs(
+        steps,
+        |step| Some((scope::RustLintTool::step_kind(&step.tool)?, &step.argv)),
+        |dylint, clippy, argv| AttestPlanStep {
+            covered_gates: [gates(clippy), gates(&dylint)].concat(),
+            label: crate::clippy_in_dylint::combined_label(&dylint.label),
+            argv,
+            ..dylint
+        },
+    )
 }
 
 /// `rust/all/ci-static` covers formatting (soldr#5261), so no Rust-compile

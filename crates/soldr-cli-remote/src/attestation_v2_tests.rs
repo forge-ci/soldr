@@ -467,3 +467,52 @@ fn step_matches_push_scope_rejects_flags_smuggled_after_double_dash() {
         host
     ));
 }
+
+#[test]
+fn a_combined_pass_proves_both_gates_and_a_plain_one_only_its_own() {
+    let host = "x86_64-unknown-linux-gnu";
+    let row = |tool: &str, flag: &[&str]| {
+        let mut args = vec!["dylint"];
+        args.extend_from_slice(flag);
+        args.extend_from_slice(&["--all", "--", "--workspace", "--all-targets"]);
+        step_with_args(tool, host, &args)
+    };
+    let combined = ["--with-clippy=lib,bins"];
+    for tool in ["clippy", "dylint"] {
+        assert!(step_matches_push_scope(
+            &row(tool, &combined),
+            tool,
+            host,
+            host
+        ));
+    }
+    assert!(!step_matches_push_scope(
+        &row("clippy", &[]),
+        "clippy",
+        host,
+        host
+    ));
+
+    let gates = |flag: &[&str]| -> Vec<Option<String>> {
+        step_evidences_from_cargo(
+            "lint",
+            &row("dylint", flag).args,
+            host,
+            StepStatus::Passed,
+            Some(0),
+            1,
+            None,
+        )
+        .into_iter()
+        .map(|step| step.gate)
+        .collect()
+    };
+    assert_eq!(
+        gates(&combined),
+        [
+            Some(format!("rust/{host}/dylint")),
+            Some(format!("rust/{host}/clippy"))
+        ]
+    );
+    assert_eq!(gates(&[]), [Some(format!("rust/{host}/dylint"))]);
+}

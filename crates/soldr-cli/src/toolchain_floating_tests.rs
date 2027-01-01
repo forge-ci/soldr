@@ -11,13 +11,13 @@ fn multi_bundle_driver_versions_coexist_without_clash() {
     let v62 =
         driver_version_for_channel("nightly-2026-08-15-x86_64-unknown-linux-gnu", &paths).unwrap();
 
-    assert_eq!(v66, DylintDriverVersion::new(6, 6, 0));
+    assert_eq!(v66, DylintDriverVersion::new(6, 8, 0));
     assert_eq!(v62, DylintDriverVersion::new(6, 2, 0));
 
     let root_66 = DylintDriverRoot::soldr_owned(&paths.root, v66);
     let root_62 = DylintDriverRoot::soldr_owned(&paths.root, v62);
     assert_ne!(root_66.path(), root_62.path());
-    assert!(root_66.path().ends_with("v6.6.0"));
+    assert!(root_66.path().ends_with("v6.8.0"));
     assert!(root_62.path().ends_with("v6.2.0"));
 
     assert!(is_known_published_driver_nightly(
@@ -65,7 +65,7 @@ fn maybe_dylint_upgrade_advisory_warns_for_legacy_library_pin() {
 
     let advisory = maybe_dylint_upgrade_advisory(temp.path(), "nightly-2026-08-15", &paths)
         .expect("legacy bundle pin should emit upgrade advisory");
-    assert!(advisory.contains("6.6.0-nightly-2026-11-13"), "{advisory}");
+    assert!(advisory.contains("6.8.0-nightly-2026-11-13"), "{advisory}");
 
     assert_eq!(
         maybe_dylint_upgrade_advisory(temp.path(), "nightly-2026-11-13", &paths),
@@ -101,15 +101,15 @@ fn dylint_toolchain_resolve_plan_uses_floating_channel_when_policy_present() {
         "channels": {
             "floating": {
                 "rust": { "channel": "1.101.0", "msrv_train": "1.101" },
-                "dylint_bundle": "6.6.0-nightly-2026-11-13"
+                "dylint_bundle": "6.8.0-nightly-2026-11-13"
             }
         },
         "dylint_bundles": {
-            "6.6.0-nightly-2026-11-13": {
-                "cargo_dylint_version": "6.6.0",
-                "dylint_link_version": "6.6.0",
-                "dylint_linting_version": "6.6.0",
-                "dylint_testing_version": "6.6.0",
+            "6.8.0-nightly-2026-11-13": {
+                "cargo_dylint_version": "6.8.0",
+                "dylint_link_version": "6.8.0",
+                "dylint_linting_version": "6.8.0",
+                "dylint_testing_version": "6.8.0",
                 "nightly": "nightly-2026-11-13",
                 "rustc_release": "1.102.0-nightly",
                 "rustc_commit_hash": "0123456789abcdef0123456789abcdef01234567",

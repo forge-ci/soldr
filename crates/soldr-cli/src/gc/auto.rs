@@ -64,7 +64,10 @@ const SCRATCH_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 /// spawn per throttle window.
 // reason: detached sweeper outlives this process; it writes its own
 // diagnostics to `auto-gc.log`, so the inherited streams carry nothing.
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
+#[cfg_attr(
+    dylint_lib = "soldr_dylints",
+    expect(ban_swallowed_child_stdio, reason = "reviewed soldr_dylints exception")
+)]
 pub(crate) fn maybe_spawn_auto_gc_sweeper(paths: &SoldrPaths) {
     // soldr#4828: record private roots so the orphan-root pass can find them.
     super::root_registry::note_root_use(paths);
@@ -863,7 +866,10 @@ fn run_soldr_target_purge_background(
         // Each read opens the registry anew on purpose: keeping the handle
         // would keep the root across the deletions, and a starting daemon
         // waits for it (soldr#5310). The open is nothing beside the delete.
-        #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
+        #[cfg_attr(
+            dylint_lib = "soldr_dylints",
+            expect(ban_sqlite_open_in_loop, reason = "reviewed soldr_dylints exception")
+        )]
         let still_cold = background_log.is_none()
             || target_still_cold(&cand.path, &options, || super::daemon_registry_rows(paths));
         if !still_cold {

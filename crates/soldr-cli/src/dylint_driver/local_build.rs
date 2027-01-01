@@ -23,7 +23,7 @@ use crate::dylint_toolchain::DylintToolchainPlan;
 use crate::fetch::DylintDriverVersion;
 use crate::toolchain_dir_name::path_toolchain_binary;
 
-use super::{driver_root, qualified_driver_channel, require_prebuilt_driver};
+use super::{driver_root, probe_owned_driver, qualified_driver_channel};
 
 // ---------------------------------------------------------------------
 // Tier 2: cached local driver build (soldr#2349).
@@ -860,7 +860,7 @@ pub(super) fn lock_driver_build(driver_dir: &Path) -> Result<File, SoldrError> {
 /// Skip condition for the local-build fallback: the on-disk marker must
 /// match this exact `(plan, cargo_dylint_version, host)` key, *and* the
 /// binary it names must still exist and answer the same `-V` identity probe
-/// [`require_prebuilt_driver`] uses for the catalogue path. A matching
+/// [`super::require_prebuilt_driver`] uses for the catalogue path. A matching
 /// marker next to a missing or now-broken binary is not a skip condition —
 /// it triggers a rebuild.
 pub(super) fn driver_build_satisfied(
@@ -870,13 +870,13 @@ pub(super) fn driver_build_satisfied(
     paths: &SoldrPaths,
 ) -> bool {
     read_driver_build_marker(&driver_dir.join(DRIVER_BUILD_MARKER_NAME)).as_ref() == Some(marker)
-        && require_prebuilt_driver(plan, paths).is_ok()
+        && probe_owned_driver(plan, paths).is_ok()
 }
 
 /// Attempt tier 2 (soldr#2349): a cached local build of the driver.
 ///
 /// Returns `Ok(())` only when a probe-verified driver is installed at the
-/// path [`require_prebuilt_driver`] expects — whether by a marker-satisfied
+/// path [`super::require_prebuilt_driver`] expects — whether by a marker-satisfied
 /// skip, or by this call actually building and installing it. Every reason
 /// the fallback did not happen (declined by env var, refused under strict
 /// trust, or a genuine build failure) comes back as `Err` with the reason in
@@ -920,7 +920,7 @@ pub(super) fn ensure_local_driver_build(
     match probe_shared_driver_cache(&shared_cache_dir, &marker) {
         SharedDriverCacheOutcome::Hit { binary, sha256 } => {
             if install_local_driver(&binary, &driver_dir, &qualified_channel).is_ok()
-                && require_prebuilt_driver(plan, paths).is_ok()
+                && probe_owned_driver(plan, paths).is_ok()
             {
                 write_driver_build_marker(&driver_dir.join(DRIVER_BUILD_MARKER_NAME), &marker)?;
                 eprintln!(
@@ -958,7 +958,7 @@ pub(super) fn ensure_local_driver_build(
     // Verify with the exact same identity probe the catalogue path uses — a
     // build that exits 0 but produces a driver cargo-dylint would refuse
     // must not be recorded as satisfied.
-    require_prebuilt_driver(plan, paths)?;
+    probe_owned_driver(plan, paths).map_err(|(_, error)| error)?;
 
     write_driver_build_marker(&driver_dir.join(DRIVER_BUILD_MARKER_NAME), &marker)?;
 

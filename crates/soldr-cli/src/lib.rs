@@ -210,6 +210,7 @@ pub mod daemon_entry;
 /// `soldr_main.rs` so that file could stop growing.
 pub(crate) use soldr_cli_diagnostics::daemon_exit_attribution;
 pub(crate) mod broker_route_version;
+mod clippy_in_dylint;
 pub(crate) mod daemon_status_render;
 mod darwin_lld_config;
 pub mod docker_cross;

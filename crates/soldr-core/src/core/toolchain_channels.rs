@@ -299,6 +299,24 @@ impl ToolchainChannelsManifest {
         best
     }
 
+    /// The bundle built for `nightly` by exactly this Dylint release.
+    ///
+    /// [`Self::bundle_for_nightly`] prefers a better status, then a newer
+    /// Dylint. A soldr that pins `cargo-dylint` needs the driver of its own
+    /// release, whatever else the channel document lists for that nightly.
+    pub fn bundle_for_nightly_and_version(
+        &self,
+        nightly: &str,
+        dylint_version: &str,
+    ) -> Option<&DylintBundleSpec> {
+        let canonical = canonical_dated_nightly(nightly);
+        self.dylint_bundles.values().find(|spec| {
+            canonical_dated_nightly(&spec.nightly) == canonical
+                && spec.cargo_dylint_version == dylint_version
+                && spec.status != DylintBundleStatus::Deprecated
+        })
+    }
+
     /// Look up a bundle by `cargo_dylint_version` (for example `"6.6.0"`).
     #[must_use]
     pub fn bundle_for_dylint_version(

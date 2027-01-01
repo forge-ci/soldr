@@ -860,7 +860,10 @@ fn short_test_socket_path(stem: &str) -> (kernal_api::fs::TemporaryDirectory, St
 /// `BackendRegistry` BEFORE sending `Shutdown`, so no new client dials a
 /// stopping daemon whose accept loops are aborted.
 #[test]
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+#[cfg_attr(
+    dylint_lib = "soldr_dylints",
+    expect(ban_raw_sync_primitive, reason = "reviewed soldr_dylints exception")
+)]
 fn reaping_idle_route_quarantines_and_removes_from_registry_before_shutdown() {
     use running_process::broker::server::BrokerInstanceKey;
 
@@ -918,7 +921,10 @@ fn reaping_idle_route_quarantines_and_removes_from_registry_before_shutdown() {
 /// `Idle` (before `claim_and_quarantine_idle_backend`), the lock-protected
 /// re-check must abort reaping and never stop the daemon.
 #[test]
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+#[cfg_attr(
+    dylint_lib = "soldr_dylints",
+    expect(ban_raw_sync_primitive, reason = "reviewed soldr_dylints exception")
+)]
 fn fresh_requester_arriving_before_claim_aborts_reap() {
     use running_process::broker::server::BrokerInstanceKey;
 
@@ -976,7 +982,10 @@ fn fresh_requester_arriving_before_claim_aborts_reap() {
 /// `finish_reap` must lift quarantine WITHOUT forgetting the route, keeping the
 /// newly arrived requester in `route_owners`.
 #[test]
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+#[cfg_attr(
+    dylint_lib = "soldr_dylints",
+    expect(ban_raw_sync_primitive, reason = "reviewed soldr_dylints exception")
+)]
 fn fresh_requester_arriving_during_drain_prevents_forget() {
     use running_process::broker::server::BrokerInstanceKey;
 

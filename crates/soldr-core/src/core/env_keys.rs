@@ -107,6 +107,9 @@ env_keys! {
     DylintHome = "DYLINT_HOME": Path, foreign, public, "Foreign variable `DYLINT_HOME` read from or set for child tools.";
     DylintLibs = "DYLINT_LIBS": String, foreign, public, "Foreign variable `DYLINT_LIBS` read from or set for child tools.";
     DylintLinkEnableCopyLibrary = "DYLINT_LINK_ENABLE_COPY_LIBRARY": String, foreign, public, "Foreign variable `DYLINT_LINK_ENABLE_COPY_LIBRARY` read from or set for child tools.";
+    DylintRustflags = "DYLINT_RUSTFLAGS": String, foreign, public, "Compiler flags the Dylint driver appends for every workspace crate it checks.";
+    DylintSoldrClippy = "DYLINT_SOLDR_CLIPPY": String, foreign, internal, "Set for soldr's Dylint driver: run Clippy in the same compiler pass.";
+    DylintSoldrLibraryTargets = "DYLINT_SOLDR_LIBRARY_TARGETS": String, foreign, internal, "Set for soldr's Dylint driver: target kinds the lint libraries check in a combined pass.";
     DylintTestFail = "DYLINT_TEST_FAIL": String, foreign, internal, "Child fixture variable `DYLINT_TEST_FAIL`.";
     ExpectedSha = "EXPECTED_SHA": String, foreign, public, "Foreign variable `EXPECTED_SHA` read from or set for child tools.";
     FixtureDir = "FIXTURE_DIR": String, foreign, internal, "Child fixture variable `FIXTURE_DIR`.";
@@ -515,6 +518,7 @@ env_keys! {
     SoldrLintParallelism = "SOLDR_LINT_PARALLELISM": String, owned, internal, "Soldr configuration variable `SOLDR_LINT_PARALLELISM`.";
     SoldrLintPriority = "SOLDR_LINT_PRIORITY": Bool, owned, internal, "Prioritize lint compiler and resident work in daemon admission (soldr#4218).";
     SoldrLintPruneTargets = "SOLDR_LINT_PRUNE_TARGETS": Bool, owned, internal, "Prune ephemeral target/lint-targets/<tool>-<target> directories on check exit (defaults on when CI=true).";
+    SoldrLintSeparateClippy = "SOLDR_LINT_SEPARATE_CLIPPY": Bool, owned, public, "Run Clippy and Dylint as separate passes even when the repository sets `clippy_in_dylint`.";
     SoldrLintStepReportPath = "SOLDR_LINT_STEP_REPORT_PATH": Path, owned, internal, "Soldr internal variable `SOLDR_LINT_STEP_REPORT_PATH` (tests and child plumbing).";
     SoldrLlvmDir = "SOLDR_LLVM_DIR": Path, owned, public, "Soldr configuration variable `SOLDR_LLVM_DIR`.";
     SoldrLlvmFetchPendingDir = "SOLDR_LLVM_FETCH_PENDING_DIR": Path, owned, internal, "Soldr configuration variable `SOLDR_LLVM_FETCH_PENDING_DIR`.";
