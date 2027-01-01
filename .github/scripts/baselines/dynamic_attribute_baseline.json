@@ -9,7 +9,7 @@
     "getattr": 1
   },
   ".github/scripts/ci_plan.py": {
-    "getattr": 14
+    "getattr": 3
   },
   ".github/scripts/ci_summary.py": {
     "getattr": 2
@@ -188,15 +188,8 @@
     "monkeypatch.setattr": 4,
     "setattr": 1
   },
-  "tests/test_ci_plan.py": {
-    "monkeypatch.delattr": 1,
-    "monkeypatch.setattr": 9
-  },
   "tests/test_ci_proof_v3_pilot.py": {
     "monkeypatch.setattr": 13
-  },
-  "tests/test_ci_queue_replay.py": {
-    "monkeypatch.setattr": 1
   },
   "tests/test_ci_summary.py": {
     "getattr": 1,

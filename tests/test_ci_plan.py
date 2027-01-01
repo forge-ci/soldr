@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import sys
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -14,6 +16,24 @@ from conftest import load_script_module
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "ci_plan.py"
 PLAN = load_script_module(SCRIPT, "ci_plan")
+
+
+def _const_event_paths(
+    paths: list[str] | None,
+) -> Callable[[str, str], Awaitable[list[str] | None]]:
+    async def fake(_event_name: str, _event_text: str) -> list[str] | None:
+        return None if paths is None else list(paths)
+
+    return fake
+
+
+def _const_push_paths(paths: list[str] | None):
+    # Return type is inferred: `PLAN` is a runtime-loaded `ModuleType`, so the
+    # `PathsForPush` Protocol cannot be named statically from this file.
+    async def fake(_event_text: str, *, diff_base_sha: str = "") -> list[str] | None:
+        return None if paths is None else list(paths)
+
+    return fake
 
 
 def _inp(
@@ -503,7 +523,7 @@ def test_linux_builds_run_for_queue_schedule_and_release(event: str, mode: str) 
 
 
 def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_diff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     event = tmp_path / "event.json"
     event.write_text(
@@ -512,14 +532,10 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
     )
 
     out_skip = tmp_path / "skip.out"
-    monkeypatch.setattr(
-        PLAN,
-        "changed_paths_for_event",
-        AsyncMock(
-            side_effect=lambda *_args: [
-                ".claude/skills/foo/SKILL.md",
-                "tests/test_foo.py",
-            ]
+    deps = dataclasses.replace(
+        PLAN.DEFAULT_CI_PLAN_DEPS,
+        event_paths=_const_event_paths(
+            [".claude/skills/foo/SKILL.md", "tests/test_foo.py"]
         ),
     )
     rc = PLAN.main(
@@ -532,7 +548,8 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
             str(event),
             "--github-output",
             str(out_skip),
-        ]
+        ],
+        deps,
     )
     assert rc == 0
     kv_skip = dict(
@@ -545,8 +562,8 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
 
     # Unknown changes are treated as Rust changes. The queue builds either way.
     out_closed = tmp_path / "closed.out"
-    monkeypatch.setattr(
-        PLAN, "changed_paths_for_event", AsyncMock(side_effect=lambda *_args: None)
+    deps = dataclasses.replace(
+        PLAN.DEFAULT_CI_PLAN_DEPS, event_paths=_const_event_paths(None)
     )
     rc = PLAN.main(
         [
@@ -558,7 +575,8 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
             str(event),
             "--github-output",
             str(out_closed),
-        ]
+        ],
+        deps,
     )
     assert rc == 0
     kv_closed = dict(
@@ -1190,10 +1208,9 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
         json.dumps({"before": base_sha, "after": head_sha}), encoding="utf-8"
     )
     push_out = tmp_path / "push.out"
-    monkeypatch.setattr(
-        PLAN,
-        "changed_paths_for_push",
-        AsyncMock(side_effect=lambda *_a, **_kw: ["crates/soldr-daemon/src/lib.rs"]),
+    deps = dataclasses.replace(
+        PLAN.DEFAULT_CI_PLAN_DEPS,
+        push_paths=_const_push_paths(["crates/soldr-daemon/src/lib.rs"]),
     )
     assert (
         PLAN.main(
@@ -1210,7 +1227,8 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
                 head_sha,
                 "--github-output",
                 str(push_out),
-            ]
+            ],
+            deps,
         )
         == 0
     )
@@ -1251,7 +1269,8 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
                 head_sha,
                 "--github-output",
                 str(zero_out),
-            ]
+            ],
+            deps,
         )
         == 0
     )
@@ -1267,14 +1286,10 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
         encoding="utf-8",
     )
     mg_out = tmp_path / "mg.out"
-    monkeypatch.setattr(
-        PLAN,
-        "changed_paths_for_event",
-        AsyncMock(
-            side_effect=lambda *_a: [
-                ".github/workflows/ci.yml",
-                "tests/test_ci_plan.py",
-            ]
+    deps = dataclasses.replace(
+        deps,
+        event_paths=_const_event_paths(
+            [".github/workflows/ci.yml", "tests/test_ci_plan.py"]
         ),
     )
     assert (
@@ -1290,7 +1305,8 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
                 head_sha,
                 "--github-output",
                 str(mg_out),
-            ]
+            ],
+            deps,
         )
         == 0
     )
@@ -1324,7 +1340,8 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
                 "true",
                 "--github-output",
                 str(proof_out),
-            ]
+            ],
+            deps,
         )
         == 0
     )
@@ -1348,7 +1365,8 @@ def test_cli_resolves_gen043g_fields_across_push_pr_merge_group_and_dispatch(
                 head_sha,
                 "--github-output",
                 str(wd_out),
-            ]
+            ],
+            deps,
         )
         == 0
     )
@@ -1416,9 +1434,7 @@ def test_cache_invalidation_expected_is_false_for_schedule_dispatch_closed_or_dr
         assert PLAN.compute_ci_plan(case).cache_invalidation_expected is False, case
 
 
-def test_cli_auto_detects_cache_invalidation_expected_from_diff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_cli_auto_detects_cache_invalidation_expected_from_diff(tmp_path: Path) -> None:
     event = tmp_path / "event.json"
     event.write_text(
         json.dumps(
@@ -1428,12 +1444,9 @@ def test_cli_auto_detects_cache_invalidation_expected_from_diff(
     )
 
     out_bump = tmp_path / "bump.out"
-    monkeypatch.setattr(
-        PLAN,
-        "changed_paths_for_event",
-        AsyncMock(
-            side_effect=lambda *_args: ["Cargo.lock", "crates/soldr-cli/src/main.rs"]
-        ),
+    deps = dataclasses.replace(
+        PLAN.DEFAULT_CI_PLAN_DEPS,
+        event_paths=_const_event_paths(["Cargo.lock", "crates/soldr-cli/src/main.rs"]),
     )
     assert (
         PLAN.main(
@@ -1446,7 +1459,8 @@ def test_cli_auto_detects_cache_invalidation_expected_from_diff(
                 str(event),
                 "--github-output",
                 str(out_bump),
-            ]
+            ],
+            deps,
         )
         == 0
     )
@@ -1457,8 +1471,8 @@ def test_cli_auto_detects_cache_invalidation_expected_from_diff(
 
     # Unreadable diff fails closed to cache_invalidation_expected=False.
     out_none = tmp_path / "none.out"
-    monkeypatch.setattr(
-        PLAN, "changed_paths_for_event", AsyncMock(side_effect=lambda *_args: None)
+    deps = dataclasses.replace(
+        PLAN.DEFAULT_CI_PLAN_DEPS, event_paths=_const_event_paths(None)
     )
     assert (
         PLAN.main(
@@ -1471,7 +1485,8 @@ def test_cli_auto_detects_cache_invalidation_expected_from_diff(
                 str(event),
                 "--github-output",
                 str(out_none),
-            ]
+            ],
+            deps,
         )
         == 0
     )
@@ -1582,7 +1597,7 @@ def test_compute_required_job_plan_includes_active_target_family_jobs() -> None:
 
 
 def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     event = tmp_path / "event.json"
     event.write_text(
@@ -1597,20 +1612,13 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        PLAN,
-        "changed_paths_for_event",
-        AsyncMock(side_effect=lambda *_args: ["crates/soldr-cli/src/alsa_sysroot.rs"]),
-    )
-
     out_with = tmp_path / "with_classifier.out"
-    monkeypatch.setattr(
-        PLAN.ci_path_policy,
-        "classify_target_scope",
-        lambda _paths: PLAN.TargetScopePlan(
+    deps = dataclasses.replace(
+        PLAN.DEFAULT_CI_PLAN_DEPS,
+        event_paths=_const_event_paths(["crates/soldr-cli/src/alsa_sysroot.rs"]),
+        classify_scope=lambda _paths: PLAN.TargetScopePlan(
             linux_gnu=True, selector_domains=("sysroot",)
         ),
-        raising=False,
     )
     assert (
         PLAN.main(
@@ -1627,7 +1635,8 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
                 str(event),
                 "--github-output",
                 str(out_with),
-            ]
+            ],
+            deps,
         )
         == 0
     )
@@ -1649,11 +1658,10 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
     assert plan_with["expected_lint_result"] == "never"
 
     out_without = tmp_path / "without_classifier.out"
-    monkeypatch.delattr(PLAN.ci_path_policy, "classify_target_scope", raising=False)
-    monkeypatch.setattr(
-        PLAN,
-        "select_paths",
-        lambda *_args: PLAN.ci_path_policy.PathSelection(
+    deps = dataclasses.replace(
+        deps,
+        classify_scope=None,
+        select=lambda *_args: PLAN.ci_path_policy.PathSelection(
             docs_only=False, rust_changed=True, ui_changed=False
         ),
     )
@@ -1670,7 +1678,8 @@ def test_cli_consumes_classify_target_scope_when_present_and_falls_back_cleanly(
                 str(event),
                 "--github-output",
                 str(out_without),
-            ]
+            ],
+            deps,
         )
         == 0
     )
