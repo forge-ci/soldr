@@ -1,5 +1,7 @@
 use super::*;
 use kernal_api::fs::{set_file_mtime, FileTime};
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -82,4 +84,86 @@ fn an_image_taken_into_use_after_the_listing_is_kept() {
     };
     let report = sweep_with(&paths, now, MAX_AGE, &[], &later);
     assert!(made[4].exists(), "{report:?}");
+}
+
+/// Child of the test below: stays alive until the parent closes its stdin.
+#[test]
+#[ignore = "helper for a_running_process_keeps_its_image"]
+fn subprocess_use_image() {
+    println!("ready");
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+}
+
+fn spawn_user(mut command: Command) -> std::process::Child {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ready = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| line.contains("ready"));
+    assert!(ready, "the helper never started");
+    child
+}
+
+/// The real process table: each way a process can be using an image.
+#[test]
+fn a_running_process_keeps_its_image() {
+    let (_temp, paths, now) = fixture();
+    let directory = paths.root.join("v0.9.1/shims/images");
+    // Digests no unrelated process can mention.
+    let unique = now.duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let images: Vec<PathBuf> = (0..9)
+        .map(|index| directory.join(format!("{unique:032x}{index:032x}")))
+        .collect();
+    for image in &images {
+        fs::create_dir_all(image).unwrap();
+    }
+    let [argument, environment, directory_held, executable, unused] =
+        [4, 5, 6, 7, 8].map(|index| images[index].clone());
+    let exe = std::env::current_exe().unwrap();
+    let staged = executable.join(exe.file_name().unwrap());
+    if fs::hard_link(&exe, &staged).is_err() {
+        fs::copy(&exe, &staged).unwrap();
+    }
+    let helper = |program: &Path| {
+        let mut command = Command::new(program);
+        command.args([
+            "--ignored",
+            "--exact",
+            "cache_lib::shim_images_gc::tests::subprocess_use_image",
+            "--nocapture",
+        ]);
+        command
+    };
+    let mut by_argument = helper(&exe);
+    by_argument.arg(argument.join("zccache-soldr"));
+    let mut by_environment = helper(&exe);
+    by_environment.env("CC", environment.join("cc"));
+    let mut by_directory = helper(&exe);
+    by_directory.current_dir(&directory_held);
+    let children = [
+        spawn_user(by_argument),
+        spawn_user(by_environment),
+        spawn_user(by_directory),
+        spawn_user(helper(&staged)),
+    ];
+    // Images 0..=3 are the newest four; the rest are past the grace period.
+    for (index, image) in images.iter().enumerate() {
+        let age = if index < 4 { index } else { 10 + index };
+        let stamp = FileTime::from_system_time(now - DAY * age as u32);
+        set_file_mtime(image, stamp).unwrap();
+    }
+
+    let report = sweep(&paths, now, MAX_AGE, &[]);
+    let kept = [&argument, &environment, &directory_held, &executable].map(|path| path.exists());
+    for mut child in children {
+        drop(child.stdin.take());
+        child.wait().unwrap();
+    }
+
+    assert_eq!(kept, [true; 4], "{report:?}");
+    assert!(!unused.exists(), "{report:?}");
 }

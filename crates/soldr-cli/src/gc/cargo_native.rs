@@ -809,6 +809,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn locations_report_shim_images_and_their_size() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(tmp.path().join(".soldr"));
+        let images = paths.versioned_shims_dir().join("images");
+        let image = images.join("0".repeat(64));
+        std::fs::create_dir_all(&image).unwrap();
+        std::fs::write(image.join("zccache-soldr"), vec![0u8; 5000]).unwrap();
+
+        let mut entries = Vec::new();
+        push_soldr_cache_locations(&paths, &mut entries);
+
+        let found = entries
+            .iter()
+            .find(|entry| entry.kind.as_str() == "soldr_shim_images")
+            .expect("shim images are listed");
+        assert_eq!(found.path, images.display().to_string());
+        assert_eq!((found.size_bytes, found.file_count), (5000, 1));
+    }
+
+    #[test]
     fn aggressive_cargo_gc_uses_cargo_accepted_duration_syntax() {
         let args = aggressive_cargo_args(false, true, 0);
         assert_eq!(args.max_src_age.as_deref(), Some("604800 seconds"));

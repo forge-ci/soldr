@@ -740,3 +740,47 @@ impl VolumeProbe for OneVolume {
         Some(volume_key_or_empty(path))
     }
 }
+
+/// Shim images younger than the maintenance grace go when the soldr root's
+/// volume is short of space, and only then.
+#[test]
+fn pressure_prunes_day_old_shim_images_only_when_the_root_volume_is_short() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(tmp.path().join(".soldr"));
+    let directory = paths.versioned_shims_dir().join("images");
+    let now = std::time::SystemTime::now();
+    let two_days = now - Duration::from_secs(2 * 24 * 60 * 60);
+    let images: Vec<PathBuf> = (1..=6)
+        .map(|index| directory.join(format!("{index:064x}")))
+        .collect();
+    for image in &images {
+        std::fs::create_dir_all(image).unwrap();
+        kernal_api::fs::set_file_mtime(image, kernal_api::fs::FileTime::from_system_time(two_days))
+            .unwrap();
+    }
+    let volume = volume_key_or_empty(&paths.root);
+    let left = || images.iter().filter(|image| image.exists()).count();
+    let prune = |volume_key: &str, free: u64| {
+        let request = VolumePressureRequest {
+            volume_key,
+            probe_path: &paths.root,
+            log_path: None,
+            exclude_tree: None,
+        };
+        let disk = MutableDiskProbe::new(1000 * GIB, free);
+        prune_shim_images(
+            &paths,
+            &[request],
+            &AutoGcConfig::default(),
+            &disk,
+            &OneVolume,
+        );
+    };
+
+    prune(&volume, 500 * GIB);
+    assert_eq!(left(), 6, "plenty of space");
+    prune("another-volume", GIB);
+    assert_eq!(left(), 6, "another volume is short");
+    prune(&volume, 50 * GIB);
+    assert_eq!(left(), 4, "the newest four stay");
+}
