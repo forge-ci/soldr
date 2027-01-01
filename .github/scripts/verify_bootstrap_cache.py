@@ -24,10 +24,15 @@ WARM_ERROR = (
 
 
 def seed_ready(store: Path) -> bool:
-    """Index and log files alone cannot seed another compiler."""
+    """Index, pointer and manifest files alone cannot seed another compiler.
+
+    zccache publishes each payload as `.staged-v2/<key>/<generation>/output-<n>`
+    (`zccache-artifact/src/layout.rs`). It creates `artifacts/objects/` too, but
+    puts nothing there.
+    """
     return any(
         path.is_file() and not path.is_symlink() and path.stat().st_size > 0
-        for path in store.glob("embedded-v1*/v*/artifacts/objects/**/*")
+        for path in store.glob("embedded-v1*/v*/artifacts/.staged-v2/*/*/output-*")
     )
 
 
