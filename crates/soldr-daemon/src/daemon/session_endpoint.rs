@@ -17,6 +17,7 @@
 //! runs through the embedded zccache service, with no child spawn at the
 //! session layer.
 
+use crate::daemon::accept_retry::{fail_stop, AcceptFailures};
 use kernal_api::log::tracing;
 use std::io;
 use std::pin::Pin;
@@ -484,8 +485,18 @@ pub(crate) async fn serve_session_endpoint_with_readiness(
 ) -> io::Result<()> {
     use kernal_api::ipc::raw::local_socket::tokio::prelude::*;
 
+    let mut failures = AcceptFailures::default();
     loop {
-        let stream = listener.accept().await?;
+        let stream = match listener.accept().await {
+            Ok(accepted) => {
+                failures.succeeded();
+                accepted
+            }
+            Err(error) => {
+                failures.back_off("SESSION", error).await?;
+                continue;
+            }
+        };
         if !session_peer_is_current_user(&stream) {
             tracing::warn!(target: "soldr::daemon", "rejected foreign SESSION endpoint peer");
             continue;
@@ -582,16 +593,7 @@ pub(crate) fn spawn_session_control_plane(
             };
             runtime.block_on(async move {
                 kernal_api::rt::tokio::select! {
-                    result = serve_session_endpoint_on_control_plane(
-                        listener, readiness, paths, mux, compile_runtime,
-                    ) => {
-                        if let Err(error) = result {
-                            tracing::warn!(
-                                target: "soldr::daemon",
-                                "SESSION endpoint serve ended: {error}"
-                            );
-                        }
-                    }
+                    () = fail_stop("SESSION", serve_session_endpoint_on_control_plane(listener, readiness, paths, mux, compile_runtime)) => {}
                     () = stop.notified() => {}
                 }
             });
@@ -608,8 +610,18 @@ pub(crate) async fn serve_session_endpoint_on_control_plane(
 ) -> io::Result<()> {
     use kernal_api::ipc::raw::local_socket::tokio::prelude::*;
 
+    let mut failures = AcceptFailures::default();
     loop {
-        let mut stream = listener.accept().await?;
+        let mut stream = match listener.accept().await {
+            Ok(accepted) => {
+                failures.succeeded();
+                accepted
+            }
+            Err(error) => {
+                failures.back_off("SESSION", error).await?;
+                continue;
+            }
+        };
         if !session_peer_is_current_user(&stream) {
             tracing::warn!(target: "soldr::daemon", "rejected foreign SESSION endpoint peer");
             continue;
@@ -679,20 +691,7 @@ pub(crate) fn spawn_handoff_control_plane(
                 };
                 let _ = bound_tx.send(Ok(()));
                 kernal_api::rt::tokio::select! {
-                    result = serve_handoff_endpoint_with_readiness(
-                        listener,
-                        service,
-                        paths,
-                        mux,
-                        compile_runtime,
-                    ) => {
-                        if let Err(error) = result {
-                            tracing::warn!(
-                                target: "soldr::daemon",
-                                "handoff endpoint serve ended: {error}"
-                            );
-                        }
-                    }
+                    () = fail_stop("handoff", serve_handoff_endpoint_with_readiness(listener, service, paths, mux, compile_runtime)) => {}
                     () = stop.notified() => {}
                 }
             });
@@ -727,8 +726,18 @@ pub(crate) async fn serve_handoff_endpoint_with_readiness(
             crate::daemon::backend_handle_adoption::SOLDR_DAEMON_SERVICE_NAME.to_string()
         });
 
+    let mut failures = AcceptFailures::default();
     loop {
-        let control = listener.accept().await?;
+        let control = match listener.accept().await {
+            Ok(accepted) => {
+                failures.succeeded();
+                accepted
+            }
+            Err(error) => {
+                failures.back_off("handoff", error).await?;
+                continue;
+            }
+        };
         if !session_peer_is_current_user(&control) {
             tracing::warn!(target: "soldr::daemon", "rejected foreign handoff endpoint peer");
             continue;

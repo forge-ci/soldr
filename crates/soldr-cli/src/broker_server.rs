@@ -493,12 +493,35 @@ async fn serve_loop(
         ))
     });
     let mut connections = tokio::task::JoinSet::new();
+    // A failed `accept()` pauses only the accept arm: shutdown and the
+    // connection reaping below keep running.
+    let mut accept_failures = crate::daemon::accept_retry::AcceptFailures::default();
+    let mut accept_resumes_at: Option<tokio::time::Instant> = None;
     loop {
         tokio::select! {
             biased;
             () = shutdown.wait() => break,
-            accepted = listener.accept() => {
-                let stream = accepted?;
+            () = tokio::time::sleep_until(accept_resumes_at.unwrap_or_else(tokio::time::Instant::now)),
+                if accept_resumes_at.is_some() => accept_resumes_at = None,
+            accepted = listener.accept(), if accept_resumes_at.is_none() => {
+                let stream = match accepted {
+                    Ok(stream) => {
+                        accept_failures.succeeded();
+                        stream
+                    }
+                    Err(error) => match accept_failures.delay_after("broker", error) {
+                        Ok(delay) => {
+                            accept_resumes_at = Some(tokio::time::Instant::now() + delay);
+                            continue;
+                        }
+                        // Not `?`: dropping the runtime can wait without limit
+                        // on blocked connection threads.
+                        Err(error) => crate::daemon::accept_retry::exit_without_listener(
+                            "broker",
+                            &error.to_string(),
+                        ),
+                    },
+                };
                 let peer = match running_process::broker::server::connection::peer_identity_from_tokio_stream(&stream) {
                     Ok(peer) => peer,
                     Err(error) => {
