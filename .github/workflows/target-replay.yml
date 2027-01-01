@@ -1,130 +1,89 @@
-# On-demand single-target replay workflow (soldr#5823, Refs #5819).
-#
-# TRIGGER DISCIPLINE: workflow_dispatch ONLY. Zero pull_request, merge_group,
-# push, schedule, or workflow_call triggers so this workflow can never become a
-# required PR check or burn background runner minutes.
-#
-# Reuses `_ci-cross-build-linux.yml` to cross-build the selected canonical
-# target on Linux and optionally chains `_ci-target-run.yml` on the target's
-# declared native runner from `ci/canonical-targets.json`.
-
+# EXPERIMENT BRANCH ONLY. Never merge this file (soldr#6015).
+# Times soldr's host lint on a hosted 4-core runner, with soldr built from
+# feat/clippy-in-dylint by setup-soldr@dev: two passes against one.
 name: Target replay
 
 on:
   workflow_dispatch:
-    inputs:
-      target:
-        description: Canonical target triple from ci/canonical-targets.json
-        required: false
-        default: x86_64-unknown-linux-gnu
-        type: choice
-        options:
-          - x86_64-pc-windows-msvc
-          - x86_64-pc-windows-gnu
-          - aarch64-pc-windows-msvc
-          - x86_64-apple-darwin
-          - aarch64-apple-darwin
-          - x86_64-unknown-linux-gnu
-          - aarch64-unknown-linux-gnu
-          - x86_64-unknown-linux-musl
-          - aarch64-unknown-linux-musl
-      source_ref:
-        description: Optional commit SHA or ref to replay (defaults to current ref)
-        required: false
-        default: ""
-        type: string
-      run_target_tests:
-        description: Upload the nextest archive and replay target-native tests
-        required: false
-        default: false
-        type: boolean
-      selector_domains:
-        description: Optional comma-separated selector domains to record in the plan
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: read
 
-concurrency:
-  group: target-replay-${{ inputs.target }}-${{ inputs.source_ref || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  route:
-    name: Select runner fleet
-    uses: ./.github/workflows/_ci-cross-build-linux.yml
-    permissions:
-      contents: read
-      id-token: write
-    with:
-      route_only: true
-
-  plan:
-    # ci-plan: .github/scripts/target_replay_plan.py::TargetReplayPlan
-    name: Plan target replay
-    needs: [route]
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
-    timeout-minutes: 5
-    outputs:
-      plan: ${{ steps.plan.outputs.plan }}
+  lint:
+    name: ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [separate, combined]
+    env:
+      SOLDR_CANONICAL: "off"
+      T: x86_64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_ref || github.sha }}
-          filter: blob:none
-          sparse-checkout: |
-            .github/scripts/target_replay_plan.py
-            ci/canonical-targets.json
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - name: Set up Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+          ref: 57a6f3be428e6a4b7f018bf4614e6922b4b30f1a
+          submodules: recursive
+      - uses: zackees/setup-soldr@dev
         with:
-          python-version: "3.13"
-      - name: Compute target replay plan
-        id: plan
-        shell: bash
-        env:
-          REPLAY_TARGET: ${{ inputs.target }}
-          REPLAY_SOURCE_REF: ${{ inputs.source_ref }}
-          REPLAY_RUN_TARGET_TESTS: ${{ inputs.run_target_tests }}
-          REPLAY_SELECTOR_DOMAINS: ${{ inputs.selector_domains }}
-        run: >-
-          python3 -I .github/scripts/target_replay_plan.py
-          --target "$REPLAY_TARGET"
-          --source-ref "$REPLAY_SOURCE_REF"
-          --run-target-tests "$REPLAY_RUN_TARGET_TESTS"
-          --selector-domains "$REPLAY_SELECTOR_DOMAINS"
-          --github-output "$GITHUB_OUTPUT"
-
-  cross-build:
-    name: cross-build ${{ inputs.target }} (linux host)
-    needs: [route, plan]
-    uses: ./.github/workflows/_ci-cross-build-linux.yml
-    permissions:
-      contents: read
-      id-token: write
-    secrets: inherit
-    with:
-      runs_on: ${{ needs.route.outputs.runs-on }}
-      target: ${{ fromJSON(needs.plan.outputs.plan).target }}
-      artifact_name: ${{ fromJSON(needs.plan.outputs.plan).artifact_name }}
-      source_ref: ${{ fromJSON(needs.plan.outputs.plan).source_ref }}
-      upload_test_archive: ${{ fromJSON(needs.plan.outputs.plan).upload_test_archive }}
-
-  target-run:
-    name: target-run ${{ inputs.target }}
-    needs: [plan, cross-build]
-    if: ${{ fromJSON(needs.plan.outputs.plan).run_target_run }}
-    uses: ./.github/workflows/_ci-target-run.yml
-    permissions:
-      contents: read
-      id-token: write
-    secrets: inherit
-    with:
-      target: ${{ fromJSON(needs.plan.outputs.plan).target }}
-      runs_on: ${{ fromJSON(needs.plan.outputs.plan).runs_on }}
-      artifact_name: ${{ fromJSON(needs.plan.outputs.plan).artifact_name }}
-      source_ref: ${{ fromJSON(needs.plan.outputs.plan).source_ref }}
+          repo: forge-ci/soldr
+          ref: 57a6f3be428e6a4b7f018bf4614e6922b4b30f1a
+          toolchain: nightly-2026-11-13
+          cache: false
+          build-cache: false
+          target-cache: false
+          cargo-registry-cache: false
+          solo-toolchain-cache: false
+          linker: platform-default
+      - name: Identify soldr
+        run: |
+          soldr version --json
+          nproc; free -g | head -2
+      - name: Build lint libraries
+        run: soldr cargo dylint list --all
+      - name: Write the lint script
+        run: |
+          cat > "$RUNNER_TEMP/lint.sh" <<'EOF'
+          set -u
+          clippy() { CARGO_TARGET_DIR="$RUNNER_TEMP/clippy" soldr cargo clippy --workspace --all-targets --target "$T" -- -D warnings; }
+          dylint() { CARGO_TARGET_DIR="$RUNNER_TEMP/dylint" soldr cargo dylint --all -- --workspace --lib --bins --target "$T"; }
+          one() { CARGO_TARGET_DIR="$RUNNER_TEMP/one" soldr cargo dylint --with-clippy=lib,bins --all -- --workspace --all-targets --target "$T"; }
+          start=$(date +%s)
+          if [ "$MODE" = combined ]; then
+            one > "$RUNNER_TEMP/one.log" 2>&1; rc=$?
+          else
+            clippy > "$RUNNER_TEMP/clippy.log" 2>&1 & a=$!
+            dylint > "$RUNNER_TEMP/dylint.log" 2>&1 & b=$!
+            wait $a; ra=$?; wait $b; rb=$?; rc=$((ra + rb))
+          fi
+          echo "RESULT $MODE $1 wall=$(( $(date +%s) - start ))s rc=$rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" != "${WANT:-0}" ]; then tail -n 60 "$RUNNER_TEMP"/*.log; exit 1; fi
+          EOF
+      - name: Cold
+        env: { MODE: "${{ matrix.mode }}" }
+        run: bash "$RUNNER_TEMP/lint.sh" cold
+      - name: Edits
+        env: { MODE: "${{ matrix.mode }}" }
+        run: |
+          for i in 1 2 3; do
+            printf '\n// bench edit %s\n' "$i" >> crates/soldr-cli/src/lib.rs
+            bash "$RUNNER_TEMP/lint.sh" "edit-$i"
+          done
+          git checkout -q -- crates
+      - name: A planted Clippy finding must fail
+        if: matrix.mode == 'combined'
+        env: { MODE: combined }
+        run: |
+          printf '\n/// Planted.\npub fn planted(v: &[u8]) -> bool {\n    v.len() == 0\n}\n' >> crates/soldr-platform/src/lib.rs
+          if bash "$RUNNER_TEMP/lint.sh" planted-clippy > "$RUNNER_TEMP/planted.out" 2>&1; then exit 1; fi
+          grep -q "length comparison to zero" "$RUNNER_TEMP/one.log"
+          git checkout -q -- crates
+      - name: A planted repository-lint finding must fail
+        if: matrix.mode == 'combined'
+        env: { MODE: combined }
+        run: |
+          printf '\npub(crate) fn planted() -> std::path::PathBuf {\n    std::path::PathBuf::new()\n}\n' >> crates/soldr-cli/src/clippy_in_dylint.rs
+          if bash "$RUNNER_TEMP/lint.sh" planted-repo-lint > "$RUNNER_TEMP/planted.out" 2>&1; then exit 1; fi
+          grep -q "soldr#5839" "$RUNNER_TEMP/one.log"
