@@ -422,7 +422,7 @@ fn force_terminable_claimed_daemon(
 /// alive, not the current process (container PID-namespace collisions on
 /// persisted node caches can hand our CLI the stale route-claim PID), and its
 /// running image must look like one of soldr's own daemon process names.
-pub(crate) fn pid_is_soldr_daemon(pid: u32) -> bool {
+pub fn pid_is_soldr_daemon(pid: u32) -> bool {
     pid != std::process::id()
         && pid_is_alive(pid)
         && (pid_exe_stem_matches(

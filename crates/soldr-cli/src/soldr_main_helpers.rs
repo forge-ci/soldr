@@ -264,53 +264,7 @@ pub(crate) async fn run_daemon_command(command: DaemonSubcommand) -> Result<(), 
             println!("soldr-daemon: broker route ready");
             Ok(())
         }
-        DaemonSubcommand::Stop => {
-            match client::shutdown(&sock) {
-                Ok(responder) => {
-                    let outcome = crate::daemon::lifecycle::wait_for_shutdown_responder(
-                        &paths,
-                        &sock,
-                        responder,
-                        crate::daemon::lifecycle::GRACEFUL_SHUTDOWN_WAIT_TIMEOUT,
-                    );
-                    if outcome.is_complete() {
-                        println!("soldr-daemon: stopped");
-                        Ok(())
-                    } else {
-                        Err(SoldrError::Other(format!(
-                            "daemon generation {} (pid {}) acknowledged shutdown but is still \
-                             completing its graceful flush after {}s; it was not force-killed",
-                            responder.generation,
-                            responder.pid,
-                            crate::daemon::lifecycle::GRACEFUL_SHUTDOWN_WAIT_TIMEOUT.as_secs(),
-                        )))
-                    }
-                }
-                Err(client::ClientError::NotRunning) => {
-                    if !crate::foreign_generation_owner::handle_foreign_daemon_stop(&paths, &sock)?
-                    {
-                        println!("soldr-daemon: not running");
-                    }
-                    Ok(())
-                }
-                Err(e) => {
-                    // soldr#1495: current and compatibility wire shutdown both
-                    // failed. Let the lifecycle layer retry compatibility IPC
-                    // before considering a signal-safe, verified-PID fallback.
-                    use crate::daemon::lifecycle::{
-                        claimed_daemon_occupies_route, displace_stale_daemon, LifecycleSource,
-                    };
-                    if claimed_daemon_occupies_route(&paths).is_some()
-                        && displace_stale_daemon(&paths, Some(LifecycleSource::Cli))
-                    {
-                        println!("soldr-daemon: stopped through compatibility displacement");
-                        Ok(())
-                    } else {
-                        Err(SoldrError::Other(format!("daemon stop failed: {e:?}")))
-                    }
-                }
-            }
-        }
+        DaemonSubcommand::Stop { force } => crate::daemon_stop::run(&paths, &sock, force),
         DaemonSubcommand::Status { json } => {
             match crate::daemon::lifecycle::status_after_route_ready(
                 &paths,

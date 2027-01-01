@@ -21,7 +21,11 @@ pub(crate) enum DaemonSubcommand {
         idle_timeout: u64,
     },
     /// Ask the running daemon to shut down gracefully.
-    Stop,
+    Stop {
+        /// End a daemon that is still draining compiles after a short wait.
+        #[arg(long)]
+        force: bool,
+    },
     /// Print the daemon's status (uptime, pid, request count).
     Status {
         #[arg(long)]

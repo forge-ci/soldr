@@ -143,6 +143,7 @@ pub(crate) mod broker_idle;
 pub(crate) mod broker_image_watch;
 pub(crate) mod broker_inventory;
 mod broker_launcher;
+mod daemon_stop;
 pub(crate) mod broker_lease;
 pub(crate) mod broker_policy;
 pub(crate) mod broker_purge;

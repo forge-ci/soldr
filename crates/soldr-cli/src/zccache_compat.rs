@@ -32,7 +32,7 @@ pub(crate) async fn run(args: &[String], version: VersionSpec) -> Result<i32, So
         "cache-root" => cache_root(&args[1..]),
         "session-end" => session_end(&args[1..]),
         "stop" if args.len() == 1 => {
-            crate::run_daemon_command(DaemonSubcommand::Stop).await?;
+            crate::run_daemon_command(DaemonSubcommand::Stop { force: false }).await?;
             Ok(0)
         }
         "rust-plan" => {

@@ -16,10 +16,14 @@ mod common;
 mod broker_identity_pipe;
 #[path = "../broker/broker_identity_unix.rs"]
 mod broker_identity_unix;
+#[path = "../broker/cli_broker_accept_fault.rs"]
+mod cli_broker_accept_fault;
 #[path = "../broker/cli_broker_purge.rs"]
 mod cli_broker_purge;
 #[path = "../broker/cli_broker_resurrection.rs"]
 mod cli_broker_resurrection;
+#[path = "../broker/cli_broker_wedged_daemon.rs"]
+mod cli_broker_wedged_daemon;
 #[path = "../broker/cli_broker_routes.rs"]
 mod cli_broker_routes;
 #[path = "../broker/cli_broker_single_instance.rs"]
