@@ -150,13 +150,24 @@ fn route_probes_leave_no_sockets_behind() {
     watched.assert_released("route probes");
 }
 
-/// Compiles whose client is killed half way, all through the relay.
 #[test]
-fn killed_compile_clients_leave_no_sockets_behind() {
+fn killed_relayed_compile_clients_leave_no_sockets_behind() {
+    kill_compile_clients("leak-relayed", true);
+}
+
+#[test]
+fn killed_handed_off_compile_clients_leave_no_sockets_behind() {
+    kill_compile_clients("leak-handed", false);
+}
+
+/// Kill clients half way through compiles that would run for another minute.
+/// The daemon must drop each socket then, not when the compile would have
+/// ended, or the leak check would report a normal kill.
+fn kill_compile_clients(label: &str, relay_everything: bool) {
     if unsupported_host() {
         return;
     }
-    let fixture = Fixture::new("leak-killed", true);
+    let fixture = Fixture::new(label, relay_everything);
     let started = fixture.home.join("started");
     std::fs::create_dir_all(&started).expect("marker directory");
     let fake = fixture.home.join("fake");

@@ -364,7 +364,7 @@ async fn relay_after_handoff_fallback(
 
     // Portable fallback: no reconnect. The exact accepted stream that carried
     // Hello now carries SessionStart and the complete compile exchange.
-    crate::broker_relay::relay(stream, backend).await
+    crate::platform::ipc::relay::relay(stream, backend).await
 }
 
 /// Connected daemon backend stream proof token (soldr#4988 / soldr#5136).

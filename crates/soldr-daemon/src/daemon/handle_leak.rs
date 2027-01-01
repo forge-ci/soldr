@@ -9,22 +9,25 @@
 //! The kernel decides what is leaked (a socket whose peer closed), not soldr's
 //! own bookkeeping, which would share the bug it is meant to catch.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::{self, Write as _};
 use std::time::Duration;
 
 use crate::platform::process::open_files::{hung_up_sockets, open_file_limits, HungUpSocket};
 
-/// Time between sweeps. A socket must be hung up in two sweeps in a row to
-/// count, so this is also how long an owner has to close it.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+/// Sweeps in a row that must see a socket hung up before it counts as leaked.
+/// An owner has two intervals to close it: the broker does not look at a client
+/// while it drains an old daemon (60 s) and then starts a new one (45 s).
+const SWEEPS_TO_LEAK: u32 = 3;
 /// Exit status of a process that leaked a quarter of its open-file limit.
 pub const HANDLE_LEAK_EXIT_CODE: i32 = 72;
 const FATAL_LIMIT_DIVISOR: u64 = 4;
 
 #[derive(Debug, Default)]
 struct LeakCheck {
-    previous: HashSet<HungUpSocket>,
+    /// How many sweeps in a row have seen each socket hung up.
+    seen: HashMap<HungUpSocket, u32>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -36,9 +39,20 @@ enum Verdict {
 
 impl LeakCheck {
     fn sweep(&mut self, hung_up: Vec<HungUpSocket>, soft_limit: u64) -> Verdict {
-        let current: HashSet<_> = hung_up.into_iter().collect();
-        let leaked = current.intersection(&self.previous).count();
-        self.previous = current;
+        self.seen = hung_up
+            .into_iter()
+            .map(|socket| {
+                (
+                    socket,
+                    self.seen.get(&socket).map_or(1, |sweeps| sweeps + 1),
+                )
+            })
+            .collect();
+        let leaked = self
+            .seen
+            .values()
+            .filter(|sweeps| **sweeps >= SWEEPS_TO_LEAK)
+            .count();
         if leaked == 0 {
             Verdict::Clean
         } else if leaked as u64 >= (soft_limit / FATAL_LIMIT_DIVISOR).max(1) {
@@ -73,7 +87,7 @@ async fn sweep_every(who: &'static str, interval: Duration) {
             Verdict::Leaking(leaked) => report(&format!(
                 "{who}: HANDLE LEAK DETECTED!!! {leaked} sockets still open {}s after the peer closed \
                  (limit {soft_limit}); this is a soldr bug",
-                interval.as_secs()
+                (interval * (SWEEPS_TO_LEAK - 1)).as_secs()
             )),
             Verdict::Fatal(leaked) => {
                 report(&format!(

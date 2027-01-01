@@ -1,4 +1,7 @@
 //! Byte relay between one broker client and its daemon connection.
+//!
+//! It lives here so that its tests run on every target: how a close reaches the
+//! other side depends on the host's local sockets.
 
 use kernal_api::rt::tokio;
 use std::io;
@@ -15,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 /// Clients never half-close, so a closed client wants no reply. Each copy
 /// writes out all it has read before it reports the close, so a last request
 /// or a last reply is still delivered.
-pub(crate) async fn relay<C, B>(client: C, backend: B) -> io::Result<()>
+pub async fn relay<C, B>(client: C, backend: B) -> io::Result<()>
 where
     C: AsyncRead + AsyncWrite,
     B: AsyncRead + AsyncWrite,
@@ -28,3 +31,7 @@ where
     }
     .map(drop)
 }
+
+#[cfg(test)]
+#[path = "relay_tests.rs"]
+mod tests;

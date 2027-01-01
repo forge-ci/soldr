@@ -837,7 +837,7 @@ async fn handle_daemon_control_tunnel(
     let Some(backend) = backend else {
         return Ok(());
     };
-    crate::broker_relay::relay(stream, backend.into_inner()).await
+    crate::platform::ipc::relay::relay(stream, backend.into_inner()).await
 }
 
 fn retryable_route_refusal(reply: &HelloReply) -> Option<(String, u64)> {

@@ -8,10 +8,11 @@ fn socket(descriptor: i32, inode: u64) -> HungUpSocket {
 }
 
 #[test]
-fn a_socket_is_leaked_only_when_two_sweeps_see_it() {
+fn a_socket_is_leaked_only_when_three_sweeps_in_a_row_see_it() {
     let mut check = LeakCheck::default();
     assert_eq!(check.sweep(vec![socket(5, 1)], 1000), Verdict::Clean);
     // Same number, different socket: the first one was closed.
+    assert_eq!(check.sweep(vec![socket(5, 2)], 1000), Verdict::Clean);
     assert_eq!(check.sweep(vec![socket(5, 2)], 1000), Verdict::Clean);
     assert_eq!(check.sweep(vec![socket(5, 2)], 1000), Verdict::Leaking(1));
     // It is reported again for as long as it lasts.
@@ -24,7 +25,9 @@ fn leaks_holding_a_quarter_of_the_limit_are_fatal() {
     let sockets = |count| (0..count).map(|n| socket(n, 7)).collect::<Vec<_>>();
     let mut check = LeakCheck::default();
     check.sweep(sockets(25), 100);
+    check.sweep(sockets(25), 100);
     assert_eq!(check.sweep(sockets(24), 100), Verdict::Leaking(24));
+    check.sweep(sockets(25), 100);
     check.sweep(sockets(25), 100);
     assert_eq!(check.sweep(sockets(25), 100), Verdict::Fatal(25));
 }
