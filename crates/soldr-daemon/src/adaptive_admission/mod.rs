@@ -180,15 +180,15 @@ fn memory_cap(target: Target, available: u64, memory_limit: Option<u64>) -> (usi
     (usize::try_from(slots).unwrap_or(usize::MAX), input)
 }
 
-/// Maximum effective LLVM worker parallelism priced by [`codegen_cost`] for
-/// incremental debug builds (soldr#5768, T6-9). Cargo passes `-C incremental=`
-/// without `-C codegen-units`, which defaults rustc to 256 small incremental
-/// shards; charging all 128 cores (18 units / 9 slots) starved 128-core hosts
-/// down to 7 concurrent compiles. Capping incremental builds to 16 effective
-/// workers yields `<= 4` units (2 slots; `<= 6` even with LTO), matching
-/// non-incremental defaults while measured unit memory history still weights
-/// genuinely heavy crates.
-const MAX_INCREMENTAL_CODEGEN_WORKERS: usize = 16;
+/// Maximum effective LLVM worker parallelism priced by [`codegen_cost`]: the
+/// same as rustc's non-incremental default. A codegen-unit count is how far a
+/// crate may be split, not how many cores its compile uses: rustc defaults to
+/// 256 for incremental builds, and dependencies are often built with an
+/// explicit `-C codegen-units=256`. Charging all 128 cores for either (18 units
+/// / 9 slots) let a 66-slot floor run only seven compiles (soldr#5768, T6-9).
+/// Capped, they cost `<= 4` units (`<= 6` with LTO), and measured unit memory
+/// history still weights genuinely heavy crates.
+const MAX_CODEGEN_WORKERS: usize = 16;
 
 /// Sustained `full` memory PSI percentage required to block growth or shrink
 /// when the host has no binding cgroup memory cap and abundant `MemAvailable`
@@ -362,12 +362,7 @@ pub(super) fn adaptive_enabled(env: Option<&str>, config: Option<bool>) -> bool 
 
 pub(super) fn codegen_cost(args: &[String], cores: usize) -> usize {
     let options = crate::memory_estimate::codegen_options(args);
-    let raw_workers = options.units().max(1) as usize;
-    let workers = if options.incremental() {
-        raw_workers.min(MAX_INCREMENTAL_CODEGEN_WORKERS)
-    } else {
-        raw_workers
-    };
+    let workers = (options.units().max(1) as usize).min(MAX_CODEGEN_WORKERS);
     let lto_extra = match options.lto() {
         crate::memory_estimate::LtoMode::Off => 0,
         crate::memory_estimate::LtoMode::Thin => 1,

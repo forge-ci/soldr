@@ -151,10 +151,6 @@ impl CodegenOptions {
     pub(crate) fn lto(&self) -> LtoMode {
         self.lto
     }
-
-    pub(crate) fn incremental(&self) -> bool {
-        self.incremental
-    }
 }
 
 fn effective_codegen_units(units: Option<u32>, incremental: bool) -> u32 {

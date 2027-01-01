@@ -875,3 +875,40 @@ async fn waiter_ticket_preserves_promotion_age_across_host_slot_retries() {
         .expect("task ok");
     drop(lint_permit);
 }
+
+/// Dependencies built with `-C codegen-units=256` and no incremental directory
+/// were charged for every core: 18 units on 128 cores, so the 66-slot floor
+/// held seven of them while dozens of requests waited and cores sat idle.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn many_codegen_units_do_not_charge_a_compile_for_every_core() {
+    let args: [String; 4] = [
+        "--crate-name".into(),
+        "serde_derive".into(),
+        "-C".into(),
+        "codegen-units=256".into(),
+    ];
+    let cost = codegen_cost(&args, 128);
+    assert_eq!(
+        cost,
+        codegen_cost(&[], 128),
+        "256 units cost like the default"
+    );
+
+    let capacity = std::sync::Arc::new(capacity::Capacity::new(Target {
+        floor: 66,
+        ceiling: 512,
+        memory: Default::default(),
+        logical_cpus: 128,
+    }));
+    let mut running = Vec::new();
+    for started in 0..30 {
+        running.push(
+            kernal_api::rt::tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                capacity.acquire(cost, false),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("compile {started} queued behind {cost} units each")),
+        );
+    }
+}
