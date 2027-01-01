@@ -853,10 +853,6 @@ def parse_gitdir_common_dir(root: Path, gitdir_text: str) -> Path | None:
 
 
 # stringly: edge
-def _is_windows() -> bool:
-    return sys.platform == "win32"
-
-
 def git_common_dir(root: Path) -> Path:
     """The `.git` directory shared by a checkout and all its worktrees (soldr#2008)."""
     candidate = root / ".git"
@@ -874,11 +870,12 @@ def git_common_dir(root: Path) -> Path:
 
 
 @contextmanager
+# stringly: edge
 def runner_lock(source_root: Path) -> Iterator[None]:
     lock_path = git_common_dir(source_root) / "soldr-perf-local.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as handle:
-        if _is_windows():
+        if sys.platform == "win32":
             # pylint: disable-next=import-outside-toplevel,import-error
             import msvcrt  # Windows-only; cannot be imported at module scope
 
