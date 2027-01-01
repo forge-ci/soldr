@@ -4,13 +4,13 @@
 //! A daemon that will not exit by itself is signalled, but one that was
 //! draining compiles is only signalled on `--force`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use kernal_api::platform::process::{capture_identity, ProcessIdentity, ProcessIdentityCapture};
 use running_process::broker::backend_lifecycle::verify_pid::{force_kill_pid, signal_terminate};
 
-use crate::core::{SoldrError, SoldrPaths};
+use crate::core::{NormalizedPath, SoldrError, SoldrPaths};
 use crate::daemon::client::{self, ClientError};
 use crate::daemon::protocol::StatusInfo;
 use crate::daemon::session_endpoint::SessionEndpoint;
@@ -79,7 +79,7 @@ pub(crate) fn run(paths: &SoldrPaths, sock: &Path, force: bool) -> Result<(), So
 /// A live daemon holding the root, identified by what its control socket says.
 struct RootOwner {
     info: StatusInfo,
-    control: PathBuf,
+    control: NormalizedPath,
 }
 
 /// The daemon holding `paths.root`, whatever route it was started under and
@@ -91,20 +91,22 @@ fn root_owner(paths: &SoldrPaths) -> Option<RootOwner> {
     }
     let claimed = crate::daemon::other_generations::live_generation_owners(paths)
         .into_iter()
-        .map(|owner| (owner.pid.get(), owner.exe.as_path().to_path_buf()));
+        .map(|owner| (owner.pid.get(), NormalizedPath::new(owner.exe.as_path())));
     // A broker that failed to adopt a claim prunes it, so ask the OS too.
     let lock = crate::cache_lib::soldr_daemon_dir(paths).join("root-owner.lock");
     let holding = crate::platform::process::inspect::find_file_holders(&lock)
         .into_iter()
         .filter(|holder| crate::daemon::lifecycle::pid_is_soldr_daemon(holder.pid))
-        .map(|holder| (holder.pid, holder.exe));
+        .map(|holder| (holder.pid, NormalizedPath::new(holder.exe)));
     claimed.chain(holding).find_map(|(pid, exe)| {
         let endpoint =
-            crate::broker_identity::daemon_session_endpoint_from_executable(&exe).ok()?;
-        let control = SessionEndpoint::from_host_wire(&endpoint.path)
-            .control_endpoint()
-            .dialable_path();
-        let info = client::status_direct(&control).ok()?;
+            crate::broker_identity::daemon_session_endpoint_from_executable(exe.as_path()).ok()?;
+        let control = NormalizedPath::new(
+            SessionEndpoint::from_host_wire(&endpoint.path)
+                .control_endpoint()
+                .dialable_path(),
+        );
+        let info = client::status_direct(control.as_path()).ok()?;
         (info.pid == pid).then_some(RootOwner { info, control })
     })
 }
@@ -116,7 +118,7 @@ fn stop_owner(owner: &RootOwner, grace: Duration, force: bool) -> Result<(), Sol
         "soldr-daemon: pid {pid} holds this root; waiting up to {}s for it to exit",
         grace.as_secs()
     );
-    if client::shutdown_direct(&owner.control).is_ok() && gone_within(pid, identity, grace) {
+    if client::shutdown_direct(owner.control.as_path()).is_ok() && gone_within(pid, identity, grace) {
         println!("soldr-daemon: stopped (pid {pid})");
         return Ok(());
     }
