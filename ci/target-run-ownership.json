@@ -550,10 +550,16 @@
       "id": "broker-accept-fault",
       "source_id": "broker-target-replay",
       "test_name": "cli_broker_accept_fault::the_broker_keeps_serving_after_accept_fails",
+      "targets": [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl"
+      ],
       "domains": [
         "broker"
       ],
-      "reason": "Prove the broker outlives a failed native accept."
+      "reason": "Prove the broker outlives a failed accept; the fault is injected through /proc and prlimit."
     },
     {
       "id": "broker-wedged-daemon",
@@ -582,6 +588,15 @@
         "broker"
       ],
       "reason": "Prove native broker termination and endpoint cleanup."
+    },
+    {
+      "id": "broker-stop-cooperative",
+      "source_id": "broker-target-replay",
+      "test_name": "cli_broker_stop::broker_stop_drains_cooperatively_without_hitting_the_deadline",
+      "domains": [
+        "broker"
+      ],
+      "reason": "Prove a drained broker is seen to exit while its parent still holds its handle."
     },
     {
       "id": "broker-purge",
