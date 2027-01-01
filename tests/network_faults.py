@@ -20,6 +20,7 @@ import urllib.request
 from collections import Counter
 from dataclasses import dataclass, field
 from email.message import Message
+from email.utils import formatdate
 from enum import Enum, auto
 from pathlib import Path
 from types import TracebackType
@@ -142,7 +143,13 @@ class FaultServer:
 
     @staticmethod
     def _send(connection: socket.socket, reply: Reply, declared: int) -> None:
-        headers = {"Content-Length": str(declared), **reply.headers}
+        # Stamped when sent, as a real server does: a test may run minutes after
+        # its replies were built, and some callers reject an old answer.
+        headers = {
+            "Content-Length": str(declared),
+            "Date": formatdate(usegmt=True),
+            **reply.headers,
+        }
         lines = [f"HTTP/1.1 {reply.http_status} Scripted", "Connection: close"]
         lines += [f"{name}: {value}" for name, value in headers.items()]
         connection.sendall("\r\n".join([*lines, "", ""]).encode() + reply.body)

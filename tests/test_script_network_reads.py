@@ -11,7 +11,6 @@ import json
 import time
 import urllib.request
 from dataclasses import dataclass
-from email.utils import formatdate
 from pathlib import Path
 from types import ModuleType
 from typing import Callable
@@ -21,7 +20,6 @@ from conftest import load_script_module
 from network_faults import (
     Fault,
     FaultServer,
-    HttpHeaders,
     NetworkFailure,
     Reply,
     Sent,
@@ -73,8 +71,7 @@ PERMISSION_URL = f"{API}/collaborators/writer/permission"
 
 
 def _json(value: object) -> Reply:
-    headers = HttpHeaders({"Date": formatdate(time.time(), usegmt=True)})
-    return Reply(json.dumps(value).encode(), headers=headers)
+    return Reply(json.dumps(value).encode())
 
 
 GRANTED = _json({"permission": "write", "user": {"login": "writer"}})
@@ -212,6 +209,17 @@ def test_one_failure_does_not_change_the_answer(
         monkeypatch.setattr(read.module, "HTTP", server.client())
         assert read.call() == read.answer
     assert server.hits[read.url] == 2
+
+
+def test_replies_are_as_old_as_the_request_and_not_the_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In a long suite this runs minutes after GRANTED was built (PR #6014)."""
+    late = time.time() + 120
+    monkeypatch.setattr(time, "time", lambda: late)
+    with FaultServer({PERMISSION_URL: [GRANTED]}) as server:
+        monkeypatch.setattr(mode, "HTTP", server.client())
+        assert mode.lookup_author_permission(EVENT, REPO, "t") == "write"
 
 
 @each_read
