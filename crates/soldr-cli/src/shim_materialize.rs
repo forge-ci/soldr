@@ -418,6 +418,7 @@ fn materialize_executable_inner(
         std::fs::create_dir_all(parent).map_err(SoldrError::Io)?;
     }
 
+    sweep_dead_temporaries(target, std::time::SystemTime::now());
     let tmp = tmp_path_for(target);
     let _ = std::fs::remove_file(&tmp);
     let link_mode = if multicall_link {
@@ -458,6 +459,9 @@ fn materialize_executable_inner(
     for attempt in 0..PUBLISH_ATTEMPTS {
         match std::fs::rename(&tmp, target) {
             Ok(()) => {
+                // POSIX rename does nothing, and succeeds, when both names are
+                // one inode: another writer published the same source first.
+                let _ = std::fs::remove_file(&tmp);
                 // Re-verify after publication before memoizing. This is
                 // intentionally a cold-path hash for cross-volume copies:
                 // it closes the source/target mutation window, while every
@@ -500,6 +504,7 @@ fn materialize_executable_inner(
 
         match swap_stale_target(&tmp, target) {
             Ok(()) => {
+                let _ = std::fs::remove_file(&tmp);
                 let verified_snapshot = materialization_memo(source, target);
                 if executable_matches(target, source).unwrap_or(false) {
                     if let Some(verified) = verified_snapshot.as_ref() {
@@ -618,6 +623,46 @@ fn sweep_stale_siblings(target: &Path) {
     for entry in entries.flatten() {
         if entry.file_name().to_string_lossy().starts_with(&prefix) {
             let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// How long a dead publisher's temp name is left alone. Its pid can look dead
+/// from another pid namespace while it is still publishing.
+const DEAD_TEMPORARY_GRACE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Remove the temp names beside `target` whose publisher is gone (soldr#5977).
+fn sweep_dead_temporaries(target: &Path, now: std::time::SystemTime) {
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+        return;
+    };
+    let prefix = format!("{}.tmp.", name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let dead = file_name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix))
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(pid, _)| pid.parse::<u32>().ok())
+            .is_some_and(|pid| !crate::platform::process::inspect::is_alive(pid));
+        if !dead {
+            continue;
+        }
+        // Change time: linking sets it, while a hard link keeps the source's
+        // modification time. Where it is unknown the name stays.
+        let path = entry.path();
+        let old = file_stamp(&path)
+            .and_then(|stamp| u64::try_from(stamp.ctime?).ok())
+            .is_some_and(|seconds| {
+                let changed = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+                now.duration_since(changed)
+                    .is_ok_and(|age| age >= DEAD_TEMPORARY_GRACE)
+            });
+        if old {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
