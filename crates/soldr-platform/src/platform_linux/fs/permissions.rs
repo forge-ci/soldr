@@ -47,6 +47,20 @@ pub fn make_private(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
 }
 
+/// Give the owner full access to a directory, so that its entries can be
+/// removed. Only the owner (or root) may change a mode, so this fails for
+/// someone else's directory. A link is left alone. Returns whether it changed.
+pub fn make_dir_owner_writable(path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::symlink_metadata(path)?;
+    let mode = metadata.permissions().mode();
+    if !metadata.is_dir() || mode & 0o700 == 0o700 {
+        return Ok(false);
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o700))?;
+    Ok(true)
+}
+
 /// Read the file's Unix permission bits (e.g. `0o755`). `None` when the
 /// metadata read fails; on hosts without mode semantics (Windows) the
 /// concrete tree always returns `None`, letting callers branch at

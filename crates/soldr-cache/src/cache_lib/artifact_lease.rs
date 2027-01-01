@@ -878,6 +878,10 @@ fn is_retryable(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::TimedOut || lock_is_held(error)
 }
 
+#[path = "artifact_lease_forced.rs"]
+mod forced_remove;
+pub use forced_remove::{remove_dir_all_unblocking_exclusive, TreeRemoval};
+
 #[path = "artifact_lease_btrfs.rs"]
 mod btrfs_remove;
 use btrfs_remove::{is_readonly_fs_error, remove_dir_topology_aware};

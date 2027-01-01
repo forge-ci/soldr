@@ -43,6 +43,11 @@ pub fn make_private(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A read-only directory does not stop its entries being removed on Windows.
+pub fn make_dir_owner_writable(_path: &Path) -> std::io::Result<bool> {
+    Ok(false)
+}
+
 /// Windows has no Unix mode bits; always `None` so callers can branch
 /// at runtime instead of by cfg.
 pub fn mode(_path: &Path) -> Option<u32> {
