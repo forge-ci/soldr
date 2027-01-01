@@ -213,6 +213,8 @@ def checks(base: str | None = None) -> list[Check]:
         ),
         # ENV-002 checks the whole tree even in a shallow checkout.
         Check("Raw env-access ratchet", script("env_access_ratchet.py"), Lane.GUARDS),
+        # NET-001: a raw network call has no retry, type or log (soldr#6007).
+        Check("Raw network-call lint", script("network_access_lint.py"), Lane.GUARDS),
         # soldr#2493 — the 1000-line absolute ceiling for production sources.
         # Unlike the 1500-line ratchet above, this is a hard threshold: every
         # production file under crates/*/src must be at or under 1000 lines

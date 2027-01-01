@@ -797,3 +797,8 @@ def _record(
         cause=_cause(error),
         retryable=is_retryable(error),
     )
+
+
+def lan_client() -> HttpClient:
+    """A client for plain HTTP on the runner's own network. Send it no token."""
+    return HttpClient(transport=open_lan_url)

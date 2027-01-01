@@ -7,7 +7,6 @@ fallback and says what failed. Above all, no answer never counts as a yes.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import time
 import urllib.request
@@ -303,9 +302,6 @@ def test_the_mirror_probe_asks_once(
 ) -> None:
     sent: list[Sent] = []
     monkeypatch.setattr(env_probe, "MIRROR_HTTP", canned_client(result, sent=sent))
-    monkeypatch.setattr(
-        env_probe.socket, "create_connection", lambda *_a, **_k: io.BytesIO()
-    )
     assert env_probe._probe_mirror_url("http://10.0.0.1:8080/index/") is healthy
     assert len(sent) == 1
 

@@ -48,7 +48,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import stat
 import sys
 import tempfile
@@ -76,12 +75,11 @@ from forge_mounts import (  # noqa: E402
     runner_slot_root,
 )
 from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
-    HttpClient,
     HttpMethod,
     HttpRequest,
     NetworkFailure,
     RetryPolicy,
-    open_lan_url,
+    lan_client,
 )
 
 STDLIB_PYTHON_FLOOR = (3, 10)
@@ -1698,7 +1696,7 @@ def _probe_impl(
 
 MIRROR_PROBE_TIMEOUT_SECONDS = 2.0
 # The mirror is plain HTTP on the runner's network.
-MIRROR_HTTP = HttpClient(transport=open_lan_url)
+MIRROR_HTTP = lan_client()
 _MIRROR_URL_RE = re.compile(r"(?:sparse\+)?(https?://[^\s\"'#,}]+)")
 
 
@@ -1713,21 +1711,13 @@ def _extract_mirror_url(config_path: Path) -> str | None:
 def _probe_mirror_url(
     url: str, *, timeout: float = MIRROR_PROBE_TIMEOUT_SECONDS
 ) -> bool:
-    """Fast TCP + HTTP HEAD health check for a local Cargo mirror (soldr#5403).
+    """One fast HTTP HEAD health check for a local Cargo mirror (soldr#5403).
 
     Returns True for any HTTP response < 500 (including 404/405, which proves
     the mirror daemon is reachable and answering HTTP); returns False on TCP
     refusal, timeout, transport error, or 5xx.
     """
-    parsed = urllib.parse.urlparse(url)
-    host = parsed.hostname
-    if not host:
-        return False
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            pass
-    except OSError:
+    if not urllib.parse.urlparse(url).hostname:
         return False
     policy = RetryPolicy.once(
         "a mirror that is slow to answer is not worth using", timeout_secs=timeout
