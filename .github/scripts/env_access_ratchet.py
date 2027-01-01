@@ -284,6 +284,16 @@ FIXTURE_SHA256 = {
     # intentionally exercise raw `.env(...)` / `.env_remove(...)` calls (soldr#5133).
     "dylints/soldr_dylints/ui/ban_direct_rustc_wrapper_env_mutation/disallowed_direct_wrapper_mutation.rs": "5cc87e8f5a81a3e8aa81cfadf94b21d69bf6e7d66b6f63b570d626751c11fa98",
     "dylints/soldr_dylints/ui/ban_direct_rustc_wrapper_env_mutation/allowed_other_env_keys.rs": "ea9064e7e22a0373e292281f1d846c939c0aa27a3ac7f82433061ba612d03d93",
+    # Likewise for `ban_proc_macro_env_read`: raw reads are what it checks.
+    "dylints/soldr_dylints/ui/ban_proc_macro_env_read/allowed_approved_names.rs": "4976e2be03abf2a8644ad3e5c0b57e3c68ecd95f8bd9c6ca731305c497ccd616",
+    "dylints/soldr_dylints/ui/ban_proc_macro_env_read/allowed_normal_library.rs": "560b9c96d9639d008e9597ea201b4940ec3422118c056aeb4f17a03202f018ae",
+    "dylints/soldr_dylints/ui/ban_proc_macro_env_read/allowed_own_test_build.rs": "a01a8ad67e45931440e476deb04e855eb1bffc2fc792072a9cd4761e7c8484e9",
+    "dylints/soldr_dylints/ui/ban_proc_macro_env_read/auxiliary/env_macros.rs": "8519089ca4b17b47ab21b07e3993e58de80d65292a7fc39405a0ad20c22c3171",
+    "dylints/soldr_dylints/ui/ban_proc_macro_env_read/crates/zccache-macros/disallowed_vendored_path.rs": "f279c4a47ce60f8863ab804f1d82f82a20568790b56de15193a1fc20c06dfe4d",
+    "dylints/soldr_dylints/ui/ban_proc_macro_env_read/disallowed_manifest_dir.rs": "ad6d9aeba4d6f487ff154233fe40b0bd8f1ec6a81869f5b2adc83eb77f0ffa2c",
+    "dylints/soldr_dylints/ui/ban_proc_macro_env_read/disallowed_non_literal_name.rs": "cdb7ebbffcfe7373aa027e82a383e99fe98630260f6e773e03ce44296cb34027",
+    "dylints/soldr_dylints/ui/ban_proc_macro_env_read/disallowed_unlisted_name.rs": "0737422cc20ffeb2819409602986c2ff78cd69dfb01d9019311b1c64ec2301b8",
+    "dylints/soldr_dylints/ui/ban_proc_macro_env_read/disallowed_whole_environment.rs": "e0048e3fb0c7e986cd2e34fd07a14699942a76699cbfbb57eb1368dca10b6447",
 }
 
 

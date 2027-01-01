@@ -10,6 +10,7 @@ extern crate rustc_lint_defs;
 extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
+extern crate rustc_structures;
 
 pub(crate) use rustc_lint_defs::declare_lint;
 
@@ -18,6 +19,7 @@ use rustc_session::Session;
 
 mod ban_direct_rustc_wrapper_env_mutation;
 mod ban_direct_state_db_open_in_cli;
+mod ban_proc_macro_env_read;
 mod ban_raw_command_new;
 mod ban_raw_ipc_transport;
 mod ban_raw_local_socket_name;
@@ -75,6 +77,7 @@ fn test_ui(lint: &str) {
     let flags: Vec<String> = [
         "ban_direct_rustc_wrapper_env_mutation",
         "ban_direct_state_db_open_in_cli",
+        "ban_proc_macro_env_read",
         "ban_raw_command_new",
         "ban_raw_ipc_transport",
         "ban_raw_local_socket_name",

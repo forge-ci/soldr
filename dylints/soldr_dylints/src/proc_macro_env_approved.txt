@@ -1,0 +1,14 @@
+# Environment variables a proc macro may read with std::env::var / var_os.
+# The single approved list for `ban_proc_macro_env_read`; `NAME*` is a prefix.
+#
+# A name belongs here only if it is BOTH visible to compiles AND in zccache's
+# cache key when a macro may read it untracked. The guard test
+# crates/soldr-cli/tests/guards/proc_macro_env_approved_guard.rs checks the
+# second half against zccache's `is_conservatively_keyed_cargo_env`.
+#
+# CARGO_MANIFEST_DIR is deliberately absent: compiles can see it, but it is not
+# keyed on untracked reads, so a macro reading it can get a wrong cached result.
+CARGO_BIN_NAME
+CARGO_CRATE_NAME
+CARGO_PKG_*
+CARGO_PRIMARY_PACKAGE
