@@ -5,6 +5,7 @@
 //! `miss_store` + `miss_profile` helpers and finalizes the response.
 
 use super::super::super::*;
+use super::super::input_race::{input_changed_since, report_refused_store};
 use super::super::miss_profile::{
     emit_cc_miss_profile, emit_rust_miss_profile, CcMissProfile, RustMissProfile,
 };
@@ -12,6 +13,8 @@ use super::super::miss_store::{
     canonicalize_captured_depfile_root, preserve_staged_depfile_for_persistence,
     store_miss_artifact, MissArtifactStoreRequest, MissArtifactStoreStats,
 };
+
+use std::ops::ControlFlow;
 
 #[path = "store_outcome_scan.rs"]
 mod scan;
@@ -68,6 +71,8 @@ pub(super) struct StoreOutcomeRequest<'a> {
     pub(super) pre_hashed: Option<HashMap<NormalizedPath, ContentHash>>,
     pub(super) compiler_priority_decision: crate::daemon::process::CompilePriorityDecision,
     pub(super) compile_start: std::time::Instant,
+    /// Taken before any input was hashed (soldr#5971).
+    pub(super) request_started: std::time::SystemTime,
     pub(super) snap_clock: Clock,
     // Phase timings carried into miss profiles
     pub(super) compiler_exec_ns: u64,
@@ -207,7 +212,11 @@ fn validate_dylint_cdylib_store_outputs(
 /// returns `None` to signal the orchestrator should respond with the standard
 /// `CompileResult { cached: false }` after this returns.
 #[allow(clippy::too_many_lines)] // Mirrors the original monolithic block.
-pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Option<Response> {
+/// `Break` carries the response to send now. `Continue` says whether the output
+/// may be replayed: `false` when a source changed during the compile.
+pub(super) async fn store_successful_compile(
+    req: StoreOutcomeRequest<'_>,
+) -> ControlFlow<Response, bool> {
     let StoreOutcomeRequest {
         state_arc,
         sid,
@@ -243,6 +252,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
         pre_hashed,
         compiler_priority_decision,
         compile_start,
+        request_started,
         snap_clock,
         compiler_exec_ns,
         compiler_process_ns,
@@ -265,7 +275,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
     if let Some(plan) = staged_plan.as_mut() {
         if let Err(error) = plan.observe_compiler_output_names() {
             let _ = plan.cleanup();
-            return Some(Response::Error {
+            return ControlFlow::Break(Response::Error {
                 message: format!("failed to observe staged compiler outputs: {error}"),
             });
         }
@@ -287,7 +297,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
                 }),
             );
             let _ = plan.cleanup();
-            return Some(Response::Error {
+            return ControlFlow::Break(Response::Error {
                 message: format!(
                     "failed to canonicalize staged depfile before publication: {error}"
                 ),
@@ -328,7 +338,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
         Err(e) => {
             if let Some(plan) = staged_plan.as_ref() {
                 let _ = plan.cleanup();
-                return Some(Response::Error {
+                return ControlFlow::Break(Response::Error {
                     message: format!("successful compiler omitted a staged output: {e}"),
                 });
             }
@@ -337,7 +347,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
             } else {
                 tracing::warn!("failed to read output file {}: {e}", output_path.display());
             }
-            return Some(Response::CompileResult {
+            return ControlFlow::Break(Response::CompileResult {
                 exit_code,
                 stdout: Arc::clone(&stdout),
                 stderr: Arc::clone(&stderr),
@@ -447,7 +457,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
                 if let Some(plan) = staged_plan.as_ref() {
                     let _ = plan.cleanup();
                 }
-                return Some(Response::Error {
+                return ControlFlow::Break(Response::Error {
                     message: format!(
                         "failed to preserve staged depfile for durable publication: {error}"
                     ),
@@ -471,7 +481,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
                 if let Some(plan) = staged_plan.as_ref() {
                     let _ = plan.cleanup();
                 }
-                return Some(Response::Error {
+                return ControlFlow::Break(Response::Error {
                     message: format!(
                         "failed to store the user depfile with a logical worktree root: {error}"
                     ),
@@ -686,7 +696,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
                     .profiler
                     .staged
                     .timing(StagedTiming::MissMaterialization, staged_materialization_ns);
-                return Some(Response::Error {
+                return ControlFlow::Break(Response::Error {
                     message: format!("failed to materialize compiler output: {error}"),
                 });
             }
@@ -744,7 +754,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
                         .profiler
                         .staged
                         .timing(StagedTiming::MissMaterialization, staged_materialization_ns);
-                    return Some(Response::Error {
+                    return ControlFlow::Break(Response::Error {
                         message: format!("failed to materialize compiler output: {error}"),
                     });
                 }
@@ -784,7 +794,27 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
                 true
             }
         };
-    let store_stats = if user_depfile_unusable
+    let changed_input = input_changed_since(
+        std::iter::once(source_path)
+            .chain(scan_result.resolved.iter())
+            .chain(ctx.force_includes.iter()),
+        request_started,
+    );
+    let stored = changed_input.is_none();
+    if let Some(path) = changed_input {
+        report_refused_store(source_path, path);
+        write_session_log(
+            &state.sessions,
+            sid,
+            &format!(
+                "[DIAG] store_refused: {} changed while {} compiled",
+                path.display(),
+                source_path.display()
+            ),
+        );
+    }
+    let store_stats = if !stored
+        || user_depfile_unusable
         || dylint_cdylib_invalid
         || !test_harness_admission::admit_store(compilation, rust_output_bytes)
     {
@@ -992,5 +1022,5 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
         .detach();
     }
 
-    None
+    ControlFlow::Continue(stored)
 }
