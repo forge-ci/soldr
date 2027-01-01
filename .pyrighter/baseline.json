@@ -1108,80 +1108,6 @@
                 }
             }
         ],
-        "./.github/scripts/check_bootstrap_zccache.py": [
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 37,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 18,
-                    "endColumn": 73,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 18,
-                    "endColumn": 62,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 18,
-                    "endColumn": 51,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 18,
-                    "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 50,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 14,
-                    "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 14,
-                    "endColumn": 42,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 49,
-                    "endColumn": 65,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./.github/scripts/check_cache_budget.py": [
             {
                 "code": "reportFileTooLong",
@@ -13657,16 +13583,6 @@
             }
         ],
         "./tests/test_bootstrap_act_image.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./tests/test_bootstrap_zccache_pin.py": [
             {
                 "code": "reportSysPathMutation",
                 "range": {

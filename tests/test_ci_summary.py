@@ -2545,7 +2545,7 @@ def test_cli_trigger_event_ci_full_fails_even_if_removed_live_or_mode_empty(
         ),
         ("run_wheel_cross", {"wheel-cross-policy", "wheel-cross-verify"}),
         ("run_pep517_smoke", {"pep517-daemon-smoke"}),
-        ("run_smoke_gates", {"setup-soldr-action", "cook-size-gate"}),
+        ("run_smoke_gates", {"setup-soldr-action"}),
     ],
 )
 def test_planned_lane_flags_enforce_exact_required_job_completeness(

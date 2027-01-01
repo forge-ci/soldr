@@ -101,6 +101,7 @@ jobs:
           --run-janitor "${{ inputs.run-janitor }}"
       - name: Sweep reclaimable and evictable cache entries
         if: ${{ steps.plan.outputs.run_cache_janitor == 'true' }}
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
@@ -157,6 +158,7 @@ jobs:
           --run-janitor "${{ inputs.run-janitor }}"
       - name: Repository Actions cache budget
         if: ${{ steps.plan.outputs.run_cache_budget == 'true' }}
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}

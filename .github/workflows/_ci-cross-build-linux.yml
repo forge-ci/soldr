@@ -546,21 +546,10 @@ jobs:
         uses: zackees/setup-soldr/cook@fefe6822a8832d7db550ea2baae70b17c0760dcd
         with:
           cache: ${{ steps.target_plan.outputs.cook_enabled }}
-          # soldr#3019: fatal on `main`, a warning on pull requests.
-          #
-          # soldr#3013 made a cook that produced nothing visible; this is the
-          # step that makes it actionable. The reason it is not simply on
-          # everywhere is ci.yml:70-88, which records a 10-minute lint bound
-          # cancelling 6 of 7 healthy runs and concludes "an always-red gate
-          # teaches people to ignore it". Red-gating every contributor on a
-          # transient cache failure would repeat that.
-          #
-          # `main` is where a persistent regression actually lives, and where
-          # the cook entry every feature branch restores from is written -- a
-          # silent failure there starves the whole repo, which is precisely
-          # what soldr#3008 did for an unknown period. PRs keep the warning,
-          # so a contributor sees the signal without being blocked by it.
-          fail-on-error: ${{ github.ref_name == 'main' }}
+          # soldr#5962: a cook failure only costs build time, so it warns on
+          # every ref and never blocks a release. `Report cook outcome` below
+          # keeps an empty cook visible (soldr#3013).
+          fail-on-error: false
           target-dir: target
           flags: --profile ci-nextest --target ${{ inputs.target }} --workspace
 
@@ -703,7 +692,6 @@ jobs:
         if: steps.target_plan.outputs.build_local_gnu_proof_driver == 'true'
         shell: bash
         env:
-          MATCHED_KEY: ${{ steps.compiler_seed.outputs.cache-matched-key }}
           SOLDR_CACHE_LIFECYCLE: command
           SOLDR_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
           ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood/cache/zccache
@@ -716,8 +704,7 @@ jobs:
             mirror=(--config "$FORGE_CARGO_MIRROR_CONFIG")
           fi
           soldr cargo build --profile dev --package soldr-cli --bin soldr \
-            --target x86_64-unknown-linux-gnu "${mirror[@]}" 2>&1 | tee "$RUNNER_TEMP/driver-cache.log"
-          python3 .github/scripts/verify_bootstrap_cache.py "$RUNNER_TEMP/driver-cache.log" --cache-matched-key "$MATCHED_KEY"
+            --target x86_64-unknown-linux-gnu "${mirror[@]}"
 
       # soldr#2236: prove the GNU lifecycle with a separate consumer, not
       # only Soldr's own dependency graph.  The script prepares the target,

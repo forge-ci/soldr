@@ -23,13 +23,10 @@ name: Cook Size Gate
 # measures the raw post-trim cook output directly, so the numbers diverge.
 
 on:
-  workflow_call:
-    inputs:
-      source_ref:
-        description: Exact candidate SHA selected by canonical CI
-        required: true
-        type: string
-  # Full CI owns automatic invocation; manual smoke runs remain available.
+  # Weekly, outside CI: cook size is a size signal and must not block a
+  # release (soldr#5962). Run it by hand when changing `soldr cook`.
+  schedule:
+    - cron: "43 8 * * 1"
   workflow_dispatch:
     inputs:
       max_compressed_mb:
@@ -77,7 +74,7 @@ jobs:
       - name: Checkout soldr
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          ref: ${{ inputs.source_ref || github.sha }}
+          ref: ${{ github.sha }}
           path: soldr
           submodules: recursive
 

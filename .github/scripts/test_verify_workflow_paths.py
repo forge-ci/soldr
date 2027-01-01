@@ -213,9 +213,9 @@ def test_workflows_with_no_filters_at_all_is_an_error(mod, tmp_path):
     assert mod.main(["--workflows", str(workflows), "--root", str(tmp_path)]) == 1
 
 
-def test_cache_gate_has_no_path_filter_and_is_required_in_full_ci(mod):
-    # #3344 moved this expensive gate from path-scoped pushes to every
-    # full candidate. A stale path must never hide cache-crate validation.
+def test_cache_gate_has_no_path_filter_and_runs_outside_ci(mod):
+    # A stale path must never hide the weekly measurement (soldr#3344). Cook
+    # size is a size signal, so CI does not run it (soldr#5962).
     import yaml
 
     text = (REPO_ROOT / ".github/workflows/cook-size-gate.yml").read_text(
@@ -225,12 +225,8 @@ def test_cache_gate_has_no_path_filter_and_is_required_in_full_ci(mod):
     workflow = yaml.safe_load(text)
     triggers = workflow.get("on", workflow.get(True))
     assert "push" not in triggers
-    assert "workflow_call" in triggers
+    assert "schedule" in triggers
     canonical = yaml.safe_load(
         (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     )
-    job = canonical["jobs"]["cook-size-gate"]
-    assert job["uses"] == "./.github/workflows/cook-size-gate.yml"
-    assert job["if"] == "${{ fromJSON(needs.ci-mode.outputs.plan).run_smoke_gates }}"
-    assert job["with"]["source_ref"] == "${{ needs.ci-mode.outputs.checkout_sha }}"
-    assert "cook-size-gate" in canonical["jobs"]["full-coverage"]["needs"]
+    assert "cook-size-gate" not in canonical["jobs"]

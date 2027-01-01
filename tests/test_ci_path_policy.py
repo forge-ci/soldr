@@ -666,7 +666,6 @@ def test_classify_target_scope_pep517(path: str) -> None:
     [
         "install.sh",
         ".github/workflows/setup-soldr-action.yml",
-        ".github/workflows/cook-size-gate.yml",
         "crates/soldr-cli/src/cook.rs",
         "crates/soldr-cli/src/cook_watchdog.rs",
     ],
