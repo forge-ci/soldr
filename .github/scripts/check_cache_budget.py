@@ -123,7 +123,7 @@ import pathlib
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -182,6 +182,7 @@ from network_client import (  # noqa: E402  # pylint: disable=wrong-import-posit
     HttpRequest,
     NetworkFailure,
     RetryPolicy,
+    parse_json_body,
 )
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -547,7 +548,9 @@ HTTP = HttpClient()
 GITHUB_POLICY = RetryPolicy(attempts=3, timeout_secs=30, budget_secs=150)
 
 
-def _github_api_request(method: str, url: str, token: str) -> str:
+def _github_api_request(
+    method: str, url: str, token: str, *, http: HttpClient = HTTP
+) -> str:
     """In-process GitHub REST API request (soldr#5666).
 
     Avoids spawning the ~65 MiB Go `gh` binary on memory-tight `forge-quick`
@@ -570,7 +573,7 @@ def _github_api_request(method: str, url: str, token: str) -> str:
             "which apply_prune counts as deleted"
         ),
     )
-    return HTTP.fetch(request, policy=GITHUB_POLICY).body.decode("utf-8")
+    return http.fetch(request, policy=GITHUB_POLICY).body.decode("utf-8")
 
 
 def _flag_value(args: list[str], flag: str) -> str | None:
@@ -580,14 +583,17 @@ def _flag_value(args: list[str], flag: str) -> str | None:
     return None
 
 
-def _gh_api_cache_list(repo: str, limit: int, token: str) -> str:
+def _gh_api_cache_list(
+    repo: str, limit: int, token: str, *, http: HttpClient = HTTP
+) -> str:
     """Paginated `GET /repos/{repo}/actions/caches` shaped like `gh cache list --json`."""
     rows: list[JsonDict] = []
     per_page = 100
     page = 1
     while len(rows) < limit:
         url = f"https://api.github.com/repos/{repo}/actions/caches?per_page={per_page}&page={page}"
-        payload_obj: object = json.loads(_github_api_request("GET", url, token))
+        page_text = _github_api_request("GET", url, token, http=http)
+        payload_obj: object = parse_json_body(page_text.encode()).value
         caches_obj: object = (
             cast(JsonDict, payload_obj).get("actions_caches")
             if isinstance(payload_obj, dict)
@@ -620,14 +626,16 @@ def _gh_api_cache_list(repo: str, limit: int, token: str) -> str:
     return json.dumps(rows)
 
 
-def _try_direct_github_api(args: list[str], token: str) -> str | None:
+def _try_direct_github_api(
+    args: list[str], token: str, *, http: HttpClient = HTTP
+) -> str | None:
     if args[:2] == ["cache", "list"]:
         repo = _flag_value(args, "--repo")
         if not repo:
             return None
         raw_limit = _flag_value(args, "--limit") or "1000"
         limit = int(raw_limit) if raw_limit.isdigit() else 1000
-        return _gh_api_cache_list(repo, limit, token)
+        return _gh_api_cache_list(repo, limit, token, http=http)
     if args[:2] == ["cache", "delete"] and len(args) >= 3:
         repo = _flag_value(args, "--repo")
         if not repo:
@@ -637,15 +645,19 @@ def _try_direct_github_api(args: list[str], token: str) -> str | None:
             "DELETE",
             f"https://api.github.com/repos/{repo}/actions/caches/{cache_id}",
             token,
+            http=http,
         )
         return ""
     if len(args) == 2 and args[0] == _GH_API_CMD:
         endpoint = args[1].lstrip("/")
-        return _github_api_request("GET", f"https://api.github.com/{endpoint}", token)
+        return _github_api_request(
+            "GET", f"https://api.github.com/{endpoint}", token, http=http
+        )
     if len(args) == 4 and args[0] == _GH_API_CMD and args[2:] == ["--jq", ".state"]:
         endpoint = args[1].lstrip("/")
+        url = f"https://api.github.com/{endpoint}"
         payload_obj: object = json.loads(
-            _github_api_request("GET", f"https://api.github.com/{endpoint}", token)
+            _github_api_request("GET", url, token, http=http)
         )
         state: object = (
             cast(JsonDict, payload_obj).get("state")
@@ -734,7 +746,7 @@ async def _run_typed_cache_gh_args_async(args: Sequence[str]) -> str:
     raise ValueError(f"unsupported typed gh cache command: {tokens!r}")
 
 
-async def run_gh(args: list[str]) -> str:
+async def run_gh(args: list[str], *, http: HttpClient = HTTP) -> str:
     """Run `gh <args>` (or equivalent in-process REST call) and return stdout.
 
     Kept as its own function so tests can monkeypatch exactly this call to
@@ -742,10 +754,14 @@ async def run_gh(args: list[str]) -> str:
     """
     token = _github_token()
     if token:
-        direct = _try_direct_github_api(args, token)
+        direct = _try_direct_github_api(args, token, http=http)
         if direct is not None:
             return direct
     return await _run_typed_cache_gh_args_async(args)
+
+
+# Runs one `gh` command and returns its output.
+RunGh = Callable[[list[str]], Awaitable[str]]
 
 
 async def fetch_live_entries(repo: str) -> list[object]:
@@ -773,7 +789,7 @@ async def fetch_live_entries(repo: str) -> list[object]:
     return cast(list[object], payload)
 
 
-async def fetch_live_usage_bytes(repo: str) -> int | None:
+async def fetch_live_usage_bytes(repo: str, *, gh: RunGh | None = None) -> int | None:
     """`actions/cache/usage`'s reported total, or `None` if it cannot be read.
 
     Best-effort and separate from `fetch_live_entries`: a broken usage call
@@ -781,7 +797,7 @@ async def fetch_live_usage_bytes(repo: str) -> int | None:
     table prints without the API's own cross-check number.
     """
     try:
-        stdout = await run_gh(["api", f"repos/{repo}/actions/cache/usage"])
+        stdout = await (gh or run_gh)(["api", f"repos/{repo}/actions/cache/usage"])
         payload: object = json.loads(stdout)
     except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
         return None
@@ -1511,10 +1527,14 @@ def eviction_candidates(
     return chosen
 
 
-async def fetch_pr_state(repo: str, number: int) -> str | None:
+async def fetch_pr_state(
+    repo: str, number: int, *, gh: RunGh | None = None
+) -> str | None:
     """`open` or `closed` (merged PRs are `closed` too); `None` if unknown."""
     try:
-        state = await run_gh(["api", f"repos/{repo}/pulls/{number}", "--jq", ".state"])
+        state = await (gh or run_gh)(
+            ["api", f"repos/{repo}/pulls/{number}", "--jq", ".state"]
+        )
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"  PR #{number}: state lookup failed ({error}); keeping its entries")
         return None

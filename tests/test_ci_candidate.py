@@ -116,10 +116,10 @@ def test_default_branch_contract_supports_master():
         check(docs)
 
 
-def test_repository_endpoint_has_no_trailing_slash(monkeypatch):
+def test_repository_endpoint_has_no_trailing_slash():
     module = load_script_module(SCRIPT)
     url = "https://api.github.com/repos/zackees/soldr"
     with FaultServer({url: [Reply(b"{}")]}) as server:
-        monkeypatch.setattr(module, "HTTP", server.client())
-        assert module.github_get("zackees/soldr", "", "test-token") == {}
+        http = server.client()
+        assert module.github_get("zackees/soldr", "", "test-token", http=http) == {}
     assert server.hits == {url: 1}

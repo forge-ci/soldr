@@ -214,6 +214,8 @@ def urllib_transport(
     url: str,
     headers: HeaderMap,
     body: RequestBody,
+    *,
+    network: _network.Network = _network.NETWORK,
 ) -> HttpResponse:
     """Send one request; an HTTP error status is returned, not raised.
 
@@ -224,7 +226,7 @@ def urllib_transport(
 
     def attempt_once() -> HttpResponse:
         try:
-            with urllib.request.urlopen(request, timeout=TRANSFER_TIMEOUT_SECS) as resp:
+            with network.urlopen(request, timeout=TRANSFER_TIMEOUT_SECS) as resp:
                 return HttpResponse(
                     int(resp.status),
                     HeaderMap(resp.headers.items()),
@@ -238,7 +240,9 @@ def urllib_transport(
     if not is_read:
         return attempt_once()
     try:
-        return _network.read(url, attempt_once, window_secs=TRANSFER_TIMEOUT_SECS)
+        return _network.read(
+            url, attempt_once, window_secs=TRANSFER_TIMEOUT_SECS, network=network
+        )
     except _network.NetworkError as failure:
         if isinstance(failure.cause, urllib.error.HTTPError):
             return _error_response(failure.cause)

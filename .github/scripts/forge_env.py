@@ -75,6 +75,7 @@ from forge_mounts import (  # noqa: E402
     runner_slot_root,
 )
 from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
     HttpMethod,
     HttpRequest,
     NetworkFailure,
@@ -1709,7 +1710,10 @@ def _extract_mirror_url(config_path: Path) -> str | None:
 
 # stringly: edge
 def _probe_mirror_url(
-    url: str, *, timeout: float = MIRROR_PROBE_TIMEOUT_SECONDS
+    url: str,
+    *,
+    timeout: float = MIRROR_PROBE_TIMEOUT_SECONDS,
+    http: HttpClient = MIRROR_HTTP,
 ) -> bool:
     """One fast HTTP HEAD health check for a local Cargo mirror (soldr#5403).
 
@@ -1723,7 +1727,7 @@ def _probe_mirror_url(
         "a mirror that is slow to answer is not worth using", timeout_secs=timeout
     )
     try:
-        MIRROR_HTTP.fetch(HttpRequest(url, method=HttpMethod.HEAD), policy=policy)
+        http.fetch(HttpRequest(url, method=HttpMethod.HEAD), policy=policy)
     except NetworkFailure as failure:
         return failure.http_status is not None and failure.http_status < 500
     return True

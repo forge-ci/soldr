@@ -133,14 +133,14 @@ def effective_origins(manifest_origins: list[str]) -> list[str]:
     return result
 
 
-def fetch_redirect_origins(url: str) -> list[str] | None:
+def fetch_redirect_origins(url: str, *, http: HttpClient = HTTP) -> list[str] | None:
     """Fetch the redirect manifest within a short limit; never raises.
 
     None means "use the built-in origins". The client logs a network failure.
     """
     request = HttpRequest(url, max_body_bytes=REDIRECT.max_body_bytes)
     try:
-        response = HTTP.fetch(request, policy=RetryPolicy.within(REDIRECT.timeout_secs))
+        response = http.fetch(request, policy=RetryPolicy.within(REDIRECT.timeout_secs))
     except (SystemExit, OSError, ValueError):
         return None
     return parse_redirect_manifest(response.body)

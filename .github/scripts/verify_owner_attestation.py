@@ -21,7 +21,11 @@ from collections.abc import Awaitable, Callable, Generator, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
+
+if TYPE_CHECKING:
+    import http.client
+    import urllib.request
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci", Path(__file__).resolve().parent):
@@ -1340,8 +1344,32 @@ _API_FETCH_ATTEMPTS = 3
 _NO_ANSWER_STATUS = 0
 
 
+def _urlopen(
+    request: urllib.request.Request, *, timeout: float
+) -> http.client.HTTPResponse:
+    import urllib.request as opener
+
+    return opener.urlopen(request, timeout=timeout)
+
+
+@dataclass(frozen=True)
+class ApiNetwork:
+    """What `github_api_fetch` depends on. Tests pass their own."""
+
+    urlopen: Callable[..., http.client.HTTPResponse] = _urlopen
+    sleep: Callable[[float], None] = time.sleep
+    monotonic: Callable[[], float] = time.monotonic
+
+
+_API_NETWORK = ApiNetwork()
+
+
 def github_api_fetch(
-    url: str, token: str, *, timeout: float = _API_FETCH_TIMEOUT_SECS
+    url: str,
+    token: str,
+    *,
+    timeout: float = _API_FETCH_TIMEOUT_SECS,
+    network: ApiNetwork = _API_NETWORK,
 ) -> object:
     """Stdlib GitHub REST GET helper matching `ci_lint.github_api.FetchStatusFn`.
 
@@ -1366,14 +1394,14 @@ def github_api_fetch(
     if token:
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, headers=headers)
-    limit = time.monotonic() + timeout
+    limit = network.monotonic() + timeout
     answer: object = (_NO_ANSWER_STATUS, _ClaimWireMap())
     for attempt in range(1, _API_FETCH_ATTEMPTS + 1):
-        remaining = limit - time.monotonic()
+        remaining = limit - network.monotonic()
         if remaining <= 0:
             break
         try:
-            with urllib.request.urlopen(request, timeout=remaining) as response:
+            with network.urlopen(request, timeout=remaining) as response:
                 return (int(response.status), parse_wire_body(response.read()).value)
         except urllib.error.HTTPError as error:
             try:
@@ -1396,10 +1424,10 @@ def github_api_fetch(
             file=sys.stderr,
         )
         delay = float(2 ** (attempt - 1))
-        if not again or time.monotonic() + delay >= limit:
+        if not again or network.monotonic() + delay >= limit:
             break
         if attempt < _API_FETCH_ATTEMPTS:
-            time.sleep(delay)
+            network.sleep(delay)
     return answer
 
 

@@ -854,12 +854,17 @@ def _make_binary_host_client() -> AsyncBinaryHostClient:
 
 
 def _fetch_pinned(
-    *, url: str, destination: Path, expected_sha256: str, max_bytes: int
+    *,
+    url: str,
+    destination: Path,
+    expected_sha256: str,
+    max_bytes: int,
+    http: HttpClient = HTTP,
 ) -> None:
     """Fetch a pinned one-off tool payload, rejecting drift and oversize files."""
     request = HttpRequest(url, max_body_bytes=max_bytes)
     try:
-        content = HTTP.fetch(request, policy=DOWNLOAD_POLICY).body
+        content = http.fetch(request, policy=DOWNLOAD_POLICY).body
     except BodyTooLarge as exc:
         raise OSError(f"{destination.name} exceeds size limit") from exc
     actual = hashlib.sha256(content).hexdigest()
@@ -868,23 +873,33 @@ def _fetch_pinned(
     destination.write_bytes(content)
 
 
-def _fetch_vc_redist(shared: Path, *, expected_sha256: str = VC_REDIST_SHA256) -> None:
+def _fetch_vc_redist(
+    shared: Path, *, expected_sha256: str = VC_REDIST_SHA256, http: HttpClient = HTTP
+) -> None:
     """Stage one exact Microsoft runtime installer; never trust a moving URL."""
     _fetch_pinned(
         url=VC_REDIST_URL,
         destination=shared / "vc_redist.x64.exe",
         expected_sha256=expected_sha256,
         max_bytes=MAX_VC_REDIST_BYTES,
+        http=http,
     )
 
 
-def _fetch_mingit(shared: Path, *, expected_sha256: str = MINGIT_SHA256) -> None:
+def _fetch_mingit(
+    shared: Path,
+    *,
+    expected_sha256: str = MINGIT_SHA256,
+    max_bytes: int = MAX_MINGIT_BYTES,
+    http: HttpClient = HTTP,
+) -> None:
     """Stage official MinGit for the four git fixture tests in Server Core."""
     _fetch_pinned(
         url=MINGIT_URL,
         destination=shared / "mingit.zip",
         expected_sha256=expected_sha256,
-        max_bytes=MAX_MINGIT_BYTES,
+        max_bytes=max_bytes,
+        http=http,
     )
 
 

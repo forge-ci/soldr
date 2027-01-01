@@ -112,10 +112,9 @@ class ToolchainOriginsTest(unittest.TestCase):
 
     def test_fetch_redirect_origins_never_raises(self) -> None:
         offline = network_faults.canned_client(ConnectionResetError())
-        with mock.patch.object(ch, "HTTP", offline):
-            self.assertIsNone(
-                ch.fetch_redirect_origins(ch.DEFAULT_TOOLCHAIN_REDIRECT_URL)
-            )
+        self.assertIsNone(
+            ch.fetch_redirect_origins(ch.DEFAULT_TOOLCHAIN_REDIRECT_URL, http=offline)
+        )
         self.assertIsNone(ch.fetch_redirect_origins("http://insecure.example/m"))
 
 

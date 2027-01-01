@@ -241,11 +241,13 @@ class Plan:
     superseded_issues: tuple[int, ...] = ()
 
 
-def fetch_npm_versions(package: str = NPM_PACKAGE) -> frozenset[str]:
+def fetch_npm_versions(
+    package: str = NPM_PACKAGE, *, http: HttpClient = HTTP
+) -> frozenset[str]:
     """Return every version published on npm for ``package``."""
     encoded = urllib.parse.quote(package, safe="")
     url = f"https://registry.npmjs.org/{encoded}"
-    payload = parse_json_body(HTTP.fetch(url).body).value
+    payload = parse_json_body(http.fetch(url).body).value
     if not isinstance(payload, dict):
         raise ValueError(f"npm registry response for {package} is not an object")
     doc = cast(dict[str, object], payload)

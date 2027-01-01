@@ -987,7 +987,7 @@ def test_empty_snapshot_exhaustion_fails_closed(monkeypatch):
     assert sleeps == [10] * 7
 
 
-def test_pagination_does_not_trust_stale_total_count(monkeypatch):
+def test_pagination_does_not_trust_stale_total_count():
     pages = []
     # A full page with a stale total_count must not hide the next page's failure.
     batches = [
@@ -1000,8 +1000,8 @@ def test_pagination_does_not_trust_stale_total_count(monkeypatch):
         Reply(json.dumps({"total_count": 100, "jobs": jobs}).encode())
         for jobs in batches
     ]
-    monkeypatch.setattr(SUMMARY, "HTTP", canned_client(*replies, sent=pages))
-    jobs = SUMMARY.list_run_attempt_jobs("owner/repo", "123", "1", "token")
+    http = canned_client(*replies, sent=pages)
+    jobs = SUMMARY.list_run_attempt_jobs("owner/repo", "123", "1", "token", http=http)
     assert len(jobs) == 101
     assert SUMMARY.run_attempt_failures(jobs) == ["job 'Linux' concluded failure"]
     assert pages[-1].request.full_url.endswith("page=2")

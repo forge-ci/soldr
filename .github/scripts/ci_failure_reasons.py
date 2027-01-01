@@ -397,6 +397,7 @@ def fetch_log(
     token: str,
     *,
     timeout: float = DEFAULT_LOG_TIMEOUT_SECONDS,
+    http: HttpClient = HTTP,
 ) -> str:
     """Fetch a job log bounded by `timeout` seconds."""
     # Job logs redirect to signed blob storage on another host. The client
@@ -412,7 +413,7 @@ def fetch_log(
         ),
         keep_body_bytes=REPORT.log_bytes,
     )
-    response = HTTP.fetch(request, policy=RetryPolicy.within(timeout))
+    response = http.fetch(request, policy=RetryPolicy.within(timeout))
     return response.body.decode("utf-8", errors="replace")
 
 

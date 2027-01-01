@@ -109,7 +109,9 @@ def rustup_init_url() -> str:
     return f"https://static.rust-lang.org/rustup/dist/{target}/rustup-init{suffix}"
 
 
-def download_rustup_init(destination_dir: Path) -> Path:
+def download_rustup_init(
+    destination_dir: Path, *, network: _network.Network = _network.NETWORK
+) -> Path:
     filename = "rustup-init.exe" if _is_windows() else "rustup-init"
     destination = destination_dir / filename
     if destination.exists():
@@ -118,7 +120,7 @@ def download_rustup_init(destination_dir: Path) -> Path:
     url = rustup_init_url()
     temp_destination = destination.with_name(f"{destination.name}.tmp")
     try:
-        _network.download(url, temp_destination, timeout=30)
+        _network.download(url, temp_destination, timeout=30, network=network)
         temp_destination.replace(destination)
     except OSError as exc:
         if temp_destination.exists():

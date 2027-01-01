@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import json
 import socket
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from conftest import load_script_module
-from network_faults import Reply, canned_client, canned_failure
+from network_faults import HttpClient, Reply, canned_client, canned_routes
 
 REPO_ROOT = Path(__file__).parents[1]
 
@@ -64,6 +65,42 @@ def full_surface(tag: str) -> Surfaces:
     github = release_completeness.expected_github_assets(tag, triples)
     pypi = release_completeness.expected_pypi_files(tag, triples)
     return Surfaces(github, pypi, [tag.lstrip("v")])
+
+
+def registry_client(
+    tag: str,
+    *,
+    github: list[str] | Exception,
+    pypi: list[str],
+    npm: list[str],
+    crates: Mapping[str, Reply | Exception] | None = None,
+) -> HttpClient:
+    """Every registry that the check reads, for one release."""
+
+    def reply(body: object) -> Reply:
+        return Reply(json.dumps(body).encode())
+
+    version = tag.lstrip("v")
+    repo = release_completeness.GITHUB_REPO
+    project = release_completeness.PYPI_PROJECT
+    package = release_completeness.NPM_PACKAGE.replace("/", "%2F")
+    return canned_routes(
+        {
+            f"https://api.github.com/repos/{repo}/releases/tags/{tag}": github
+            if isinstance(github, Exception)
+            else reply({"assets": [{"name": name} for name in github]}),
+            f"https://pypi.org/pypi/{project}/{version}/json": reply(
+                {"urls": [{"filename": name} for name in pypi]}
+            ),
+            f"https://registry.npmjs.org/{package}": reply(
+                {"versions": {name: {} for name in npm}}
+            ),
+            **{
+                f"https://crates.io/api/v1/crates/{crate}": result
+                for crate, result in (crates or {}).items()
+            },
+        }
+    )
 
 
 def test_wheel_tag_table_covers_exactly_the_contract() -> None:
@@ -174,35 +211,20 @@ def test_mixed_four_surface_failure_reports_all_four_in_one_red_report(
     expected_sdist = release_completeness.expected_pypi_sdist(tag)
     pypi_without_sdist = release_completeness.expected_pypi_wheels(tag, triples)
 
-    unexpected = AssertionError("live registry contacted during unit test")
-    monkeypatch.setattr(release_completeness, "HTTP", canned_client(unexpected))
-    monkeypatch.setattr(
-        release_completeness,
-        "fetch_github_assets",
-        lambda _tag: (_ for _ in ()).throw(TimeoutError("GitHub API timed out")),
-    )
-    monkeypatch.setattr(
-        release_completeness,
-        "fetch_pypi_files",
-        lambda _ver: pypi_without_sdist,
-    )
-    monkeypatch.setattr(
-        release_completeness,
-        "fetch_npm_versions",
-        lambda: ["0.9.98"],
+    client = registry_client(
+        tag,
+        github=TimeoutError("GitHub API timed out"),
+        pypi=pypi_without_sdist,
+        npm=["0.9.98"],
+        crates={"soldr-core": Reply(http_status=503)},
     )
     monkeypatch.setattr(
         release_completeness,
         "publishable_crates",
         lambda: ["soldr-core"],
     )
-    monkeypatch.setattr(
-        release_completeness,
-        "fetch_crate_versions",
-        lambda crate: (_ for _ in ()).throw(canned_failure(Reply(http_status=503))),
-    )
 
-    rc = release_completeness.main(["--version", tag])
+    rc = release_completeness.main(["--version", tag], http=client)
     assert rc == 1
     stderr = capsys.readouterr().err
     # All four surfaces must appear in one single red report.
@@ -228,35 +250,20 @@ def test_crates_io_exception_does_not_suppress_earlier_surface_gaps(
 ) -> None:
     tag = "v0.9.99"
     surface = full_surface(tag)
-    monkeypatch.setattr(
-        release_completeness,
-        "fetch_github_assets",
-        lambda _tag: surface.github[1:],
-    )
-    monkeypatch.setattr(
-        release_completeness,
-        "fetch_pypi_files",
-        lambda _ver: surface.pypi,
-    )
-    monkeypatch.setattr(
-        release_completeness,
-        "fetch_npm_versions",
-        lambda: [],
+    client = registry_client(
+        tag,
+        github=surface.github[1:],
+        pypi=surface.pypi,
+        npm=[],
+        crates={"soldr-core": socket.gaierror("DNS lookup failed")},
     )
     monkeypatch.setattr(
         release_completeness,
         "publishable_crates",
         lambda: ["soldr-core"],
     )
-    monkeypatch.setattr(
-        release_completeness,
-        "fetch_crate_versions",
-        lambda _crate: (_ for _ in ()).throw(
-            canned_failure(socket.gaierror("DNS lookup failed"))
-        ),
-    )
 
-    rc = release_completeness.main(["--version", tag])
+    rc = release_completeness.main(["--version", tag], http=client)
     assert rc == 1
     stderr = capsys.readouterr().err
     assert f"github-release missing asset: {surface.github[0]}" in stderr
@@ -265,36 +272,28 @@ def test_crates_io_exception_does_not_suppress_earlier_surface_gaps(
     assert "kind=dns" in stderr
 
 
-def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_registry_outages_and_malformed_json_are_unverifiable_not_missing() -> None:
     tag = "v0.9.99"
     triples = contract_triples()
 
     # 1. Timeout
-    monkeypatch.setattr(
-        release_completeness, "HTTP", canned_client(TimeoutError("connect timed out"))
-    )
-    gh_timeout = release_completeness.evaluate_github_surface(tag, triples)
+    client = canned_client(TimeoutError("connect timed out"))
+    gh_timeout = release_completeness.evaluate_github_surface(tag, triples, http=client)
     assert gh_timeout.status is release_completeness.SurfaceStatus.UNVERIFIABLE
     assert gh_timeout.gaps == ()
     assert gh_timeout.errors[0].kind is release_completeness.RegistryErrorKind.TIMEOUT
 
     # 2. HTTP 503
-    monkeypatch.setattr(
-        release_completeness, "HTTP", canned_client(Reply(http_status=503))
-    )
-    pypi_503 = release_completeness.evaluate_pypi_surface(tag, triples)
+    client = canned_client(Reply(http_status=503))
+    pypi_503 = release_completeness.evaluate_pypi_surface(tag, triples, http=client)
     assert pypi_503.status is release_completeness.SurfaceStatus.UNVERIFIABLE
     assert pypi_503.gaps == ()
     assert pypi_503.errors[0].kind is release_completeness.RegistryErrorKind.HTTP_ERROR
     assert pypi_503.errors[0].http_status == 503
 
     # 3. Invalid JSON
-    monkeypatch.setattr(
-        release_completeness, "HTTP", canned_client(Reply(b"not-valid-json"))
-    )
-    npm_bad_json = release_completeness.evaluate_npm_surface("0.9.99")
+    client = canned_client(Reply(b"not-valid-json"))
+    npm_bad_json = release_completeness.evaluate_npm_surface("0.9.99", http=client)
     assert npm_bad_json.status is release_completeness.SurfaceStatus.UNVERIFIABLE
     assert npm_bad_json.gaps == ()
     assert (
@@ -303,10 +302,10 @@ def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
     )
 
     # 4. Malformed JSON schema (urls is not a list)
-    monkeypatch.setattr(
-        release_completeness, "HTTP", canned_client(Reply(b'{"urls": "broken"}'))
+    client = canned_client(Reply(b'{"urls": "broken"}'))
+    pypi_malformed = release_completeness.evaluate_pypi_surface(
+        tag, triples, http=client
     )
-    pypi_malformed = release_completeness.evaluate_pypi_surface(tag, triples)
     assert pypi_malformed.status is release_completeness.SurfaceStatus.UNVERIFIABLE
     assert pypi_malformed.gaps == ()
     assert (
@@ -315,10 +314,8 @@ def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
     )
 
     # 5. Successful empty inventory -> INCOMPLETE with every expected file named.
-    monkeypatch.setattr(
-        release_completeness, "HTTP", canned_client(Reply(b'{"urls": []}'))
-    )
-    pypi_empty = release_completeness.evaluate_pypi_surface(tag, triples)
+    client = canned_client(Reply(b'{"urls": []}'))
+    pypi_empty = release_completeness.evaluate_pypi_surface(tag, triples, http=client)
     assert pypi_empty.status is release_completeness.SurfaceStatus.INCOMPLETE
     assert len(pypi_empty.gaps) == len(
         release_completeness.expected_pypi_files(tag, triples)
@@ -326,18 +323,14 @@ def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
 
     # 6. Partial availability -> INCOMPLETE naming only the absent file.
     expected_pypi = release_completeness.expected_pypi_files(tag, triples)
-    monkeypatch.setattr(
-        release_completeness,
-        "HTTP",
-        canned_client(
-            Reply(
-                json.dumps(
-                    {"urls": [{"filename": f} for f in expected_pypi[1:]]}
-                ).encode("utf-8")
+    client = canned_client(
+        Reply(
+            json.dumps({"urls": [{"filename": f} for f in expected_pypi[1:]]}).encode(
+                "utf-8"
             )
-        ),
+        )
     )
-    pypi_partial = release_completeness.evaluate_pypi_surface(tag, triples)
+    pypi_partial = release_completeness.evaluate_pypi_surface(tag, triples, http=client)
     assert pypi_partial.status is release_completeness.SurfaceStatus.INCOMPLETE
     assert pypi_partial.gaps == (f"pypi missing file: {expected_pypi[0]}",)
 
@@ -347,16 +340,12 @@ def test_complete_all_surfaces_returns_zero(
 ) -> None:
     tag = "v0.9.99"
     surface = full_surface(tag)
-    monkeypatch.setattr(
-        release_completeness, "fetch_github_assets", lambda _tag: surface.github
+    client = registry_client(
+        tag, github=surface.github, pypi=surface.pypi, npm=surface.npm
     )
-    monkeypatch.setattr(
-        release_completeness, "fetch_pypi_files", lambda _ver: surface.pypi
-    )
-    monkeypatch.setattr(release_completeness, "fetch_npm_versions", lambda: surface.npm)
     monkeypatch.setattr(release_completeness, "publishable_crates", lambda: [])
 
-    rc = release_completeness.main(["--version", tag])
+    rc = release_completeness.main(["--version", tag], http=client)
     assert rc == 0
     stdout = capsys.readouterr().out
     assert f"release {tag} complete" in stdout

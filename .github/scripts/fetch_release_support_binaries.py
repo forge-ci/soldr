@@ -35,7 +35,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Any, Mapping, NamedTuple, cast
+from typing import Any, Callable, Mapping, NamedTuple, cast
 from urllib.parse import urljoin
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -570,14 +570,18 @@ def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArg
     )
 
 
-def stage_support_binaries(args: CliArgs, client: HttpClient) -> None:
+def stage_support_binaries(
+    args: CliArgs,
+    client: HttpClient,
+    find_origins: Callable[[str | None], list[str]] = toolchain_origins,
+) -> None:
     output_dir: Path = args.package_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     versions = {
         "crgx": read_pinned_version(args.repo_root, CRGX_VERSION),
         "cargo-chef": read_pinned_version(args.repo_root, CARGO_CHEF_VERSION),
     }
-    origins = toolchain_origins(args.origin)
+    origins = find_origins(args.origin)
     origin_budget_secs = PUBLICATION_BUDGET_SECS / len(origins)
 
     def load(origin: str) -> Mapping[str, ToolCatalog]:
@@ -602,7 +606,11 @@ def stage_support_binaries(args: CliArgs, client: HttpClient) -> None:
         )
 
 
-def main(argv: list[str] | None = None, client: HttpClient | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    client: HttpClient | None = None,
+    find_origins: Callable[[str | None], list[str]] = toolchain_origins,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
     parser.add_argument("--driver", type=Path, required=True)
@@ -620,7 +628,7 @@ def main(argv: list[str] | None = None, client: HttpClient | None = None) -> int
     parser.add_argument("--github-env", type=Path, default=_env.get(EnvKey.GITHUB_ENV))
     args = parse_cli(parser, argv)
     try:
-        stage_support_binaries(args, client or HttpClient())
+        stage_support_binaries(args, client or HttpClient(), find_origins)
     except (OSError, AsyncSoldrError, SupportBinaryError) as error:
         print(str(error), file=sys.stderr)
         return 1

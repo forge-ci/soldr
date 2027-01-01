@@ -178,15 +178,13 @@ def test_stage_macos_wheel_runtime_is_content_addressed(
     assert (share / wheel.name).read_bytes() == wheel.read_bytes()
 
 
-def test_download_verified_rejects_wrong_portable_python_digest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(b"wrong bytes")))
+def test_download_verified_rejects_wrong_portable_python_digest(tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match="SHA-256 mismatch"):
         MODULE.download_verified(
             "https://example.invalid/python.tar.gz",
             tmp_path / "python.tar.gz",
             "0" * 64,
+            http=canned_client(Reply(b"wrong bytes")),
         )
 
 

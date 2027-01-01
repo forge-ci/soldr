@@ -31,6 +31,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
@@ -1591,10 +1592,12 @@ _RETRYABLE_R2_GET_STATUSES = frozenset({429, 500, 502, 503, 504})
 _DOWNLOAD_PLAIN_MAX_BACKOFF_SECS = 8.0
 
 
-def _download_plain_once(url: str, dest_file: Path) -> DownloadResult:
+def _download_plain_once(
+    url: str, dest_file: Path, urlopen: Callable[..., http.client.HTTPResponse]
+) -> DownloadResult:
     hasher = hashlib.sha256()
     total = 0
-    with urllib.request.urlopen(url, timeout=600.0) as resp, dest_file.open("wb") as f:
+    with urlopen(url, timeout=600.0) as resp, dest_file.open("wb") as f:
         while True:
             chunk = resp.read(CHUNK_SIZE)
             if not chunk:
@@ -1615,11 +1618,13 @@ def _download_plain(
     *,
     max_attempts: int = 5,
     initial_backoff_s: float = 0.5,
+    urlopen: Callable[..., http.client.HTTPResponse] = urllib.request.urlopen,
+    wait: Callable[[float], None] = time.sleep,
 ) -> DownloadResult:
     attempts = max(1, max_attempts)
     for attempt in range(attempts):
         try:
-            return _download_plain_once(url, dest_file)
+            return _download_plain_once(url, dest_file, urlopen)
         except urllib.error.HTTPError as exc:
             if exc.code not in _RETRYABLE_R2_GET_STATUSES or attempt + 1 >= attempts:
                 raise
@@ -1631,7 +1636,7 @@ def _download_plain(
                 f"(attempt {attempt + 1}/{attempts}); retrying in {delay:.2f}s",
                 file=sys.stderr,
             )
-            time.sleep(delay)
+            wait(delay)
         except (
             urllib.error.URLError,
             http.client.IncompleteRead,
@@ -1649,7 +1654,7 @@ def _download_plain(
                 f"(attempt {attempt + 1}/{attempts}); retrying in {delay:.2f}s",
                 file=sys.stderr,
             )
-            time.sleep(delay)
+            wait(delay)
     raise RuntimeError("presigned GET retry loop exhausted unexpectedly")
 
 

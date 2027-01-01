@@ -41,6 +41,7 @@ import sys
 import time
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, NoReturn, cast
 
@@ -260,7 +261,7 @@ def _probe_error_from_exception(exc: Exception, url: str) -> ProbeError:
     )
 
 
-def fetch_published(version: str) -> PypiProbeResult:
+def fetch_published(version: str, *, http: HttpClient = HTTP) -> PypiProbeResult:
     """Probe the version's PyPI JSON endpoint and preserve errors explicitly.
 
     A 404 is common while PyPI's read-through cache catches up, and transient
@@ -269,7 +270,7 @@ def fetch_published(version: str) -> PypiProbeResult:
     """
     url = PYPI_JSON.format(version=version)
     try:
-        payload = parse_json_body(HTTP.fetch(url, policy=PROBE_POLICY).body).value
+        payload = parse_json_body(http.fetch(url, policy=PROBE_POLICY).body).value
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         return PypiProbeResult(
             status=ProbeStatus.ERROR,
@@ -576,7 +577,7 @@ def _parse_cli_args(
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, http: HttpClient = HTTP) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="release version, e.g. v0.9.1")
     parser.add_argument("--max-attempts", type=int, default=60)
@@ -589,6 +590,7 @@ def main(argv: list[str] | None = None) -> int:
         max_attempts=args.max_attempts,
         deadline_seconds=time.monotonic() + args.timeout_seconds,
         poll_seconds=args.poll_seconds,
+        probe=partial(fetch_published, http=http),
     )
     report = format_wait_report(outcome)
     if outcome.outcome is not WaitOutcomeKind.COMPLETE:

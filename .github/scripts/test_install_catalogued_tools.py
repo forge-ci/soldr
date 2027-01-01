@@ -13,7 +13,6 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 from _script_loader import load_sibling_script, network_faults
 from network_client import SafeRedirectHandler
@@ -85,8 +84,8 @@ class InstallCataloguedToolsTests(unittest.TestCase):
             network_faults.Reply(state),
             sent=sent,
         )
-        with mock.patch.object(script, "HTTP", client):
-            catalogue = script.fetch_catalogue("https://example.test/catalogue.json")
+        url = "https://example.test/catalogue.json"
+        catalogue = script.fetch_catalogue(url, http=client)
 
         self.assertEqual(catalogue["schema_version"], 2)
         self.assertEqual(len(sent), 3)
@@ -101,18 +100,14 @@ class InstallCataloguedToolsTests(unittest.TestCase):
         catalogue, state = documents.catalogue, documents.state
         forged_state = json.loads(state)
         forged_state["catalogue_sha256"] = "0" * 64
-        with (
-            mock.patch.object(
-                script,
-                "HTTP",
-                network_faults.canned_client(
-                    network_faults.Reply(catalogue),
-                    network_faults.Reply(encoded(forged_state)),
-                ),
-            ),
-            self.assertRaisesRegex(SystemExit, "does not bind"),
-        ):
-            script.fetch_catalogue("https://example.test/catalogue.v2.json")
+        client = network_faults.canned_client(
+            network_faults.Reply(catalogue),
+            network_faults.Reply(encoded(forged_state)),
+        )
+        with self.assertRaisesRegex(SystemExit, "does not bind"):
+            script.fetch_catalogue(
+                "https://example.test/catalogue.v2.json", http=client
+            )
 
     def test_asset_download_retries_then_verifies_sha256(self) -> None:
         payload = b"catalogued binary"
@@ -131,8 +126,7 @@ class InstallCataloguedToolsTests(unittest.TestCase):
             client = network_faults.canned_client(
                 ConnectionResetError(), network_faults.Reply(payload), sent=sent
             )
-            with mock.patch.object(script, "HTTP", client):
-                script.download_verified(script.JsonObject(entry), output)
+            script.download_verified(script.JsonObject(entry), output, http=client)
 
             self.assertEqual(len(sent), 2)
             self.assertEqual(output.read_bytes(), payload)
@@ -165,8 +159,7 @@ class InstallCataloguedToolsTests(unittest.TestCase):
             client = network_faults.canned_client(
                 *(network_faults.Reply(part) for part in payloads), sent=sent
             )
-            with mock.patch.object(script, "HTTP", client):
-                script.download_verified(script.JsonObject(entry), output)
+            script.download_verified(script.JsonObject(entry), output, http=client)
 
             self.assertEqual(len(sent), 2)
             self.assertEqual(output.read_bytes(), payload)

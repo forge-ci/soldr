@@ -433,20 +433,20 @@ def _quota_is_spent(error: urllib.error.HTTPError) -> bool:
     return _header(error, "X-RateLimit-Remaining") == "0"
 
 
-def _requested_wait(error: BaseException) -> float:
+def _requested_wait(error: BaseException, now: float) -> float:
     """Seconds the server asked us to wait, or 0 when it did not say."""
     if not isinstance(error, urllib.error.HTTPError):
         return 0.0
-    retry_after = _parse_retry_after(_header(error, "Retry-After"))
+    retry_after = _parse_retry_after(_header(error, "Retry-After"), now)
     if retry_after is not None:
         return retry_after
     reset = _header(error, "X-RateLimit-Reset")
     if _quota_is_spent(error) and reset.isascii() and reset.isdigit():
-        return max(0.0, int(reset) - time.time())
+        return max(0.0, int(reset) - now)
     return 0.0
 
 
-def _parse_retry_after(value: str) -> float | None:
+def _parse_retry_after(value: str, now: float) -> float | None:
     """Seconds from either Retry-After form, a number or an HTTP date."""
     if value.isascii() and value.isdigit():
         return float(value)
@@ -456,7 +456,7 @@ def _parse_retry_after(value: str) -> float | None:
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
-    return max(0.0, when.timestamp() - time.time())
+    return max(0.0, when.timestamp() - now)
 
 
 # --- Client -----------------------------------------------------------------
@@ -499,6 +499,7 @@ class HttpClient:
 
     The HTTPS rule lives in the default transport. Tests pass a transport that
     connects to a local server, plus `sleep` and `monotonic` that do not wait.
+    `now` is the wall clock, for the dates that a server sends.
     """
 
     transport: Transport = open_url
@@ -506,6 +507,7 @@ class HttpClient:
     monotonic: Callable[[], float] = time.monotonic
     jitter: Callable[[], float] = random.random
     log: Callable[[str], None] = _log_to_stderr
+    now: Callable[[], float] = time.time
 
     def fetch(
         self,
@@ -583,7 +585,7 @@ class HttpClient:
                 result = attempt_once(min(policy.timeout_secs, remaining), limit)
             except (OSError, http.client.HTTPException) as error:
                 failure = failed(attempt, error)
-                delay = self._delay(policy, attempt, _requested_wait(error))
+                delay = self._delay(policy, attempt, _requested_wait(error, self.now()))
                 if isinstance(error, urllib.error.HTTPError):
                     error.close()
             else:

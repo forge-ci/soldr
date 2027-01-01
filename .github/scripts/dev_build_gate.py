@@ -247,7 +247,7 @@ def prune_plan(releases: Sequence[GitHubObject], *, keep: int) -> list[str]:
 # --- GitHub I/O -------------------------------------------------------------
 
 
-def _api(path: str) -> Any:
+def _api(path: str, *, http: HttpClient = HTTP) -> Any:
     request = HttpRequest(
         f"https://api.github.com/{path}",
         headers=HttpHeaders(
@@ -258,7 +258,7 @@ def _api(path: str) -> Any:
         ),
     )
     try:
-        return parse_json_body(HTTP.fetch(request, policy=GITHUB_POLICY).body).value
+        return parse_json_body(http.fetch(request, policy=GITHUB_POLICY).body).value
     except NetworkFailure as error:
         raise GateError(f"cannot read GitHub: {error}") from error
 

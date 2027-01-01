@@ -261,17 +261,11 @@ class ToolchainAssetQueryTests(unittest.TestCase):
     def test_manifest_fetch_error_redacts_signed_query(self) -> None:
         secret = "manifest-token-must-not-leak"
         url = f"https://example.test/manifest.json?token={secret}"
-        with (
-            mock.patch.object(
-                taq,
-                "HTTP",
-                network_faults.canned_client(
-                    urllib.error.URLError(f"transport included {secret}")
-                ),
-            ),
-            self.assertRaisesRegex(SystemExit, "network error") as raised,
-        ):
-            taq.fetch_json(url)
+        client = network_faults.canned_client(
+            urllib.error.URLError(f"transport included {secret}")
+        )
+        with self.assertRaisesRegex(SystemExit, "network error") as raised:
+            taq.fetch_json(url, http=client)
         self.assertNotIn(secret, str(raised.exception))
 
     def test_default_origin_fails_over_on_404_but_not_on_bad_content(self) -> None:
@@ -321,17 +315,11 @@ class ToolchainAssetQueryTests(unittest.TestCase):
 
     def test_http_errors_classify_failover(self) -> None:
         for code, failover in ((404, True), (503, True), (403, False)):
-            with (
-                mock.patch.object(
-                    taq,
-                    "HTTP",
-                    network_faults.canned_client(
-                        network_faults.Reply(http_status=code)
-                    ),
-                ),
-                self.assertRaises(taq.NetworkFetchError) as raised,
-            ):
-                taq.fetch_bytes("https://example.test/manifest.json")
+            client = network_faults.canned_client(
+                network_faults.Reply(http_status=code)
+            )
+            with self.assertRaises(taq.NetworkFetchError) as raised:
+                taq.fetch_bytes("https://example.test/manifest.json", http=client)
             self.assertEqual(raised.exception.failover, failover, code)
 
 

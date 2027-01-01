@@ -57,11 +57,14 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     RemoteName,
 )
 from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
     HttpHeaders,
     NetworkFailure,
 )
 from release_completeness import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HTTP,
     PYPI_PROJECT,
+    JsonDict,
     expected_github_assets,
     fetch_json,
     included_triples,
@@ -277,7 +280,7 @@ async def tag_exists(version: str) -> bool:
     )
 
 
-def fetch_release_json(version: str) -> dict | None:
+def fetch_release_json(version: str, *, http: HttpClient = HTTP) -> JsonDict | None:
     headers = HttpHeaders({"Accept": "application/vnd.github+json"})
     token = _env.get(EnvKey.GH_TOKEN) or _env.get(EnvKey.GITHUB_TOKEN)
     if token:
@@ -286,6 +289,7 @@ def fetch_release_json(version: str) -> dict | None:
         return fetch_json(
             f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{version}",
             headers,
+            http=http,
         )
     except NetworkFailure as error:
         if error.http_status == 404:
@@ -299,8 +303,8 @@ class PypiState:
     file_count: int
 
 
-def fetch_pypi_state(cargo_version: str) -> PypiState:
-    data = fetch_json(f"https://pypi.org/pypi/{PYPI_PROJECT}/json")
+def fetch_pypi_state(cargo_version: str, *, http: HttpClient = HTTP) -> PypiState:
+    data = fetch_json(f"https://pypi.org/pypi/{PYPI_PROJECT}/json", http=http)
     latest = (data.get("info") or {}).get("version") or ""
     if not latest:
         raise DetectionError("failed to fetch latest PyPI version for soldr")
@@ -308,9 +312,11 @@ def fetch_pypi_state(cargo_version: str) -> PypiState:
     return PypiState(latest=latest, file_count=len(files))
 
 
-def fetch_npm_has_version(package_name: str, cargo_version: str) -> bool:
+def fetch_npm_has_version(
+    package_name: str, cargo_version: str, *, http: HttpClient = HTTP
+) -> bool:
     quoted = package_name.replace("/", "%2F")
-    data = fetch_json(f"https://registry.npmjs.org/{quoted}")
+    data = fetch_json(f"https://registry.npmjs.org/{quoted}", http=http)
     return cargo_version in (data.get("versions") or {})
 
 
@@ -319,24 +325,26 @@ def truthy(value: str | None) -> bool:
     return (value or "").strip().lower() == "true"
 
 
-async def collect_state(force_pypi_publish: bool) -> ReleaseState:
+async def collect_state(
+    force_pypi_publish: bool, *, http: HttpClient = HTTP
+) -> ReleaseState:
     cargo_version = derive_workspace_version(
         (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
     )
     npm = npm_metadata((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
     version = validate_candidate(cargo_version, npm.version)
     expected = expected_github_assets(version, included_triples())
-    pypi = fetch_pypi_state(cargo_version)
+    pypi = fetch_pypi_state(cargo_version, http=http)
     return ReleaseState(
         version=version,
         cargo_version=cargo_version,
         npm_package_name=npm.name,
         npm_package_version=npm.version,
         tag_exists=await tag_exists(version),
-        github=github_release_state(fetch_release_json(version), expected),
+        github=github_release_state(fetch_release_json(version, http=http), expected),
         pypi_latest=pypi.latest,
         pypi_file_count=pypi.file_count,
-        npm_has_version=fetch_npm_has_version(npm.name, cargo_version),
+        npm_has_version=fetch_npm_has_version(npm.name, cargo_version, http=http),
         force_pypi_publish=force_pypi_publish,
     )
 
@@ -354,7 +362,7 @@ def _parse_cli_args(
     return _CliArgs(commit_sha=raw.commit_sha)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, http: HttpClient = HTTP) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--commit-sha",
@@ -364,7 +372,9 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_cli_args(parser, argv)
 
     try:
-        state = asyncio.run(collect_state(truthy(_env.get(EnvKey.FORCE_PYPI_PUBLISH))))
+        state = asyncio.run(
+            collect_state(truthy(_env.get(EnvKey.FORCE_PYPI_PUBLISH)), http=http)
+        )
     except (DetectionError, NetworkFailure) as error:
         print(str(error), file=sys.stderr)
         return 1

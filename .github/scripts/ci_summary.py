@@ -1088,14 +1088,16 @@ def _github_headers(token: str) -> HttpHeaders:
     )
 
 
-def _read_github(url: str, token: str, timeout: float) -> object:
+def _read_github(
+    url: str, token: str, timeout: float, *, http: HttpClient = HTTP
+) -> object:
     request = HttpRequest(url, headers=_github_headers(token))
-    response = HTTP.fetch(request, policy=RetryPolicy.within(timeout))
+    response = http.fetch(request, policy=RetryPolicy.within(timeout))
     return parse_json_body(response.body).value
 
 
 def list_run_attempt_jobs(
-    repository: str, run_id: str, attempt: str, token: str
+    repository: str, run_id: str, attempt: str, token: str, *, http: HttpClient = HTTP
 ) -> list[object]:
     """Every job of one run attempt, following pagination."""
     jobs: list[object] = []
@@ -1106,7 +1108,7 @@ def list_run_attempt_jobs(
             f"https://api.github.com/repos/{repository}/actions/runs/{run_id}"
             f"/attempts/{attempt}/jobs?per_page=100&page={page}"
         )
-        raw_body = _read_github(url, token, timeout)
+        raw_body = _read_github(url, token, timeout, http=http)
         body = (
             _JsonMap(cast(Mapping[str, object], raw_body))
             if isinstance(raw_body, Mapping)
@@ -1282,14 +1284,16 @@ def current_selection_failures(
     return failures
 
 
-def force_cancel_run(repository: str, run_id: str, token: str) -> None:
+def force_cancel_run(
+    repository: str, run_id: str, token: str, *, http: HttpClient = HTTP
+) -> None:
     """Ask GitHub to cancel this run, including its `always()` jobs."""
     request = HttpRequest(
         f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/force-cancel",
         method=HttpMethod.POST,
         headers=_github_headers(token),
     )
-    HTTP.fetch(request, policy=RetryPolicy.within(_request_timeout()))
+    http.fetch(request, policy=RetryPolicy.within(_request_timeout()))
 
 
 CANCEL_GRACE_SECONDS = 30

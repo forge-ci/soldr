@@ -8,7 +8,6 @@ import asyncio
 import json
 import re
 import sys
-import time
 import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -347,7 +346,9 @@ def permission_from_response(
     )
 
 
-def _fetch_fresh(url: str, token: str, timeout: float) -> HttpResponse:
+def _fetch_fresh(
+    url: str, token: str, timeout: float, *, http: HttpClient = HTTP
+) -> HttpResponse:
     """Read the live answer. The client logs why, if there is none."""
     headers = HttpHeaders(
         {
@@ -357,13 +358,18 @@ def _fetch_fresh(url: str, token: str, timeout: float) -> HttpResponse:
             "Cache-Control": "no-cache",
         }
     )
-    return HTTP.fetch(
+    return http.fetch(
         HttpRequest(url, headers=headers), policy=RetryPolicy.within(timeout)
     )
 
 
 def lookup_author_permission(
-    event: object, repository: str, token: str, *, timeout: float = 20.0
+    event: object,
+    repository: str,
+    token: str,
+    *,
+    timeout: float = 20.0,
+    http: HttpClient = HTTP,
 ) -> str | None:
     """Read effective base-repo permission anew on every run, including reruns."""
     if not isinstance(event, Mapping):
@@ -387,7 +393,7 @@ def lookup_author_permission(
     author = urllib.parse.quote(login, safe="")
     url = f"https://api.github.com/repos/{repository}/collaborators/{author}/permission"
     try:
-        response = _fetch_fresh(url, token, timeout)
+        response = _fetch_fresh(url, token, timeout, http=http)
         data = parse_json_body(response.body).value
     except (OSError, ValueError):
         # None is "unknown", which every caller treats as no permission.
@@ -398,13 +404,18 @@ def lookup_author_permission(
         data,
         login=login,
         response_date=response.headers.get("Date", ""),
-        now=time.time(),
+        now=http.now(),
     )
 
 
 # pyrighter: edge
 def lookup_current_pull_request(
-    event: object, repository: str, token: str, *, timeout: float = 20.0
+    event: object,
+    repository: str,
+    token: str,
+    *,
+    timeout: float = 20.0,
+    http: HttpClient = HTTP,
 ) -> JsonPayload | None:
     """Fetch current labels and head, scoped to the original base and PR number."""
     if not isinstance(event, Mapping):
@@ -425,10 +436,10 @@ def lookup_current_pull_request(
         return None
     url = f"https://api.github.com/repos/{repository}/pulls/{number}"
     try:
-        response = _fetch_fresh(url, token, timeout)
+        response = _fetch_fresh(url, token, timeout, http=http)
         data = parse_json_body(response.body).value
         age = (
-            time.time()
+            http.now()
             - parsedate_to_datetime(response.headers.get("Date", "")).timestamp()
         )
         if not isinstance(data, dict) or not 0 <= age <= 60:

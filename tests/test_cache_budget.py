@@ -22,6 +22,7 @@ import hashlib
 import io
 import json
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -1768,12 +1769,13 @@ def test_run_gh_uses_in_process_rest_api_when_token_set(
     def forbid_subprocess(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("subprocess gh should not be spawned when GH_TOKEN is set")
 
-    monkeypatch.setattr(guard, "HTTP", HttpClient(transport=cast(Any, fake_open)))
+    client = HttpClient(transport=cast(Any, fake_open))
+    gh = partial(guard.run_gh, http=client)
     monkeypatch.setattr(guard, "_run_typed_cache_gh_args_async", forbid_subprocess)
 
     listed = json.loads(
         asyncio.run(
-            guard.run_gh(
+            gh(
                 [
                     "cache",
                     "list",
@@ -1797,12 +1799,9 @@ def test_run_gh_uses_in_process_rest_api_when_token_set(
             "lastAccessedAt": "2026-01-02T00:00:00Z",
         }
     ]
-    assert asyncio.run(guard.fetch_live_usage_bytes("forge-ci/soldr")) == 123
-    assert asyncio.run(guard.fetch_pr_state("forge-ci/soldr", 7)) == "closed"
-    assert (
-        asyncio.run(guard.run_gh(["cache", "delete", "99", "--repo", "forge-ci/soldr"]))
-        == ""
-    )
+    assert asyncio.run(guard.fetch_live_usage_bytes("forge-ci/soldr", gh=gh)) == 123
+    assert asyncio.run(guard.fetch_pr_state("forge-ci/soldr", 7, gh=gh)) == "closed"
+    assert asyncio.run(gh(["cache", "delete", "99", "--repo", "forge-ci/soldr"])) == ""
     assert any(
         req.method == "DELETE" and req.url.endswith("/actions/caches/99")
         for req in seen_requests
@@ -1817,9 +1816,7 @@ def _recording_client(waits: list[float], *results: Reply | Exception) -> HttpCl
     return replace(canned_client(*results), sleep=waits.append, jitter=lambda: 1.0)
 
 
-def test_github_api_request_retries_transient_http_and_respects_retry_after(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_github_api_request_retries_transient_http_and_respects_retry_after() -> None:
     """soldr#5666: retry HTTP 429/5xx with exponential backoff or Retry-After."""
     waits: list[float] = []
     client = _recording_client(
@@ -1828,39 +1825,36 @@ def test_github_api_request_retries_transient_http_and_respects_retry_after(
         Reply(http_status=429, headers=HttpHeaders({"Retry-After": "7"})),
         Reply(b'{"ok":true}'),
     )
-    monkeypatch.setattr(guard, "HTTP", client)
-    assert guard._github_api_request("GET", API_URL, "tok") == '{"ok":true}'
+    assert (
+        guard._github_api_request("GET", API_URL, "tok", http=client) == '{"ok":true}'
+    )
     assert waits == [1.0, 7.0]
 
 
 @pytest.mark.parametrize("method", ["GET", "DELETE"])
 def test_github_api_request_retries_timeout_and_connection_reset(
     method: str,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """soldr#5666: retry network errors a bounded number of times."""
     waits: list[float] = []
     client = _recording_client(
         waits, TimeoutError(), ConnectionResetError(), Reply(b"recovered")
     )
-    monkeypatch.setattr(guard, "HTTP", client)
-    assert guard._github_api_request(method, API_URL, "tok") == "recovered"
+    assert guard._github_api_request(method, API_URL, "tok", http=client) == "recovered"
     assert waits == [1.0, 2.0]
 
     waits.clear()
-    monkeypatch.setattr(guard, "HTTP", _recording_client(waits, ConnectionResetError()))
+    client = _recording_client(waits, ConnectionResetError())
     with pytest.raises(NetworkFailure):
-        guard._github_api_request(method, API_URL, "tok")
+        guard._github_api_request(method, API_URL, "tok", http=client)
     assert waits == [1.0, 2.0]
 
 
-def test_github_api_request_does_not_retry_http_404(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_github_api_request_does_not_retry_http_404() -> None:
     sent: list[Sent] = []
-    monkeypatch.setattr(guard, "HTTP", canned_client(Reply(http_status=404), sent=sent))
+    client = canned_client(Reply(http_status=404), sent=sent)
     with pytest.raises(NetworkFailure) as exc_info:
-        guard._github_api_request("DELETE", API_URL, "tok")
+        guard._github_api_request("DELETE", API_URL, "tok", http=client)
     assert exc_info.value.http_status == 404
     assert len(sent) == 1
 

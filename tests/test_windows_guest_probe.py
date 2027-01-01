@@ -100,28 +100,28 @@ def test_summary_keeps_unmeasured_capabilities_explicit():
     assert report.timings.git_prep_seconds is None
 
 
-def test_vc_redist_download_is_pinned_and_rejects_drift(tmp_path, monkeypatch):
+def test_vc_redist_download_is_pinned_and_rejects_drift(tmp_path):
     payload = b"test redistributable payload"
     expected = hashlib.sha256(payload).hexdigest()
-    monkeypatch.setattr(probe, "HTTP", canned_client(Reply(payload)))
-    probe._fetch_vc_redist(tmp_path, expected_sha256=expected)
+    http = canned_client(Reply(payload))
+    probe._fetch_vc_redist(tmp_path, expected_sha256=expected, http=http)
     assert (tmp_path / "vc_redist.x64.exe").read_bytes() == payload
     try:
-        probe._fetch_vc_redist(tmp_path, expected_sha256="0" * 64)
+        probe._fetch_vc_redist(tmp_path, expected_sha256="0" * 64, http=http)
     except OSError as exc:
         assert "sha256" in str(exc).lower()
     else:
         raise AssertionError("redistributable checksum drift must fail")
 
 
-def test_mingit_download_is_pinned_and_rejects_drift(tmp_path, monkeypatch):
+def test_mingit_download_is_pinned_and_rejects_drift(tmp_path):
     payload = b"test MinGit archive"
     expected = hashlib.sha256(payload).hexdigest()
-    monkeypatch.setattr(probe, "HTTP", canned_client(Reply(payload)))
-    probe._fetch_mingit(tmp_path, expected_sha256=expected)
+    http = canned_client(Reply(payload))
+    probe._fetch_mingit(tmp_path, expected_sha256=expected, http=http)
     assert (tmp_path / "mingit.zip").read_bytes() == payload
     try:
-        probe._fetch_mingit(tmp_path, expected_sha256="0" * 64)
+        probe._fetch_mingit(tmp_path, expected_sha256="0" * 64, http=http)
     except OSError as exc:
         assert "sha256" in str(exc).lower()
     else:

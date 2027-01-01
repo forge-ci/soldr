@@ -33,6 +33,7 @@ import sys
 import tomllib
 from dataclasses import asdict, dataclass
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, cast
 
@@ -598,11 +599,12 @@ def crates_io_failures(version: str, published: dict[str, list[str]]) -> list[st
     ]
 
 
-def fetch_crate_versions(crate: str) -> list[str]:
+def fetch_crate_versions(crate: str, *, http: HttpClient = HTTP) -> list[str]:
     url = f"https://crates.io/api/v1/crates/{crate}"
     data = fetch_json(
         url,
         HttpHeaders({"User-Agent": f"{GITHUB_REPO} release-completeness"}),
+        http=http,
     )
     versions_obj: object = data.get("versions")
     if not isinstance(versions_obj, list):
@@ -624,9 +626,11 @@ def fetch_crate_versions(crate: str) -> list[str]:
     return result
 
 
-def fetch_json(url: str, headers: HttpHeaders | None = None) -> JsonDict:
+def fetch_json(
+    url: str, headers: HttpHeaders | None = None, *, http: HttpClient = HTTP
+) -> JsonDict:
     request = HttpRequest(url, headers=headers or HttpHeaders())
-    decoded = parse_json_body(HTTP.fetch(request, policy=REGISTRY_POLICY).body).value
+    decoded = parse_json_body(http.fetch(request, policy=REGISTRY_POLICY).body).value
     if not isinstance(decoded, dict):
         raise MalformedRegistryPayloadError(
             f"registry response from {url} is not a JSON object"
@@ -634,13 +638,13 @@ def fetch_json(url: str, headers: HttpHeaders | None = None) -> JsonDict:
     return cast(JsonDict, decoded)
 
 
-def fetch_github_assets(tag: str) -> list[str]:
+def fetch_github_assets(tag: str, *, http: HttpClient = HTTP) -> list[str]:
     headers = HttpHeaders({"Accept": "application/vnd.github+json"})
     token = _env.get(EnvKey.GH_TOKEN) or _env.get(EnvKey.GITHUB_TOKEN)
     if token:
         headers["Authorization"] = f"Bearer {token}"
     url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{tag}"
-    data = fetch_json(url, headers)
+    data = fetch_json(url, headers, http=http)
     assets_obj: object = data.get("assets")
     if not isinstance(assets_obj, list):
         raise MalformedRegistryPayloadError(
@@ -661,9 +665,9 @@ def fetch_github_assets(tag: str) -> list[str]:
     return result
 
 
-def fetch_pypi_files(version: str) -> list[str]:
+def fetch_pypi_files(version: str, *, http: HttpClient = HTTP) -> list[str]:
     url = f"https://pypi.org/pypi/{PYPI_PROJECT}/{version}/json"
-    data = fetch_json(url)
+    data = fetch_json(url, http=http)
     urls_obj: object = data.get("urls")
     if not isinstance(urls_obj, list):
         raise MalformedRegistryPayloadError(
@@ -684,10 +688,10 @@ def fetch_pypi_files(version: str) -> list[str]:
     return result
 
 
-def fetch_npm_versions() -> list[str]:
+def fetch_npm_versions(*, http: HttpClient = HTTP) -> list[str]:
     quoted = NPM_PACKAGE.replace("/", "%2F")
     url = f"https://registry.npmjs.org/{quoted}"
-    data = fetch_json(url)
+    data = fetch_json(url, http=http)
     versions_obj: object = data.get("versions")
     if not isinstance(versions_obj, dict):
         raise MalformedRegistryPayloadError(
@@ -814,9 +818,10 @@ def evaluate_github_surface(
     triples: list[str],
     *,
     fetch: Callable[[str], list[str]] | None = None,
+    http: HttpClient = HTTP,
 ) -> SurfaceOutcome:
     """Independently probe and evaluate the GitHub Release distribution surface."""
-    fetcher = fetch_github_assets if fetch is None else fetch
+    fetcher = partial(fetch_github_assets, http=http) if fetch is None else fetch
     expected = expected_github_assets(tag, triples)
     try:
         present = fetcher(tag)
@@ -865,9 +870,10 @@ def evaluate_pypi_surface(
     triples: list[str],
     *,
     fetch: Callable[[str], list[str]] | None = None,
+    http: HttpClient = HTTP,
 ) -> SurfaceOutcome:
     """Independently probe and evaluate the PyPI distribution surface."""
-    fetcher = fetch_pypi_files if fetch is None else fetch
+    fetcher = partial(fetch_pypi_files, http=http) if fetch is None else fetch
     version = tag.lstrip("v")
     expected = expected_pypi_files(tag, triples)
     try:
@@ -916,9 +922,10 @@ def evaluate_npm_surface(
     *,
     tag: str | None = None,
     fetch: Callable[[], list[str]] | None = None,
+    http: HttpClient = HTTP,
 ) -> SurfaceOutcome:
     """Independently probe and evaluate the npm distribution surface."""
-    fetcher = fetch_npm_versions if fetch is None else fetch
+    fetcher = partial(fetch_npm_versions, http=http) if fetch is None else fetch
     resolved_tag = tag if tag is not None else f"v{version.lstrip('v')}"
     normalized = version.lstrip("v")
     try:
@@ -959,6 +966,7 @@ def evaluate_crates_io_surface(
     *,
     tag: str | None = None,
     fetch: Callable[[str], list[str]] | None = None,
+    http: HttpClient = HTTP,
 ) -> SurfaceOutcome:
     """Independently probe and evaluate every publishable crate on crates.io."""
     if not crates:
@@ -967,7 +975,7 @@ def evaluate_crates_io_surface(
             status=SurfaceStatus.SKIPPED,
             summary=crates_io_plan(crates),
         )
-    fetcher = fetch_crate_versions if fetch is None else fetch
+    fetcher = partial(fetch_crate_versions, http=http) if fetch is None else fetch
     resolved_tag = tag if tag is not None else f"v{version.lstrip('v')}"
     normalized = version.lstrip("v")
     gaps: list[str] = []
@@ -1023,14 +1031,16 @@ def collect_release_completeness(
     tag: str,
     triples: list[str],
     crates: list[str],
+    *,
+    http: HttpClient = HTTP,
 ) -> ReleaseCompletenessReport:
     """Probe every distribution surface independently and return one full report."""
     version = tag.lstrip("v")
     outcomes = (
-        evaluate_github_surface(tag, triples),
-        evaluate_pypi_surface(tag, triples),
-        evaluate_npm_surface(version, tag=tag),
-        evaluate_crates_io_surface(version, crates, tag=tag),
+        evaluate_github_surface(tag, triples, http=http),
+        evaluate_pypi_surface(tag, triples, http=http),
+        evaluate_npm_surface(version, tag=tag, http=http),
+        evaluate_crates_io_surface(version, crates, tag=tag, http=http),
     )
     return ReleaseCompletenessReport(tag=tag, version=version, outcomes=outcomes)
 
@@ -1090,7 +1100,7 @@ def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArg
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, http: HttpClient = HTTP) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", help="release tag, e.g. v0.9.1")
     parser.add_argument(
@@ -1139,7 +1149,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     crates = publishable_crates()
     print(crates_io_plan(crates))
-    report = collect_release_completeness(tag, triples, crates)
+    report = collect_release_completeness(tag, triples, crates, http=http)
     if not report.is_complete:
         print(format_completeness_report(report), file=sys.stderr)
         return 1

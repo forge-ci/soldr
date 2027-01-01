@@ -120,7 +120,9 @@ def _normalize_release_tag(value: str) -> str:
     return cleaned[1:] if cleaned.startswith("v") else cleaned
 
 
-def resolve_latest_soldr_release(repo: str) -> str:
+def resolve_latest_soldr_release(
+    repo: str, *, network: _network.Network = _network.NETWORK
+) -> str:
     """Resolve the latest published soldr release tag.
 
     Returns the resolved release tag (without a leading ``v``) when the
@@ -140,7 +142,9 @@ def resolve_latest_soldr_release(repo: str) -> str:
         headers["Authorization"] = f"Bearer {token}"
     try:
         request = urllib.request.Request(url, headers=headers)
-        payload = _network.parse_json_body(_network.fetch(request, timeout=10)).value
+        payload = _network.parse_json_body(
+            _network.fetch(request, timeout=10, network=network)
+        ).value
     except (OSError, ValueError):
         return ""
     tag = payload.get("tag_name") if isinstance(payload, dict) else None

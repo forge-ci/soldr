@@ -103,14 +103,8 @@ ALLOWED: tuple[Allowed, ...] = (
     Allowed(
         f"{_ACTION}/_network.py",
         RawCall.URLOPEN,
-        2,
-        f"{_ACTION_REASON}; this is its retrying helper",
-    ),
-    Allowed(
-        f"{_ACTION}/s3_cache.py",
-        RawCall.URLOPEN,
         1,
-        f"{_ACTION_REASON}; reads go through _network.read and writes are sent once",
+        f"{_ACTION_REASON}; this is its retrying helper",
     ),
 )
 

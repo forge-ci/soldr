@@ -430,10 +430,7 @@ class TestNetworkFailures:
     """The whole script against a local server that breaks connections."""
 
     @pytest.fixture
-    def run(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr(
-            support, "toolchain_origins", lambda _explicit: [PRIMARY.base, LEGACY.base]
-        )
+    def run(self, tmp_path: Path):
         github_env = tmp_path / "github-env"
         github_env.touch()
 
@@ -441,7 +438,8 @@ class TestNetworkFailures:
             argv = ["--target", TARGET, "--driver", str(tmp_path / "soldr")]
             argv += ["--package-dir", str(tmp_path / "package")]
             argv += ["--github-env", str(github_env)]
-            return support.main(argv, server.client())
+            origins = [PRIMARY.base, LEGACY.base]
+            return support.main(argv, server.client(), lambda _explicit: origins)
 
         return run_script
 

@@ -63,7 +63,12 @@ def sha256(path: Path) -> str:
 
 
 def download_one_of(
-    urls: list[object], expected: str, expected_size: int, output: Path
+    urls: list[object],
+    expected: str,
+    expected_size: int,
+    output: Path,
+    *,
+    http: HttpClient = HTTP,
 ) -> str:
     """Download from the first mirror that serves the file, then verify it."""
     policy = RetryPolicy(
@@ -77,7 +82,7 @@ def download_one_of(
     for raw_url in urls:
         url = validate_https_url(raw_url, label="catalogued asset URL")
         try:
-            HTTP.download(url, output, policy=policy, expected_bytes=expected_size)
+            http.download(url, output, policy=policy, expected_bytes=expected_size)
         except NetworkFailure as failure:
             last_kind = str(failure.kind)
             print(f"catalogue URL failed: {display_url(url)}", file=sys.stderr)
@@ -99,7 +104,7 @@ def download_one_of(
 
 
 def download_verified(  # noqa: C901
-    metadata: AssetMetadata, output: Path
+    metadata: AssetMetadata, output: Path, *, http: HttpClient = HTTP
 ) -> AssetMetadata:
     expected = str(metadata.get("sha256", "")).lower()
     if len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
@@ -129,7 +134,7 @@ def download_verified(  # noqa: C901
     part_paths: list[Path] = []
     try:
         if urls:
-            download_one_of(urls, expected, expected_size, temporary)
+            download_one_of(urls, expected, expected_size, temporary, http=http)
         else:
             with temporary.open("wb") as assembled:
                 for expected_number, part_obj in enumerate(parts, start=1):
@@ -156,7 +161,9 @@ def download_verified(  # noqa: C901
                         f"{output.name}.part-{expected_number:04d}"
                     )
                     part_paths.append(part_path)
-                    download_one_of(part_urls, part_sha, part_size, part_path)
+                    download_one_of(
+                        part_urls, part_sha, part_size, part_path, http=http
+                    )
                     if part_path.stat().st_size != part_size:
                         raise SystemExit(
                             f"catalogued part {expected_number} size mismatch: "

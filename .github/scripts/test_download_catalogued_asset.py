@@ -51,16 +51,10 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
             urls=["https://example.test/asset.tar.gz"],
             sha256=script.hashlib.sha256(payload).hexdigest(),
         )
-        with (
-            tempfile.TemporaryDirectory() as temp,
-            mock.patch.object(
-                script,
-                "HTTP",
-                network_faults.canned_client(network_faults.Reply(payload)),
-            ),
-        ):
+        client = network_faults.canned_client(network_faults.Reply(payload))
+        with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / metadata.filename
-            result = script.download_verified(metadata.to_wire(), output)
+            result = script.download_verified(metadata.to_wire(), output, http=client)
             self.assertEqual(output.read_bytes(), payload)
             self.assertEqual(result["verified_sha256"], metadata.sha256)
 
@@ -70,17 +64,11 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
             urls=["https://example.test/asset.tar.gz"],
             sha256="0" * 64,
         )
-        with (
-            tempfile.TemporaryDirectory() as temp,
-            mock.patch.object(
-                script,
-                "HTTP",
-                network_faults.canned_client(network_faults.Reply(b"tampered")),
-            ),
-        ):
+        client = network_faults.canned_client(network_faults.Reply(b"tampered"))
+        with tempfile.TemporaryDirectory() as temp:
             with self.assertRaisesRegex(SystemExit, "sha256 mismatch"):
                 script.download_verified(
-                    metadata.to_wire(), Path(temp) / metadata.filename
+                    metadata.to_wire(), Path(temp) / metadata.filename, http=client
                 )
             self.assertFalse((Path(temp) / metadata.filename).exists())
 
@@ -112,12 +100,9 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
         client = network_faults.canned_client(
             *(network_faults.Reply(part) for part in payloads)
         )
-        with (
-            tempfile.TemporaryDirectory() as temp,
-            mock.patch.object(script, "HTTP", client),
-        ):
+        with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / metadata.filename
-            result = script.download_verified(metadata.to_wire(), output)
+            result = script.download_verified(metadata.to_wire(), output, http=client)
             self.assertEqual(output.read_bytes(), payload)
             self.assertEqual(result["verified_sha256"], metadata.sha256)
 
@@ -132,12 +117,9 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
         client = network_faults.canned_client(
             ConnectionResetError(), network_faults.Reply(payload), sent=sent
         )
-        with (
-            tempfile.TemporaryDirectory() as temp,
-            mock.patch.object(script, "HTTP", client),
-        ):
+        with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / metadata.filename
-            script.download_verified(metadata.to_wire(), output)
+            script.download_verified(metadata.to_wire(), output, http=client)
 
         self.assertEqual(len(sent), 2)
 
@@ -149,20 +131,18 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
             sha256="0" * 64,
         )
         stderr = io.StringIO()
+        client = network_faults.canned_client(
+            urllib.error.URLError(f"transport included {secret}")
+        )
         with (
             tempfile.TemporaryDirectory() as temp,
-            mock.patch.object(
-                script,
-                "HTTP",
-                network_faults.canned_client(
-                    urllib.error.URLError(f"transport included {secret}")
-                ),
-            ),
             mock.patch.object(script, "TRANSFER", replace(script.TRANSFER, attempts=1)),
             contextlib.redirect_stderr(stderr),
             self.assertRaisesRegex(SystemExit, "all catalogue URLs failed") as raised,
         ):
-            script.download_verified(metadata.to_wire(), Path(temp) / metadata.filename)
+            script.download_verified(
+                metadata.to_wire(), Path(temp) / metadata.filename, http=client
+            )
 
         self.assertNotIn(secret, stderr.getvalue())
         self.assertNotIn(secret, str(raised.exception))
@@ -190,10 +170,11 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
                 network_faults.FaultServer(
                     {url: [network_faults.Fault.RESET_MID_BODY, second]}
                 ) as server,
-                mock.patch.object(script, "HTTP", server.client()),
             ):
                 output = Path(temp) / metadata.filename
-                script.download_verified(metadata.to_wire(), output)
+                script.download_verified(
+                    metadata.to_wire(), output, http=server.client()
+                )
                 self.assertEqual(output.read_bytes(), payload)
                 self.assertIn(
                     f"range: bytes={len(network_faults.HALF_BODY)}-",

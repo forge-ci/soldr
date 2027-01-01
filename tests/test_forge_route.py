@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -143,7 +144,9 @@ def test_main_unexpected_exception_falls_back_to_hosted(
     out = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     monkeypatch.setattr(
-        fr, "decide_route", lambda _env: (_ for _ in ()).throw(RuntimeError("boom"))
+        fr,
+        "decide_route",
+        lambda _env, **_deps: (_ for _ in ()).throw(RuntimeError("boom")),
     )
     assert fr.main() == 0
     assert "::warning title=route::" in capsys.readouterr().out
@@ -274,7 +277,6 @@ def test_main_writes_normalized_github_outputs(
         client = canned_client(Reply(json.dumps(status).encode()))
     else:
         client = canned_client(TimeoutError())
-    monkeypatch.setattr(fr, "HTTP", client)
 
     out = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
@@ -285,7 +287,7 @@ def test_main_writes_normalized_github_outputs(
     monkeypatch.setenv("FORGE_POOL_LEASE_CLASS", "linux-x64-large")
     monkeypatch.delenv("FORGE_POOL_MODE", raising=False)
     monkeypatch.delenv("FORGE_PR_IS_FORK", raising=False)
-    assert fr.main() == 0
+    assert fr.main(http=client) == 0
 
     use_pool = unavailable is False
     expected_runs_on = json.dumps(LABELS) if use_pool else json.dumps("ubuntu-24.04")
@@ -420,7 +422,6 @@ def test_signal_http_rejection_reports_status_owner_and_redacts_credentials(
 
 def test_signal_bad_json_and_malformed_payload_are_distinct(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """soldr#5454: bad JSON vs malformed Signal schema produce distinct typed results."""
@@ -434,8 +435,8 @@ def test_signal_bad_json_and_malformed_payload_are_distinct(
 
     # Bad JSON: a gateway answers 200 with an HTML page.
     page = Reply(b"<html>502 Bad Gateway</html>")
-    monkeypatch.setattr(fr, "HTTP", canned_client(page))
-    bad_json = fr.decide_route(env)
+    fetch_status = partial(fr.fetch_pool_status, http=canned_client(page))
+    bad_json = fr.decide_route(env, fetch_status=fetch_status)
     out_json = capsys.readouterr().out
     assert bad_json.outcome is fr.RouteOutcome.SIGNAL_INVALID_JSON
     assert bad_json.detail == "signal-invalid-json"
@@ -494,7 +495,7 @@ def test_main_route_error_redacts_embedded_credentials(
     monkeypatch.setattr(
         fr,
         "decide_route",
-        lambda _env: (_ for _ in ()).throw(
+        lambda _env, **_deps: (_ for _ in ()).throw(
             RuntimeError(
                 "auth failed with Bearer super_secret_token and "
                 "https://user:pass@signal.forge-ci.com/v1/pool?token=abc123"

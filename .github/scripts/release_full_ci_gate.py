@@ -9,6 +9,7 @@ import math
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
@@ -150,7 +151,9 @@ def jobs_prove_full_ci(jobs: list[dict]) -> bool:
     return True
 
 
-def get_json(url: str, token: str, *, deadline: float = math.inf) -> JsonObject:
+def get_json(
+    url: str, token: str, *, deadline: float = math.inf, http: HttpClient = HTTP
+) -> JsonObject:
     request = HttpRequest(
         url,
         headers=HttpHeaders(
@@ -161,7 +164,7 @@ def get_json(url: str, token: str, *, deadline: float = math.inf) -> JsonObject:
         ),
     )
     policy = RetryPolicy(timeout_secs=20, budget_secs=PROOF_BUDGET_SECS)
-    response = HTTP.fetch(request, policy=policy, deadline=deadline)
+    response = http.fetch(request, policy=policy, deadline=deadline)
     document = parse_json_body(response.body).value
     if not isinstance(document, dict):
         raise GateError("unexpected GitHub API response")
@@ -202,8 +205,10 @@ class _CliArgs(NamedTuple):
     verify_candidate: bool
 
 
-def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
-    raw = parser.parse_args()
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: Sequence[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
     if (
         not isinstance(raw.candidate_sha, str)
         or not isinstance(raw.ci_run_id, int | None)
@@ -219,13 +224,13 @@ def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
     )
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None, *, http: HttpClient = HTTP) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate-sha", required=True)
     parser.add_argument("--ci-run-id", type=int)
     parser.add_argument("--repository")
     parser.add_argument("--verify-candidate", action="store_true")
-    args = _parse_cli_args(parser)
+    args = _parse_cli_args(parser, argv)
     if args.verify_candidate:
         asyncio.run(verify_candidate(args.candidate_sha))
         return 0
@@ -239,8 +244,8 @@ def main() -> int:
     base = (
         f"https://api.github.com/repos/{args.repository}/actions/runs/{args.ci_run_id}"
     )
-    deadline = HTTP.monotonic() + PROOF_BUDGET_SECS
-    run = get_json(base, token, deadline=deadline)
+    deadline = http.monotonic() + PROOF_BUDGET_SECS
+    run = get_json(base, token, deadline=deadline, http=http)
     jobs = []
     page = 1
     while True:
@@ -248,6 +253,7 @@ def main() -> int:
             f"{base}/jobs?filter=latest&per_page=100&page={page}",
             token,
             deadline=deadline,
+            http=http,
         )
         batch = response["jobs"]
         jobs.extend(batch)

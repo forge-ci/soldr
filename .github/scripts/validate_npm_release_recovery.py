@@ -81,12 +81,14 @@ JsonFetcher = Callable[[str, str | None], JsonObject]
 GitRunner = Callable[[Path, Sequence[str]], Awaitable[str] | str]
 
 
-def fetch_json(url: str, token: str | None = None) -> JsonObject:
+def fetch_json(
+    url: str, token: str | None = None, *, http: HttpClient = HTTP
+) -> JsonObject:
     headers = HttpHeaders({"Accept": "application/vnd.github+json"})
     if token:
         headers["Authorization"] = f"Bearer {token}"
         headers["X-GitHub-Api-Version"] = "2022-11-28"
-    response = HTTP.fetch(HttpRequest(url, headers=headers))
+    response = http.fetch(HttpRequest(url, headers=headers))
     payload = parse_json_body(response.body).value
     if not isinstance(payload, dict):
         raise ValidationError(f"expected a JSON object from {url}")

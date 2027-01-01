@@ -333,7 +333,7 @@ def superseded(
     return sorted(stale)
 
 
-def api(path: str, method: str = "GET") -> object:
+def api(path: str, method: str = "GET", *, http: HttpClient = HTTP) -> object:
     request = HttpRequest(
         f"https://api.github.com/{path}",
         method=HttpMethod(method),
@@ -344,7 +344,7 @@ def api(path: str, method: str = "GET") -> object:
             }
         ),
     )
-    body = HTTP.fetch(request, policy=API_POLICY).body
+    body = http.fetch(request, policy=API_POLICY).body
     return parse_json_body(body).value if body else {}
 
 

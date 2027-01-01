@@ -218,9 +218,9 @@ def evaluate(
     return Verdict(tuple(failures), tuple(warnings), new_bytes, projected)
 
 
-def fetch_project(project: str) -> object:
+def fetch_project(project: str, *, http: HttpClient = HTTP) -> object:
     url = f"https://pypi.org/pypi/{project}/json"
-    return parse_json_body(HTTP.fetch(url, policy=PYPI_POLICY).body).value
+    return parse_json_body(http.fetch(url, policy=PYPI_POLICY).body).value
 
 
 def probe_project_headroom(
