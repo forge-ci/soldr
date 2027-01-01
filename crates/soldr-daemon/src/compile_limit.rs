@@ -48,6 +48,9 @@ pub(crate) fn build_session_started(applied: ResolvedJobs) -> Response {
 pub(crate) fn resolve_and_announce(
     paths: &crate::core::SoldrPaths,
 ) -> (ResolvedJobs, crate::adaptive_admission::Target) {
+    if let Some(line) = crate::platform::process::open_files::raise_at_startup("soldr-daemon") {
+        eprintln!("{line}");
+    }
     if let Some(line) = affinity_reset_line("soldr-daemon") {
         eprintln!("{line}");
     }

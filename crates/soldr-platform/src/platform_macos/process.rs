@@ -6,6 +6,7 @@ pub mod cpu_ticks;
 pub mod exit;
 pub mod inspect;
 pub mod metadata;
+pub mod open_files;
 pub mod signal;
 pub mod spawn;
 pub mod spawn_helper;

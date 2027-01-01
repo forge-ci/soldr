@@ -6,6 +6,7 @@
 //! Dispatched via the `soldr` multicall binary (`argv[0]` = `soldr-daemon`),
 //! entering [`server::run`].
 
+pub mod accept_retry;
 pub mod backend_handle_adoption;
 /// soldr#3053 — best-effort on-CPU / off-CPU / task-inventory breach artifacts.
 pub(crate) mod breach_forensics;

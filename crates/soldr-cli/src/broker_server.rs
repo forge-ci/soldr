@@ -493,12 +493,12 @@ async fn serve_loop(
         ))
     });
     let mut connections = tokio::task::JoinSet::new();
+    let mut accepts = AcceptGate::default();
     loop {
         tokio::select! {
             biased;
             () = shutdown.wait() => break,
-            accepted = listener.accept() => {
-                let stream = accepted?;
+            stream = accepts.accept(&listener) => {
                 let peer = match running_process::broker::server::connection::peer_identity_from_tokio_stream(&stream) {
                     Ok(peer) => peer,
                     Err(error) => {

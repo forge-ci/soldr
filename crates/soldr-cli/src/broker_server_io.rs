@@ -449,3 +449,39 @@ async fn dial_control_tunnel_backend(
         }
     }
 }
+
+/// The broker's accept arm. A failed `accept()` pauses only this future:
+/// shutdown and connection reaping keep running beside it in `select!`.
+#[derive(Default)]
+struct AcceptGate {
+    failures: crate::daemon::accept_retry::AcceptFailures,
+    resumes_at: Option<tokio::time::Instant>,
+}
+
+impl AcceptGate {
+    /// Cancel safe: the pause is kept in `self`, so a dropped call resumes it.
+    async fn accept(&mut self, listener: &local_socket::Listener) -> local_socket::Stream {
+        loop {
+            if let Some(resumes_at) = self.resumes_at {
+                tokio::time::sleep_until(resumes_at).await;
+                self.resumes_at = None;
+            }
+            let error = match listener.accept().await {
+                Ok(stream) => {
+                    self.failures.succeeded();
+                    return stream;
+                }
+                Err(error) => error,
+            };
+            match self.failures.delay_after("broker", error) {
+                Ok(delay) => self.resumes_at = Some(tokio::time::Instant::now() + delay),
+                // Not an `Err` return: dropping the runtime can wait without
+                // limit on blocked connection threads.
+                Err(error) => crate::daemon::accept_retry::exit_without_listener(
+                    "broker",
+                    &error.to_string(),
+                ),
+            }
+        }
+    }
+}
