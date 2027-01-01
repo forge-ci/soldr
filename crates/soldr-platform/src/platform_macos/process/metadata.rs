@@ -62,3 +62,8 @@ fn nul_strings(bytes: &[u8]) -> impl Iterator<Item = String> + '_ {
         String::from_utf8_lossy(value.strip_suffix(&[0]).unwrap_or(value)).into_owned()
     })
 }
+
+/// Mapped files are not enumerated here; the image path covers a running shim.
+pub fn mapped_paths(_pid: u32) -> Option<String> {
+    None
+}

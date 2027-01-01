@@ -567,6 +567,7 @@ pub(super) fn run_pressure_reclaim_for_volumes<D: DiskFreeProbe, V: VolumeProbe>
 ) -> Vec<PressureVolumeReport> {
     let now_unix = super::inventory_sync::now_unix_or_zero();
     let dev_roots = super::purge::resolve_gc_dev_roots(paths).unwrap_or_default();
+    prune_shim_images(paths, &requests, config, disk, volumes);
     let reclaim_all = |inventory: &TargetInventory, requests: Vec<VolumePressureRequest<'_>>| {
         requests
             .into_iter()
@@ -628,6 +629,44 @@ pub(super) fn run_pressure_reclaim_for_volumes<D: DiskFreeProbe, V: VolumeProbe>
         let _ = super::daemon_remove_registry_rows(paths, removed);
     }
     reports
+}
+
+/// Old shim images are rebuilt on demand, so they go when the soldr root's
+/// volume is among those short of space.
+fn prune_shim_images<D: DiskFreeProbe, V: VolumeProbe>(
+    paths: &SoldrPaths,
+    requests: &[VolumePressureRequest<'_>],
+    config: &AutoGcConfig,
+    disk: &D,
+    volumes: &V,
+) {
+    use crate::cache_lib::shim_images_gc;
+    let Some(root_volume) = volumes.volume_key(&paths.root) else {
+        return;
+    };
+    let short = requests.iter().any(|request| {
+        let (trigger, _) = free_space_thresholds(config, disk.capacity_bytes(request.probe_path));
+        request.volume_key == root_volume
+            && probe_effective_headroom(disk, request.probe_path).is_some_and(|free| free < trigger)
+    });
+    if !short {
+        return;
+    }
+    let report = shim_images_gc::sweep(
+        paths,
+        std::time::SystemTime::now(),
+        shim_images_gc::PRESSURE_MAX_AGE,
+        &[],
+    );
+    if report.removed > 0 {
+        let line = format!(
+            "auto-gc shim-images tier=pressure removed={} bytes={}",
+            report.removed, report.bytes_reclaimed
+        );
+        for request in requests {
+            log_line(request.log_path, &line);
+        }
+    }
 }
 
 /// The shortlist while a daemon owns the registry.

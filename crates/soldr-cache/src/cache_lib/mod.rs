@@ -31,6 +31,7 @@ pub mod pep517_gc;
 pub mod prune_target;
 pub mod reflink_tree;
 pub mod retired_versions_gc;
+pub mod shim_images_gc;
 pub mod save;
 pub mod snapshot_store;
 pub mod sqlite_open;

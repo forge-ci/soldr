@@ -124,3 +124,8 @@ mod tests {
         assert_eq!(image_name_from_entry(&[0u16; 4]), "");
     }
 }
+
+/// Mapped files are not enumerated here; the image path covers a running shim.
+pub fn mapped_paths(_pid: u32) -> Option<String> {
+    None
+}

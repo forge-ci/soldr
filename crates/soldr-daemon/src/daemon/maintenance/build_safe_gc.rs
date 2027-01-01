@@ -202,11 +202,15 @@ pub(super) fn run_if_due(
             .map(|owner| owner.exe.into_path_buf())
             .collect();
     let retired = crate::cache_lib::retired_versions_gc::sweep_default(paths, now, &protected_exes);
+    // Shim images live inside the version directories, the running one's
+    // included, so they are reported with them.
+    use crate::cache_lib::shim_images_gc;
+    let images = shim_images_gc::sweep(paths, now, shim_images_gc::MAX_AGE, &protected_exes);
+    let failed = retired.failed + images.failed;
     out.retired_versions = ComponentOutcome {
-        items_removed: retired.removed as u64,
-        bytes_reclaimed: retired.bytes_reclaimed,
-        error: (retired.failed > 0)
-            .then(|| format!("{} retired version eviction errors", retired.failed)),
+        items_removed: (retired.removed + images.removed) as u64,
+        bytes_reclaimed: retired.bytes_reclaimed + images.bytes_reclaimed,
+        error: (failed > 0).then(|| format!("{failed} retired version or shim image errors")),
     };
 
     if include_pep517 && !should_stop() {
@@ -653,5 +657,37 @@ mod tests {
                     .expect("shutdown");
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod shim_images_tests {
+    use super::*;
+    use kernal_api::fs::{set_file_mtime, FileTime};
+
+    /// Each distinct soldr binary leaves a shim image behind. Maintenance
+    /// keeps the newest and three more.
+    #[test]
+    fn maintenance_prunes_old_unused_shim_images() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
+        let images = paths.versioned_shims_dir().join("images");
+        let now = SystemTime::now();
+        let mut made = Vec::new();
+        for age_days in 10..20_u64 {
+            let image = images.join(format!("{age_days:064x}"));
+            std::fs::create_dir_all(&image).unwrap();
+            std::fs::write(image.join("zccache-soldr"), b"binary").unwrap();
+            let stamp =
+                FileTime::from_system_time(now - Duration::from_secs(age_days * 24 * 60 * 60));
+            set_file_mtime(&image.join("zccache-soldr"), stamp).unwrap();
+            set_file_mtime(&image, stamp).unwrap();
+            made.push(image);
+        }
+
+        run_if_due(&paths, now, true, &[], false, &|| false);
+
+        let left: Vec<bool> = made.iter().map(|image| image.exists()).collect();
+        assert_eq!(left, [[true; 4].as_slice(), [false; 6].as_slice()].concat());
     }
 }

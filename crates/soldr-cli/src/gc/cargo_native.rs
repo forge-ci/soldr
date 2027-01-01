@@ -37,6 +37,7 @@ enum GcLocationKind {
     SoldrCargoTarget,
     SoldrCargo,
     SoldrPep517,
+    SoldrShimImages,
     SoldrVersions,
 }
 
@@ -63,6 +64,7 @@ impl GcLocationKind {
             Self::SoldrCargoTarget => "soldr_cargo_target",
             Self::SoldrCargo => "soldr_cargo",
             Self::SoldrPep517 => "soldr_pep517",
+            Self::SoldrShimImages => "soldr_shim_images",
             Self::SoldrVersions => "soldr_versions",
         }
     }
@@ -577,6 +579,10 @@ fn push_soldr_cache_locations(paths: &SoldrPaths, entries: &mut Vec<GcLocationOu
     ];
     for (kind, path, purge_safety) in fixed {
         entries.push(gc_location_for(kind, &path, "soldr", purge_safety));
+    }
+    for images in crate::cache_lib::shim_images_gc::images_dirs(&paths.root) {
+        let kind = GcLocationKind::SoldrShimImages;
+        entries.push(gc_location_for(kind, &images, "soldr", "regenerable"));
     }
     entries.push(gc_versions_location(&paths.root));
 }
