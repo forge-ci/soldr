@@ -11,18 +11,31 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 import urllib.parse
-import urllib.request
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_SCRIPTS = Path(__file__).resolve().parent
+for _p in (_SCRIPTS, _SCRIPTS.parents[1] / "src"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpRequest,
+    NetworkFailure,
+    parse_json_body,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
+HTTP = HttpClient()
+READ_BUDGET_SECS = 120.0  # shared by every read, including all pages
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 
@@ -104,17 +117,20 @@ def validate_candidate(
     }
 
 
-def github_get(repository: str, path: str, token: str):
-    request = urllib.request.Request(
+def github_get(
+    repository: str, path: str, token: str, *, deadline: float = math.inf
+) -> Any:
+    request = HttpRequest(
         f"https://api.github.com/repos/{repository}" + ("/" + path if path else ""),
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": "Bearer " + token,
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
+        headers=HttpHeaders(
+            {
+                "Accept": "application/vnd.github+json",
+                "Authorization": "Bearer " + token,
+                "X-GitHub-Api-Version": "2022-11-28",
+            }
+        ),
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+    return parse_json_body(HTTP.fetch(request, deadline=deadline).body).value
 
 
 class CliArgs(NamedTuple):
@@ -136,20 +152,32 @@ def main(argv=None) -> int:
     if not REPOSITORY.fullmatch(repo) or not SHA.fullmatch(args.candidate_sha):
         raise ValueError("authoritative repository and exact lowercase SHA required")
     token = _env.require(EnvKey.GITHUB_TOKEN)
-    metadata = github_get(repo, "", token)
+    deadline = HTTP.monotonic() + READ_BUDGET_SECS
+    metadata = github_get(repo, "", token, deadline=deadline)
     default = metadata["default_branch"]
     # Fail before further reads or any candidate execution on an untrusted ref.
     if _env.require(EnvKey.GITHUB_REF) != "refs/heads/" + default:
         raise ValueError("dispatch must use the authoritative default branch")
-    branch = github_get(repo, "branches/" + urllib.parse.quote(default, safe=""), token)
+    branch = github_get(
+        repo,
+        "branches/" + urllib.parse.quote(default, safe=""),
+        token,
+        deadline=deadline,
+    )
     default_sha = branch["commit"]["sha"]
     comparison = github_get(
-        repo, f"compare/{default_sha}...{args.candidate_sha}", token
+        repo,
+        f"compare/{default_sha}...{args.candidate_sha}",
+        token,
+        deadline=deadline,
     )
     pulls = []
     for page in range(1, 1001):
         rows = github_get(
-            repo, f"commits/{args.candidate_sha}/pulls?per_page=100&page={page}", token
+            repo,
+            f"commits/{args.candidate_sha}/pulls?per_page=100&page={page}",
+            token,
+            deadline=deadline,
         )
         if not isinstance(rows, list):
             raise ValueError("invalid associated pull request response")
@@ -173,4 +201,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except NetworkFailure as error:
+        raise SystemExit(f"candidate check failed: {error}") from error

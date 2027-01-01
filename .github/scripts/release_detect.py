@@ -41,7 +41,6 @@ import asyncio
 import json
 import re
 import sys
-import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
@@ -56,6 +55,10 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncGitRemoteClient,
     RefSpec,
     RemoteName,
+)
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpHeaders,
+    NetworkFailure,
 )
 from release_completeness import (  # noqa: E402  # pylint: disable=wrong-import-position
     PYPI_PROJECT,
@@ -275,7 +278,7 @@ async def tag_exists(version: str) -> bool:
 
 
 def fetch_release_json(version: str) -> dict | None:
-    headers = {"Accept": "application/vnd.github+json"}
+    headers = HttpHeaders({"Accept": "application/vnd.github+json"})
     token = _env.get(EnvKey.GH_TOKEN) or _env.get(EnvKey.GITHUB_TOKEN)
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -284,8 +287,8 @@ def fetch_release_json(version: str) -> dict | None:
             f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{version}",
             headers,
         )
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
+    except NetworkFailure as error:
+        if error.http_status == 404:
             return None
         raise
 
@@ -362,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         state = asyncio.run(collect_state(truthy(_env.get(EnvKey.FORCE_PYPI_PUBLISH))))
-    except DetectionError as error:
+    except (DetectionError, NetworkFailure) as error:
         print(str(error), file=sys.stderr)
         return 1
 

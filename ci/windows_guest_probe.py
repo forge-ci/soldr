@@ -33,7 +33,6 @@ import subprocess
 import sys
 import tarfile
 import time
-import urllib.request
 import uuid
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import datetime
@@ -42,7 +41,7 @@ from pathlib import Path
 from typing import Any, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(_BOOT_ROOT / "src"), str(_BOOT_ROOT / "ci")]
+sys.path[:0] = [str(_BOOT_ROOT / part) for part in ("src", "ci", ".github/scripts")]
 from _tools import (  # noqa: E402
     AsyncArchiveClient,
     AsyncArchiveError,
@@ -75,6 +74,12 @@ from _tools import (  # noqa: E402
     RunId,
     SafeAbsolutePath,
 )
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    BodyTooLarge,
+    HttpClient,
+    HttpRequest,
+    RetryPolicy,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -95,6 +100,8 @@ GUEST_EDITIONS = {
 }
 # Microsoft's documented permalink, pinned to the exact signed package read
 # for this one-off probe. A changed permalink payload fails closed for review.
+HTTP = HttpClient()
+DOWNLOAD_POLICY = RetryPolicy(timeout_secs=120, budget_secs=300)
 VC_REDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
 VC_REDIST_SHA256 = "843068991daaa1f73ad9f6239bce4d0f6a07a51f18c37ea2a867e9beca71295c"
 MAX_VC_REDIST_BYTES = 64 * 1024**2
@@ -849,19 +856,16 @@ def _make_binary_host_client() -> AsyncBinaryHostClient:
 def _fetch_pinned(
     *, url: str, destination: Path, expected_sha256: str, max_bytes: int
 ) -> None:
-    """Stream a pinned one-off tool payload, rejecting drift and oversize files."""
-    digest = hashlib.sha256()
-    size = 0
-    with urllib.request.urlopen(url, timeout=120) as response:
-        with destination.open("wb") as output:
-            while chunk := response.read(1024 * 1024):
-                size += len(chunk)
-                if size > max_bytes:
-                    raise OSError(f"{destination.name} exceeds size limit")
-                digest.update(chunk)
-                output.write(chunk)
-    if digest.hexdigest() != expected_sha256:
-        raise OSError(f"{destination.name} sha256 mismatch: {digest.hexdigest()}")
+    """Fetch a pinned one-off tool payload, rejecting drift and oversize files."""
+    request = HttpRequest(url, max_body_bytes=max_bytes)
+    try:
+        content = HTTP.fetch(request, policy=DOWNLOAD_POLICY).body
+    except BodyTooLarge as exc:
+        raise OSError(f"{destination.name} exceeds size limit") from exc
+    actual = hashlib.sha256(content).hexdigest()
+    if actual != expected_sha256:
+        raise OSError(f"{destination.name} sha256 mismatch: {actual}")
+    destination.write_bytes(content)
 
 
 def _fetch_vc_redist(shared: Path, *, expected_sha256: str = VC_REDIST_SHA256) -> None:

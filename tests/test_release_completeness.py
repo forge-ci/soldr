@@ -7,16 +7,14 @@ verifier must fail loudly, naming every missing asset.
 
 from __future__ import annotations
 
-import email.message
-import io
 import json
-import urllib.error
-import urllib.request
+import socket
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from conftest import load_script_module
+from network_faults import Reply, canned_client, canned_failure
 
 REPO_ROOT = Path(__file__).parents[1]
 
@@ -166,32 +164,6 @@ def test_a_crate_without_publish_false_joins_the_gate(tmp_path: Path) -> None:
     assert release_completeness.crates_io_failures("1.0.0", {"b": ["1.0.0"]}) == []
 
 
-class _FakeHttpResponse:
-    """Minimal context-manager HTTP response for mocking urllib.request.urlopen."""
-
-    def __init__(self, body: bytes) -> None:
-        self._stream = io.BytesIO(body)
-
-    def read(self, size: int = -1) -> bytes:
-        return self._stream.read(size)
-
-    def __enter__(self) -> _FakeHttpResponse:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self._stream.close()
-
-
-def _http_error(url: str, code: int, reason: str) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError(
-        url=url,
-        code=code,
-        msg=reason,
-        hdrs=email.message.Message(),
-        fp=io.BytesIO(b""),
-    )
-
-
 def test_mixed_four_surface_failure_reports_all_four_in_one_red_report(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -202,10 +174,8 @@ def test_mixed_four_surface_failure_reports_all_four_in_one_red_report(
     expected_sdist = release_completeness.expected_pypi_sdist(tag)
     pypi_without_sdist = release_completeness.expected_pypi_wheels(tag, triples)
 
-    def fail_if_live_network(_request: object, timeout: float = 30) -> object:
-        raise AssertionError("live registry contacted during unit test")
-
-    monkeypatch.setattr(urllib.request, "urlopen", fail_if_live_network)
+    unexpected = AssertionError("live registry contacted during unit test")
+    monkeypatch.setattr(release_completeness, "HTTP", canned_client(unexpected))
     monkeypatch.setattr(
         release_completeness,
         "fetch_github_assets",
@@ -229,13 +199,7 @@ def test_mixed_four_surface_failure_reports_all_four_in_one_red_report(
     monkeypatch.setattr(
         release_completeness,
         "fetch_crate_versions",
-        lambda crate: (_ for _ in ()).throw(
-            _http_error(
-                f"https://crates.io/api/v1/crates/{crate}",
-                503,
-                "Service Unavailable",
-            )
-        ),
+        lambda crate: (_ for _ in ()).throw(canned_failure(Reply(http_status=503))),
     )
 
     rc = release_completeness.main(["--version", tag])
@@ -288,7 +252,7 @@ def test_crates_io_exception_does_not_suppress_earlier_surface_gaps(
         release_completeness,
         "fetch_crate_versions",
         lambda _crate: (_ for _ in ()).throw(
-            urllib.error.URLError("DNS lookup failed")
+            canned_failure(socket.gaierror("DNS lookup failed"))
         ),
     )
 
@@ -298,7 +262,7 @@ def test_crates_io_exception_does_not_suppress_earlier_surface_gaps(
     assert f"github-release missing asset: {surface.github[0]}" in stderr
     assert "npm @zackees/soldr missing version: 0.9.99" in stderr
     assert "crates.io" in stderr
-    assert "DNS lookup failed" in stderr
+    assert "kind=dns" in stderr
 
 
 def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
@@ -309,11 +273,7 @@ def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
 
     # 1. Timeout
     monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _req, timeout=30: (_ for _ in ()).throw(
-            TimeoutError("connect timed out")
-        ),
+        release_completeness, "HTTP", canned_client(TimeoutError("connect timed out"))
     )
     gh_timeout = release_completeness.evaluate_github_surface(tag, triples)
     assert gh_timeout.status is release_completeness.SurfaceStatus.UNVERIFIABLE
@@ -322,13 +282,7 @@ def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
 
     # 2. HTTP 503
     monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _req, timeout=30: (_ for _ in ()).throw(
-            _http_error(
-                "https://pypi.org/pypi/soldr/0.9.99/json", 503, "Service Unavailable"
-            )
-        ),
+        release_completeness, "HTTP", canned_client(Reply(http_status=503))
     )
     pypi_503 = release_completeness.evaluate_pypi_surface(tag, triples)
     assert pypi_503.status is release_completeness.SurfaceStatus.UNVERIFIABLE
@@ -338,9 +292,7 @@ def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
 
     # 3. Invalid JSON
     monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _req, timeout=30: _FakeHttpResponse(b"not-valid-json"),
+        release_completeness, "HTTP", canned_client(Reply(b"not-valid-json"))
     )
     npm_bad_json = release_completeness.evaluate_npm_surface("0.9.99")
     assert npm_bad_json.status is release_completeness.SurfaceStatus.UNVERIFIABLE
@@ -352,9 +304,7 @@ def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
 
     # 4. Malformed JSON schema (urls is not a list)
     monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _req, timeout=30: _FakeHttpResponse(b'{"urls": "broken"}'),
+        release_completeness, "HTTP", canned_client(Reply(b'{"urls": "broken"}'))
     )
     pypi_malformed = release_completeness.evaluate_pypi_surface(tag, triples)
     assert pypi_malformed.status is release_completeness.SurfaceStatus.UNVERIFIABLE
@@ -366,9 +316,7 @@ def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
 
     # 5. Successful empty inventory -> INCOMPLETE with every expected file named.
     monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _req, timeout=30: _FakeHttpResponse(b'{"urls": []}'),
+        release_completeness, "HTTP", canned_client(Reply(b'{"urls": []}'))
     )
     pypi_empty = release_completeness.evaluate_pypi_surface(tag, triples)
     assert pypi_empty.status is release_completeness.SurfaceStatus.INCOMPLETE
@@ -379,11 +327,13 @@ def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
     # 6. Partial availability -> INCOMPLETE naming only the absent file.
     expected_pypi = release_completeness.expected_pypi_files(tag, triples)
     monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _req, timeout=30: _FakeHttpResponse(
-            json.dumps({"urls": [{"filename": f} for f in expected_pypi[1:]]}).encode(
-                "utf-8"
+        release_completeness,
+        "HTTP",
+        canned_client(
+            Reply(
+                json.dumps(
+                    {"urls": [{"filename": f} for f in expected_pypi[1:]]}
+                ).encode("utf-8")
             )
         ),
     )

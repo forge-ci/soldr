@@ -31,8 +31,6 @@ import json
 import re
 import sys
 import tomllib
-import urllib.error
-import urllib.request
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
@@ -40,8 +38,19 @@ from typing import Any, Callable, NamedTuple, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 _SRC_DIR = _BOOT_ROOT / "src"
-if str(_SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(_SRC_DIR))
+for _p in (Path(__file__).resolve().parent, _SRC_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpRequest,
+    NetworkFailure,
+    NetworkFailureKind,
+    RetryPolicy,
+    parse_json_body,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -62,6 +71,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = REPO_ROOT / "ci" / "canonical-targets.json"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "auto-release.yml"
+HTTP = HttpClient()
+# Callers read up to three surfaces one after another in a 5-minute job, and a
+# job timeout would lose the report.
+REGISTRY_POLICY = RetryPolicy(budget_secs=60)
 NPM_PACKAGE = "@zackees/soldr"
 PYPI_PROJECT = "soldr"
 GITHUB_REPO = _env.get(EnvKey.GITHUB_REPOSITORY, "forge-ci/soldr")
@@ -589,7 +602,7 @@ def fetch_crate_versions(crate: str) -> list[str]:
     url = f"https://crates.io/api/v1/crates/{crate}"
     data = fetch_json(
         url,
-        {"User-Agent": f"{GITHUB_REPO} release-completeness"},
+        HttpHeaders({"User-Agent": f"{GITHUB_REPO} release-completeness"}),
     )
     versions_obj: object = data.get("versions")
     if not isinstance(versions_obj, list):
@@ -611,10 +624,9 @@ def fetch_crate_versions(crate: str) -> list[str]:
     return result
 
 
-def fetch_json(url: str, headers: dict[str, str] | None = None) -> JsonDict:
-    request = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        decoded: object = json.loads(response.read().decode("utf-8"))
+def fetch_json(url: str, headers: HttpHeaders | None = None) -> JsonDict:
+    request = HttpRequest(url, headers=headers or HttpHeaders())
+    decoded = parse_json_body(HTTP.fetch(request, policy=REGISTRY_POLICY).body).value
     if not isinstance(decoded, dict):
         raise MalformedRegistryPayloadError(
             f"registry response from {url} is not a JSON object"
@@ -623,7 +635,7 @@ def fetch_json(url: str, headers: dict[str, str] | None = None) -> JsonDict:
 
 
 def fetch_github_assets(tag: str) -> list[str]:
-    headers = {"Accept": "application/vnd.github+json"}
+    headers = HttpHeaders({"Accept": "application/vnd.github+json"})
     token = _env.get(EnvKey.GH_TOKEN) or _env.get(EnvKey.GITHUB_TOKEN)
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -684,36 +696,28 @@ def fetch_npm_versions() -> list[str]:
     return [str(key) for key in cast(dict[object, object], versions_obj)]
 
 
+def _registry_error_kind(failure: NetworkFailure) -> RegistryErrorKind:
+    if failure.http_status == 404:
+        return RegistryErrorKind.NOT_FOUND
+    if failure.http_status is not None:
+        return RegistryErrorKind.HTTP_ERROR
+    if failure.kind is NetworkFailureKind.TIMEOUT:
+        return RegistryErrorKind.TIMEOUT
+    return RegistryErrorKind.CONNECTION_ERROR
+
+
 def _classify_fetch_error(exc: Exception, subject: str = "") -> FetchError:
-    if isinstance(exc, urllib.error.HTTPError):
-        code = exc.code
-        reason = str(exc.reason)
-        exc.close()
-        kind = (
-            RegistryErrorKind.NOT_FOUND if code == 404 else RegistryErrorKind.HTTP_ERROR
-        )
+    if isinstance(exc, NetworkFailure):
         return FetchError(
-            kind=kind,
-            detail=f"HTTP {code} {reason}",
-            http_status=code,
+            kind=_registry_error_kind(exc),
+            detail=str(exc),
+            http_status=exc.http_status,
             subject=subject,
         )
     if isinstance(exc, TimeoutError):
         return FetchError(
             kind=RegistryErrorKind.TIMEOUT,
             detail=f"timeout: {exc}",
-            subject=subject,
-        )
-    if isinstance(exc, urllib.error.URLError):
-        if isinstance(exc.reason, TimeoutError):
-            return FetchError(
-                kind=RegistryErrorKind.TIMEOUT,
-                detail=f"timeout: {exc.reason}",
-                subject=subject,
-            )
-        return FetchError(
-            kind=RegistryErrorKind.CONNECTION_ERROR,
-            detail=f"connection error: {exc.reason}",
             subject=subject,
         )
     if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):

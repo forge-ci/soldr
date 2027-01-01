@@ -64,7 +64,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -72,7 +71,7 @@ from typing import NamedTuple
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+for _p in (_REPO_ROOT / ".github" / "scripts", _REPO_ROOT / "src", _REPO_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position
@@ -82,6 +81,11 @@ from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this im
     AsyncReleaseProbeClient,
     AsyncReleaseProbeError,
     try_parse_target_triple,
+)
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    NetworkFailure,
+    RetryPolicy,
 )
 
 # pylint: disable-next=wrong-import-position
@@ -131,6 +135,8 @@ GUEST_BINARY_CHECKS: tuple[GuestBinaryCheck, ...] = (
 RESULTS_FILE = "summary.txt"
 GUEST_HTTP_BASE = "http://10.0.2.2:8000"
 MACOS_X64_PYTHON_ARCHIVE = "cpython-macos-x64.tar.gz"
+HTTP = HttpClient()
+DOWNLOAD_POLICY = RetryPolicy(timeout_secs=120, budget_secs=300)
 MACOS_X64_PYTHON_URL = (
     "https://github.com/astral-sh/python-build-standalone/releases/download/"
     "20260901/cpython-3.13.15%2B20260901-x86_64-apple-darwin-"
@@ -381,21 +387,17 @@ def copy_into_share_dir(extract: Path, share_dir: Path, suffix: str) -> None:
 def download_verified(url: str, destination: Path, expected_sha256: str) -> None:
     """Download one immutable guest input and reject any byte drift."""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256()
-    with (
-        urllib.request.urlopen(url, timeout=120) as response,
-        destination.open("wb") as output,
-    ):
-        while chunk := response.read(1024 * 1024):
-            output.write(chunk)
-            digest.update(chunk)
-    actual = digest.hexdigest()
+    try:
+        content = HTTP.fetch(url, policy=DOWNLOAD_POLICY).body
+    except NetworkFailure as exc:
+        sys.exit(f"ERROR: cannot download portable macOS Python: {exc}")
+    actual = hashlib.sha256(content).hexdigest()
     if actual != expected_sha256:
-        destination.unlink(missing_ok=True)
         sys.exit(
             "ERROR: portable macOS Python SHA-256 mismatch: "
             f"expected {expected_sha256}, got {actual}"
         )
+    destination.write_bytes(content)
 
 
 def stage_macos_wheel_runtime(wheel: Path, share_dir: Path) -> str:

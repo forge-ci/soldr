@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import errno
 import http.client
+import json
 import math
 import random
 import socket
@@ -272,8 +273,13 @@ class NetworkFailure(OSError):
     """
 
     def __init__(self, record: FailureRecord) -> None:
-        super().__init__(record.describe())
         self.record = record
+        verdict = (
+            "the server answered no, which is not a network problem"
+            if self.is_answer
+            else "no usable answer, which is a network problem and not a verdict"
+        )
+        super().__init__(f"{record.describe()}; {verdict}")
 
     @property
     def kind(self) -> NetworkFailureKind:
@@ -286,6 +292,10 @@ class NetworkFailure(OSError):
     @property
     def is_answer(self) -> bool:
         return self.kind is NetworkFailureKind.CLIENT_ERROR
+
+
+class BodyTooLarge(ValueError):
+    """The body passed `HttpRequest.max_body_bytes`. Asking again cannot help."""
 
 
 # --- Requests and policy ----------------------------------------------------
@@ -314,6 +324,8 @@ class HttpRequest:
     body: bytes | None = field(default=None, repr=False)
     repeat_safe_because: str = ""
     """Why sending a write twice is harmless. Without it a write is sent once."""
+    max_body_bytes: float = math.inf
+    """Stop reading and raise `BodyTooLarge` beyond this size."""
 
     @property
     def repeatable(self) -> bool:
@@ -330,6 +342,17 @@ class HttpResponse:
     http_status: int
     headers: Message = field(repr=False)
     body: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
+class JsonBody:
+    """A decoded JSON document. The caller checks what `value` holds."""
+
+    value: object
+
+
+def parse_json_body(body: bytes) -> JsonBody:
+    return JsonBody(json.loads(body))
 
 
 @dataclass(frozen=True)
@@ -544,6 +567,8 @@ class HttpClient:
         # `read1` returns after one socket read, so a slow trickle is noticed.
         while chunk := opened.read1(_READ_CHUNK_BYTES):
             body += chunk
+            if len(body) > request.max_body_bytes:
+                raise BodyTooLarge(f"body exceeds {request.max_body_bytes} bytes")
             if self.monotonic() > limit:
                 raise TimeoutError
         # Sized reads report an early end of stream as a normal one.

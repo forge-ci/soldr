@@ -10,13 +10,16 @@ recorded instead of slept.
 
 from __future__ import annotations
 
+import io
 import socket
 import struct
 import sys
 import threading
+import urllib.error
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass, field
+from email.message import Message
 from enum import Enum, auto
 from pathlib import Path
 from types import TracebackType
@@ -30,6 +33,7 @@ if str(_SCRIPTS) not in sys.path:
 from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
     HttpClient,
     HttpHeaders,
+    NetworkFailure,
     OpenedResponse,
     validate_https_url,
 )
@@ -185,3 +189,40 @@ class _SignallingResponse:
 
     def close(self) -> None:
         self._opened.close()
+
+
+class _CannedResponse:
+    def __init__(self, reply: Reply) -> None:
+        self._body = io.BytesIO(reply.body)
+        self.status = reply.http_status
+        self.headers = Message()
+
+    def read1(self, n: int = -1, /) -> bytes:
+        return self._body.read(n)
+
+    def close(self) -> None:
+        self._body.close()
+
+
+def canned_client(result: Reply | Exception) -> HttpClient:
+    """A client that gets `result` for every request, without any connection."""
+
+    def answer(request: urllib.request.Request, *, timeout: float) -> OpenedResponse:
+        if isinstance(result, Exception):
+            raise result
+        if result.http_status >= 400:
+            raise urllib.error.HTTPError(
+                request.full_url, result.http_status, "", Message(), io.BytesIO()
+            )
+        return _CannedResponse(result)
+
+    return HttpClient(transport=answer, sleep=lambda _seconds: None)
+
+
+def canned_failure(result: Reply | Exception) -> NetworkFailure:
+    """The error the production client raises for `result`."""
+    try:
+        canned_client(result).fetch("https://example.com/canned")
+    except NetworkFailure as failure:
+        return failure
+    raise AssertionError(f"{result} is not a failure")

@@ -22,11 +22,19 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, cast
+
+_SCRIPTS = str(Path(__file__).resolve().parent)
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)  # pyright: ignore[reportSysPathMutation]
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    RetryPolicy,
+    parse_json_body,
+)
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -36,6 +44,9 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
     )
 
 PROJECT = "soldr"
+HTTP = HttpClient()
+# The prepare job has 5 minutes and also runs release_detect.py.
+PYPI_POLICY = RetryPolicy(budget_secs=60)
 
 
 @dataclass(frozen=True)
@@ -208,10 +219,8 @@ def evaluate(
 
 
 def fetch_project(project: str) -> object:
-    with urllib.request.urlopen(
-        f"https://pypi.org/pypi/{project}/json", timeout=30
-    ) as response:
-        return cast(object, json.loads(response.read().decode("utf-8")))
+    url = f"https://pypi.org/pypi/{project}/json"
+    return parse_json_body(HTTP.fetch(url, policy=PYPI_POLICY).body).value
 
 
 def probe_project_headroom(

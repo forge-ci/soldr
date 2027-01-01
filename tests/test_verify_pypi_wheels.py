@@ -7,16 +7,14 @@ the target contract, and the check is by filename rather than by count.
 
 from __future__ import annotations
 
-import email.message
 import importlib.util
-import io
 import json
 import sys
 import urllib.error
-import urllib.request
 from pathlib import Path
 
 import pytest
+from network_faults import Reply, canned_client
 
 REPO_ROOT = Path(__file__).parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "verify_pypi_wheels.py"
@@ -167,45 +165,18 @@ def test_the_workflow_invokes_the_script_and_keeps_no_inline_wheel_count() -> No
     )
 
 
-class _FakeResponse:
-    """Minimal context-manager HTTP response for mocking urllib.request.urlopen."""
-
-    def __init__(self, body: bytes) -> None:
-        self._stream = io.BytesIO(body)
-
-    def read(self, size: int = -1) -> bytes:
-        return self._stream.read(size)
-
-    def __enter__(self) -> _FakeResponse:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self._stream.close()
-
-
 def _pypi_payload(filenames: list[str]) -> bytes:
     return json.dumps({"urls": [{"filename": name} for name in filenames]}).encode(
         "utf-8"
     )
 
 
-def _http_error(code: int, reason: str) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError(
-        url="https://pypi.org/pypi/soldr/1.2.3/json",
-        code=code,
-        msg=reason,
-        hdrs=email.message.Message(),
-        fp=io.BytesIO(b""),
-    )
-
-
 def test_timeout_is_reported_as_unavailable_not_missing_wheels(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def fake_urlopen(_url: object, timeout: float = 30) -> object:
-        raise TimeoutError("timed out reading pypi.org")
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(
+        MODULE, "HTTP", canned_client(TimeoutError("timed out reading pypi.org"))
+    )
     probe = MODULE.fetch_published("1.2.3")
     assert probe.status is MODULE.ProbeStatus.ERROR
     assert probe.error is not None
@@ -235,11 +206,9 @@ def test_connection_error_and_wrapped_timeout_are_unavailable(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _url, timeout=30: (_ for _ in ()).throw(
-            urllib.error.URLError(TimeoutError("connect timed out"))
-        ),
+        MODULE,
+        "HTTP",
+        canned_client(urllib.error.URLError(TimeoutError("connect timed out"))),
     )
     wrapped_timeout = MODULE.fetch_published("1.2.3")
     assert wrapped_timeout.status is MODULE.ProbeStatus.ERROR
@@ -247,9 +216,9 @@ def test_connection_error_and_wrapped_timeout_are_unavailable(
     assert wrapped_timeout.error.kind is MODULE.ProbeErrorKind.TIMEOUT
 
     monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _url, timeout=30: (_ for _ in ()).throw(
+        MODULE,
+        "HTTP",
+        canned_client(
             urllib.error.URLError(OSError("temporary failure in name resolution"))
         ),
     )
@@ -281,10 +250,7 @@ def test_connection_error_and_wrapped_timeout_are_unavailable(
 def test_http_503_is_reported_as_unavailable_not_missing_wheels(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def fake_urlopen(_url: object, timeout: float = 30) -> object:
-        raise _http_error(503, "Service Unavailable")
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(http_status=503)))
     probe = MODULE.fetch_published("1.2.3")
     assert probe.status is MODULE.ProbeStatus.ERROR
     assert probe.error is not None
@@ -314,10 +280,7 @@ def test_http_503_is_reported_as_unavailable_not_missing_wheels(
 def test_http_404_reports_not_found_and_wait_for_indexing(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def fake_urlopen(_url: object, timeout: float = 30) -> object:
-        raise _http_error(404, "Not Found")
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(http_status=404)))
     probe = MODULE.fetch_published("1.2.3")
     assert probe.status is MODULE.ProbeStatus.ERROR
     assert probe.error is not None
@@ -348,9 +311,7 @@ def test_invalid_json_and_malformed_payload_are_reported_as_unavailable(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _url, timeout=30: _FakeResponse(b"<html>502 Bad Gateway</html>"),
+        MODULE, "HTTP", canned_client(Reply(b"<html>502 Bad Gateway</html>"))
     )
     probe = MODULE.fetch_published("1.2.3")
     assert probe.status is MODULE.ProbeStatus.ERROR
@@ -377,11 +338,7 @@ def test_invalid_json_and_malformed_payload_are_reported_as_unavailable(
     assert "missing:" not in stderr
 
     # Valid JSON syntax, but malformed PyPI payload (non-list urls).
-    monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _url, timeout=30: _FakeResponse(b'{"urls": "not-a-list"}'),
-    )
+    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(b'{"urls": "not-a-list"}')))
     malformed = MODULE.fetch_published("1.2.3")
     assert malformed.status is MODULE.ProbeStatus.ERROR
     assert malformed.error is not None
@@ -392,11 +349,7 @@ def test_successful_empty_inventory_reports_observed_empty_set_and_guidance(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     expected = MODULE.expected_wheels("v1.2.3")
-    monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _url, timeout=30: _FakeResponse(_pypi_payload([])),
-    )
+    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(_pypi_payload([]))))
     probe = MODULE.fetch_published("1.2.3")
     assert probe.status is MODULE.ProbeStatus.OBSERVED
     assert probe.filenames == ()
@@ -428,11 +381,7 @@ def test_partial_availability_reports_only_missing_files(
 ) -> None:
     expected = MODULE.expected_wheels("v1.2.3")
     present = expected[2:]
-    monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda _url, timeout=30: _FakeResponse(_pypi_payload(present)),
-    )
+    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(_pypi_payload(present))))
     rc = MODULE.main(
         [
             "--version",

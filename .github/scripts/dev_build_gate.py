@@ -34,7 +34,6 @@ import json
 import re
 import subprocess
 import sys
-import urllib.request
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -43,7 +42,7 @@ from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol, cast
 
 _ROOT = Path(__file__).resolve().parents[2]
-for _p in (_ROOT / "src", _ROOT / "ci"):
+for _p in (Path(__file__).resolve().parent, _ROOT / "src", _ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -74,6 +73,14 @@ from _tools.async_github_manifest import (  # noqa: E402  # pylint: disable=wron
     UploadReleaseAssetsRequest,
     ViewReleaseRequest,
 )
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpRequest,
+    NetworkFailure,
+    RetryPolicy,
+    parse_json_body,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -85,6 +92,9 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
+HTTP = HttpClient()
+# The gate makes three reads in a 5-minute job.
+GITHUB_POLICY = RetryPolicy(budget_secs=60)
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 TAG_PREFIX = "dev-"
 CI_WORKFLOW = ".github/workflows/ci.yml"
@@ -238,15 +248,19 @@ def prune_plan(releases: Sequence[GitHubObject], *, keep: int) -> list[str]:
 
 
 def _api(path: str) -> Any:
-    request = urllib.request.Request(
+    request = HttpRequest(
         f"https://api.github.com/{path}",
-        headers={
-            "Authorization": f"Bearer {_env.require(EnvKey.GH_TOKEN)}",
-            "Accept": "application/vnd.github+json",
-        },
+        headers=HttpHeaders(
+            {
+                "Authorization": f"Bearer {_env.require(EnvKey.GH_TOKEN)}",
+                "Accept": "application/vnd.github+json",
+            }
+        ),
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+    try:
+        return parse_json_body(HTTP.fetch(request, policy=GITHUB_POLICY).body).value
+    except NetworkFailure as error:
+        raise GateError(f"cannot read GitHub: {error}") from error
 
 
 # pyrighter: edge

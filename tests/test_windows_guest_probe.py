@@ -5,11 +5,9 @@ import hashlib
 import importlib.util
 import json
 import sys
-import urllib.request
 from argparse import Namespace
 from dataclasses import replace
 from datetime import datetime, timezone
-from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -33,6 +31,10 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     PipeDrainState,
     RepoSlug,
     TerminationReason,
+)
+from network_faults import (  # noqa: E402  # pylint: disable=wrong-import-position
+    Reply,
+    canned_client,
 )
 
 SCRIPT = ROOT / "ci" / "windows_guest_probe.py"
@@ -101,9 +103,7 @@ def test_summary_keeps_unmeasured_capabilities_explicit():
 def test_vc_redist_download_is_pinned_and_rejects_drift(tmp_path, monkeypatch):
     payload = b"test redistributable payload"
     expected = hashlib.sha256(payload).hexdigest()
-    monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *_args, **_kwargs: BytesIO(payload)
-    )
+    monkeypatch.setattr(probe, "HTTP", canned_client(Reply(payload)))
     probe._fetch_vc_redist(tmp_path, expected_sha256=expected)
     assert (tmp_path / "vc_redist.x64.exe").read_bytes() == payload
     try:
@@ -117,9 +117,7 @@ def test_vc_redist_download_is_pinned_and_rejects_drift(tmp_path, monkeypatch):
 def test_mingit_download_is_pinned_and_rejects_drift(tmp_path, monkeypatch):
     payload = b"test MinGit archive"
     expected = hashlib.sha256(payload).hexdigest()
-    monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *_args, **_kwargs: BytesIO(payload)
-    )
+    monkeypatch.setattr(probe, "HTTP", canned_client(Reply(payload)))
     probe._fetch_mingit(tmp_path, expected_sha256=expected)
     assert (tmp_path / "mingit.zip").read_bytes() == payload
     try:

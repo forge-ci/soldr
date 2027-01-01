@@ -111,6 +111,7 @@ jobs:
             .github/scripts/release_full_ci_gate.py
             .github/scripts/release_completeness.py
             .github/scripts/release_detect.py
+            .github/scripts/network_client.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -134,6 +135,7 @@ jobs:
           sparse-checkout: |
             .github/scripts/release_plan.py
             .github/scripts/pypi_preflight.py
+            .github/scripts/network_client.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -210,6 +212,7 @@ jobs:
             .github/scripts/_ci_domain.py
             .github/scripts/release_full_ci_gate.py
             .github/scripts/release_promotion_gate.py
+            .github/scripts/network_client.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -1107,6 +1110,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/release_completeness.py
+            .github/scripts/network_client.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -1285,6 +1289,7 @@ jobs:
           sparse-checkout: |
             .github/scripts/verify_github_release_assets.py
             .github/scripts/release_completeness.py
+            .github/scripts/network_client.py
             ci/canonical-targets.json
             ci/_tools
             src/soldr/__init__.py
@@ -1528,6 +1533,7 @@ jobs:
           sparse-checkout: |
             .github/scripts/release_completeness.py
             .github/scripts/release_plan.py
+            .github/scripts/network_client.py
             ci/canonical-targets.json
             Cargo.toml
             crates/*/Cargo.toml
@@ -1789,6 +1795,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/dev_build_gate.py
+            .github/scripts/network_client.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py

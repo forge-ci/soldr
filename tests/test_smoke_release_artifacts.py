@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from conftest import assert_recovery_verify_collected_contract, load_script_module
+from network_faults import Reply, canned_client
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MODULE = load_script_module(
@@ -180,25 +181,7 @@ def test_stage_macos_wheel_runtime_is_content_addressed(
 def test_download_verified_rejects_wrong_portable_python_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class _Response:
-        def __init__(self) -> None:
-            self.done = False
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args: object) -> None:
-            return None
-
-        def read(self, _size: int) -> bytes:
-            if self.done:
-                return b""
-            self.done = True
-            return b"wrong bytes"
-
-    monkeypatch.setattr(
-        MODULE.urllib.request, "urlopen", lambda *_args, **_kwargs: _Response()
-    )
+    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(b"wrong bytes")))
     with pytest.raises(SystemExit, match="SHA-256 mismatch"):
         MODULE.download_verified(
             "https://example.invalid/python.tar.gz",
