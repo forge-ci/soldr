@@ -110,9 +110,6 @@
   "ci/local_gate.py": {
     "getattr": 1
   },
-  "ci/proof_v3_pilot.py": {
-    "getattr": 23
-  },
   "ci/push_lint.py": {
     "getattr": 2
   },
@@ -196,8 +193,7 @@
     "monkeypatch.setattr": 9
   },
   "tests/test_ci_proof_v3_pilot.py": {
-    "getattr": 1,
-    "monkeypatch.setattr": 14
+    "monkeypatch.setattr": 13
   },
   "tests/test_ci_queue_replay.py": {
     "monkeypatch.setattr": 1
