@@ -6,7 +6,6 @@ import json
 import os
 import re
 import sys
-import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from enum import Enum
@@ -14,6 +13,9 @@ from pathlib import Path
 from typing import Any, NewType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # pyright: ignore[reportSysPathMutation]
+import _network  # noqa: E402  # pylint: disable=wrong-import-position
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -138,17 +140,10 @@ def resolve_latest_soldr_release(repo: str) -> str:
         headers["Authorization"] = f"Bearer {token}"
     try:
         request = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(request, timeout=10) as response:
-            payload = json.load(response)
-    except (
-        urllib.error.URLError,
-        urllib.error.HTTPError,
-        TimeoutError,
-        ValueError,
-        OSError,
-    ):
+        payload = _network.parse_json_body(_network.fetch(request, timeout=10)).value
+    except (OSError, ValueError):
         return ""
-    tag = payload.get("tag_name")
+    tag = payload.get("tag_name") if isinstance(payload, dict) else None
     if not isinstance(tag, str):
         return ""
     return _normalize_release_tag(tag)

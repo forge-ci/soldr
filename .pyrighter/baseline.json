@@ -286,14 +286,6 @@
                 }
             },
             {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 22,
-                    "endColumn": 41,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDictAccess",
                 "range": {
                     "startColumn": 10,
