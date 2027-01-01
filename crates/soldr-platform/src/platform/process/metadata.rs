@@ -18,6 +18,13 @@ pub fn mentioned_by_processes(needles: &[String]) -> Option<Vec<bool>> {
         return None;
     }
     let mut mentioned = vec![false; needles.len()];
+    // This process's image counts even if its table entry cannot be read.
+    if let Ok(own) = std::env::current_exe() {
+        let own = own.to_string_lossy();
+        for (needle, found) in needles.iter().zip(&mut mentioned) {
+            *found |= own.contains(needle.as_str());
+        }
+    }
     for process in processes {
         let (arguments, environment) = arguments_and_environment(process.pid);
         let paths = [

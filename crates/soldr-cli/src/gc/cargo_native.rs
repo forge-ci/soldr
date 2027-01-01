@@ -582,7 +582,12 @@ fn push_soldr_cache_locations(paths: &SoldrPaths, entries: &mut Vec<GcLocationOu
     }
     for images in crate::cache_lib::shim_images_gc::images_dirs(&paths.root) {
         let kind = GcLocationKind::SoldrShimImages;
-        entries.push(gc_location_for(kind, &images, "soldr", "regenerable"));
+        entries.push(gc_location_for(
+            kind,
+            images.as_path(),
+            "soldr",
+            "regenerable",
+        ));
     }
     entries.push(gc_versions_location(&paths.root));
 }

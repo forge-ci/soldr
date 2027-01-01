@@ -205,7 +205,11 @@ pub(super) fn run_if_due(
     // Shim images live inside the version directories, the running one's
     // included, so they are reported with them.
     use crate::cache_lib::shim_images_gc;
-    let images = shim_images_gc::sweep(paths, now, shim_images_gc::MAX_AGE, &protected_exes);
+    let running: Vec<_> = protected_exes
+        .iter()
+        .map(crate::core::NormalizedPath::new)
+        .collect();
+    let images = shim_images_gc::sweep(paths, now, shim_images_gc::MAX_AGE, &running);
     let failed = retired.failed + images.failed;
     out.retired_versions = ComponentOutcome {
         items_removed: (retired.removed + images.removed) as u64,

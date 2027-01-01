@@ -9,10 +9,10 @@
 use crate::cache_lib::artifact_lease::{delete_artifact, DeleteOutcome, Recheck};
 use crate::cache_lib::path_safety::{is_link_or_reparse, validate_owned_directory};
 use crate::cache_lib::retired_versions_gc::parse_version_dir;
-use crate::core::SoldrPaths;
+use crate::core::{NormalizedPath, SoldrPaths};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Images kept besides the most recently used one, for switching between
@@ -44,11 +44,15 @@ pub fn stamp_use(image: &Path) -> io::Result<()> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    fs::write(image.join(STAMP), seconds.to_string())
+    fs::write(stamp_path(image).as_path(), seconds.to_string())
+}
+
+fn stamp_path(image: &Path) -> NormalizedPath {
+    NormalizedPath::new(image).join(STAMP)
 }
 
 /// Every version's `shims/images` directory under the soldr root.
-pub fn images_dirs(root: &Path) -> Vec<PathBuf> {
+pub fn images_dirs(root: &Path) -> Vec<NormalizedPath> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
@@ -60,9 +64,12 @@ pub fn images_dirs(root: &Path) -> Vec<PathBuf> {
                 .to_str()
                 .is_some_and(|name| parse_version_dir(name).is_some())
         })
-        .map(|entry| entry.path().join("shims").join("images"))
+        .map(|entry| {
+            let version = NormalizedPath::new(root).join(entry.file_name());
+            version.join("shims").join("images")
+        })
         .filter(|images| {
-            fs::symlink_metadata(images)
+            fs::symlink_metadata(images.as_path())
                 .is_ok_and(|meta| meta.is_dir() && !is_link_or_reparse(&meta))
         })
         .collect()
@@ -74,7 +81,7 @@ pub fn sweep(
     paths: &SoldrPaths,
     now: SystemTime,
     max_age: Duration,
-    protected: &[PathBuf],
+    protected: &[NormalizedPath],
 ) -> ShimImagesReport {
     sweep_with(
         paths,
@@ -86,7 +93,7 @@ pub fn sweep(
 }
 
 struct Image {
-    path: PathBuf,
+    path: NormalizedPath,
     digest: String,
     last_used: SystemTime,
 }
@@ -95,19 +102,18 @@ fn sweep_with(
     paths: &SoldrPaths,
     now: SystemTime,
     max_age: Duration,
-    protected: &[PathBuf],
+    protected: &[NormalizedPath],
     mentioned: Mentioned<'_>,
 ) -> ShimImagesReport {
     let mut report = ShimImagesReport::default();
-    let running = std::env::current_exe().ok();
+    // The running soldr's own image is covered by the process check.
     let protected: Vec<String> = protected
         .iter()
-        .chain(running.iter())
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| path.as_path().to_string_lossy().into_owned())
         .collect();
     let mut candidates = Vec::new();
     for directory in images_dirs(&paths.root) {
-        let mut images = read_images(&paths.root, &directory);
+        let mut images = read_images(&paths.root, directory.as_path());
         images.sort_by(|a, b| b.last_used.cmp(&a.last_used).then(a.digest.cmp(&b.digest)));
         for image in images.into_iter().skip(KEEP_OTHERS + 1) {
             let old = now
@@ -136,10 +142,10 @@ fn sweep_with(
             report.retained += 1;
             continue;
         }
-        let bytes = unshared_bytes(&image.path);
+        let bytes = unshared_bytes(image.path.as_path());
         // Under the exclusive lease, both checks are made again: it may have
         // been resolved, or handed to a process, since (soldr#5330).
-        let outcome = delete_artifact(&image.path, |path| {
+        let outcome = delete_artifact(image.path.as_path(), |path| {
             Ok(if last_used(path)? > image.last_used {
                 Recheck::Keep("used again".to_string())
             } else if mentioned(std::slice::from_ref(&image.digest)) != Some(vec![false]) {
@@ -173,16 +179,16 @@ fn read_images(root: &Path, directory: &Path) -> Vec<Image> {
             if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return None;
             }
-            let path = entry.path();
-            let meta = fs::symlink_metadata(&path).ok()?;
+            let path = NormalizedPath::new(directory).join(entry.file_name());
+            let meta = fs::symlink_metadata(path.as_path()).ok()?;
             if !meta.is_dir()
                 || is_link_or_reparse(&meta)
-                || validate_owned_directory(root, &path).is_err()
+                || validate_owned_directory(root, path.as_path()).is_err()
             {
                 return None;
             }
             // Unknown age means in use.
-            let last_used = last_used(&path).ok()?;
+            let last_used = last_used(path.as_path()).ok()?;
             Some(Image {
                 path,
                 digest,
@@ -194,7 +200,7 @@ fn read_images(root: &Path, directory: &Path) -> Vec<Image> {
 
 fn last_used(image: &Path) -> io::Result<SystemTime> {
     let directory = fs::symlink_metadata(image)?.modified()?;
-    Ok(match fs::symlink_metadata(image.join(STAMP)) {
+    Ok(match fs::symlink_metadata(stamp_path(image).as_path()) {
         Ok(stamp) => directory.max(stamp.modified()?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => directory,
         Err(error) => return Err(error),
@@ -209,7 +215,8 @@ fn unshared_bytes(image: &Path) -> u64 {
         .flatten()
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
-            let file = fs::File::open(entry.path()).ok()?;
+            let path = NormalizedPath::new(image).join(entry.file_name());
+            let file = fs::File::open(path.as_path()).ok()?;
             let links = crate::platform::fs::links::hard_link_count(&file).ok()?;
             (meta.is_file() && links == 1).then_some(meta.len())
         })
