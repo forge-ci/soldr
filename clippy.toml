@@ -8,6 +8,7 @@
 ## dep and every call site; this rule prevents re-introduction even if
 ## someone vendors a stray `bincode = "..."` dep into a sub-crate.
 disallowed-methods = [
+    { path = "tokio::io::copy_bidirectional", reason = "leaks both sockets: it waits for each side to close, but closing is never forwarded on local sockets (`poll_shutdown` is a no-op). Use broker_relay::relay." },
     { path = "bincode::serialize",   reason = "use prost; see CLAUDE.md 'Serialization (issues #580 / #603)'." },
     { path = "bincode::deserialize", reason = "use prost; see CLAUDE.md 'Serialization (issues #580 / #603)'." },
     { path = "rusqlite::Connection::open", reason = "use soldr_cache::cache_lib::sqlite_open so busy_timeout + retry_on_busy WAL/DDL setup are applied uniformly (RUST-036, soldr#4684, soldr#4694)." },

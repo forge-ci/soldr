@@ -494,6 +494,10 @@ async fn run_async_recording(
         })
     });
 
+    let handle_leak_handle = kernal_api::rt::tokio::spawn(
+        crate::daemon::handle_leak::run_watchdog("soldr-daemon"),
+    );
+
     // soldr#3059 / soldr#4196: SIGTERM takes the fast-exit path while SIGINT
     // and SIGHUP request graceful shutdown; every signal logs signal + sender_pid.
     let term_paths = paths.clone();
@@ -518,6 +522,7 @@ async fn run_async_recording(
     state.shutdown.wait().await;
     arm_shutdown_watchdog(paths.clone(), state.exit_identity());
     accept_handle.abort();
+    handle_leak_handle.abort();
     session_handle.abort();
     handoff_handle.abort();
     psi_guard_handle.abort();

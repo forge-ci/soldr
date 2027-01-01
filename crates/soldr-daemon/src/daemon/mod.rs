@@ -45,6 +45,7 @@ pub mod disconnect;
 /// per-compile SQLite event writes into one fsync per 64 rows / 100 ms.
 pub mod event_batcher;
 pub(crate) mod generation_key;
+pub mod handle_leak;
 pub mod history_gc;
 pub mod image_hash;
 /// soldr#3053 — process-global list of compiles currently executing inside

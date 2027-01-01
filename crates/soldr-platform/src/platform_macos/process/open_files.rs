@@ -53,3 +53,9 @@ pub fn raise_open_file_limit() -> std::io::Result<(u64, u64)> {
 pub fn process_open_file_soft_limit(_pid: u32) -> Option<u64> {
     None
 }
+
+/// Unsupported on this host: leaked sockets are only detected on Linux.
+pub fn hung_up_sockets() -> std::io::Result<Vec<crate::platform::process::open_files::HungUpSocket>>
+{
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}

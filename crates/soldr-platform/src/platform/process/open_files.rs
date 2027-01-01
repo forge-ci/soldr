@@ -5,8 +5,17 @@
 //! low inherited soft limit ends in `EMFILE` under load.
 
 pub use crate::platform_imp::process::open_files::{
-    open_file_limits, process_open_file_soft_limit, raise_open_file_limit, set_open_file_soft_limit,
+    hung_up_sockets, open_file_limits, process_open_file_soft_limit, raise_open_file_limit,
+    set_open_file_soft_limit,
 };
+
+/// One socket held open after its peer closed. The inode tells a reused
+/// descriptor number apart from the same socket seen again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HungUpSocket {
+    pub descriptor: i32,
+    pub inode: u64,
+}
 
 /// Lift a low limit inherited from whoever auto-started this shared process.
 /// Returns the startup diagnostic line, or `None` on a host with no such limit.

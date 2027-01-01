@@ -516,6 +516,61 @@ fn control_tunnel_predial_refuses_unreachable_backend_instead_of_accepting_then_
     });
 }
 
+/// A relay must end when either side closes. It used to wait for the daemon,
+/// which was never told that the client had gone, so both stayed open for good.
+#[test]
+fn relay_closes_both_sides_when_either_one_closes() {
+    use kernal_api::rt::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    runtime.block_on(async {
+        for client_closes_first in [true, false] {
+            let mut ends = Vec::new();
+            for side in ["client", "backend"] {
+                let path =
+                    unique_test_socket_path(temp.path(), &format!("{side}-{client_closes_first}"));
+                let listener = create_listener(&path).expect("bind");
+                let name = running_process::broker::server::singleton_bind::wrap_socket_name(&path)
+                    .expect("name");
+                let (near, far) = tokio::join!(
+                    crate::platform::ipc::connect::connect_local_socket(name),
+                    listener.accept()
+                );
+                ends.push((near.expect("connect"), far.expect("accept")));
+            }
+            let (backend, backend_far) = ends.pop().expect("backend pair");
+            let (client_far, client) = ends.pop().expect("client pair");
+            let relay = tokio::spawn(crate::broker_relay::relay(client, backend));
+            let (mut closing, mut waiting) = if client_closes_first {
+                (client_far, backend_far)
+            } else {
+                (backend_far, client_far)
+            };
+            closing.write_all(b"last words").await.expect("write");
+            closing.flush().await.expect("flush");
+            drop(closing);
+
+            let limit = Duration::from_secs(5);
+            let mut received = Vec::new();
+            tokio::time::timeout(limit, waiting.read_to_end(&mut received))
+                .await
+                .expect("the other side must see the close")
+                .expect("read");
+            assert_eq!(received, b"last words");
+            tokio::time::timeout(limit, relay)
+                .await
+                .expect("the relay must end")
+                .expect("join")
+                .expect("relay");
+        }
+    });
+}
+
 /// soldr#4988 happy path: when the private control socket is listening,
 /// `handle_daemon_control_tunnel` pre-dials it, replies `accepted: true`, and
 /// relays bytes bidirectionally.
