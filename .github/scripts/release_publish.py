@@ -30,8 +30,9 @@ import random
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple, Protocol, cast
@@ -49,6 +50,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncCommandOutcome,
     AsyncCommandTransport,
     AsyncGhOptions,
+    AsyncGitHubError,
     AsyncGitHubMutationClient,
     AsyncGitHubReadClient,
     AsyncInvocationPlan,
@@ -60,7 +62,9 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     RepoSlug,
     TagName,
     TerminationReason,
+    UploadDeadline,
     default_async_transport,
+    parse_tag_ref_commit,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -159,7 +163,9 @@ TRANSIENT = re.compile(
 )
 
 
-def is_transient(completed: subprocess.CompletedProcess[str]) -> bool:
+def is_transient(
+    completed: subprocess.CompletedProcess[str] | MutationOutcome,
+) -> bool:
     text = f"{completed.stderr or ''}\n{completed.stdout or ''}"
     return completed.returncode != 0 and TRANSIENT.search(text) is not None
 
@@ -287,8 +293,13 @@ def release_recovery_summary(repo: str, tag: str, sha: str, run_id: str) -> str:
             "## Manual release recovery needed (GitHub release)",
             "```",
             f"gh run download {run_id} --repo {repo} --pattern 'release-soldr-*' --dir dist",
-            f"gh release create {tag} dist/* --repo {repo} "
+            # A failed upload leaves its draft behind, and GitHub accepts a second.
+            f"if gh release view {tag} --repo {repo}; then",
+            f"  gh release upload {tag} dist/* --repo {repo} --clobber",
+            "else",
+            f"  gh release create {tag} dist/* --repo {repo} --draft "
             f"--generate-notes --target {sha} --title {tag}",
+            "fi",
             "```",
             "",
         ]
@@ -314,9 +325,31 @@ def write_output(name: str, value: str) -> None:
 
 
 @dataclass(frozen=True)
+class UploadRetry:
+    """Bounds for all attempts to upload the release assets together.
+
+    `budget_secs` must leave the publish job time for its other steps, which
+    took under six minutes in run 53209297544.
+    """
+
+    attempts: int = 5
+    budget_secs: float = 1200.0
+    deadline: UploadDeadline = field(default_factory=UploadDeadline)
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+
+
+@dataclass(frozen=True)
 class _GhClients:
+    """`mutate` retries by itself. `once` does not, and is for uploads only.
+
+    Repeating `gh release create` would leave a second draft, so a failed
+    upload has to look for the draft again before its next attempt.
+    """
+
     read: AsyncGitHubReadClient
     mutate: AsyncGitHubMutationClient
+    once: Callable[[UploadDeadline], AsyncGitHubMutationClient]
 
 
 def _gh_clients(
@@ -327,16 +360,39 @@ def _gh_clients(
 ) -> _GhClients:
     options = AsyncGhOptions(repo=RepoSlug.parse(repo))
     base_transport: AsyncCommandTransport
+    single: AsyncCommandTransport
     if transport is not None:
-        base_transport = transport
+        base_transport = single = transport
     elif run is not None:
         base_transport = _runner_to_transport(retrying(logged(run)))
+        single = _runner_to_transport(logged(run))
     else:
-        base_transport = _retrying_transport(_logged_transport(default_async_transport))
+        single = _logged_transport(default_async_transport)
+        base_transport = _retrying_transport(single)
+
+    def once(deadline: UploadDeadline) -> AsyncGitHubMutationClient:
+        return AsyncGitHubMutationClient(
+            replace(options, upload_deadline=deadline), transport=single
+        )
+
     return _GhClients(
         read=AsyncGitHubReadClient(options, transport=base_transport),
         mutate=AsyncGitHubMutationClient(options, transport=base_transport),
+        once=once,
     )
+
+
+async def _settled(call: Awaitable[MutationOutcome]) -> MutationOutcome:
+    """Turn a timeout or spawn failure into a failed outcome.
+
+    The client raises those, and a traceback skipped the recovery summary.
+    """
+    try:
+        return await call
+    except AsyncGitHubError as error:
+        return MutationOutcome(
+            ok=False, returncode=error.returncode or 1, stdout="", stderr=str(error)
+        )
 
 
 async def ensure_tag(
@@ -347,13 +403,33 @@ async def ensure_tag(
     *,
     transport: AsyncCommandTransport | None = None,
 ) -> int:
-    """Create `tag` at `sha` unless it already exists."""
+    """Create `tag` at `sha`, or accept it if it already points there."""
     clients = _gh_clients(repo, run, transport=transport)
     typed_tag = TagName(tag)
-    if await clients.read.tag_ref_exists(typed_tag):
-        print(f"tag {tag} already exists - skipping create")
+    try:
+        probe = await clients.read.probe_tag_ref(typed_tag)
+        existing = (
+            parse_tag_ref_commit(probe.stdout, typed_tag) if probe.exists else None
+        )
+    except AsyncGitHubError as error:
+        print(f"::error::cannot check tag {tag}: {error}")
+        return 1
+    if existing is not None:
+        if existing.value != sha.lower():
+            print(
+                f"::error::tag {tag} already exists at commit {existing.value}, but "
+                f"this release is built from {sha}. Nothing was created. Release "
+                "from the tagged commit, or use a new version."
+            )
+            return 1
+        print(f"tag {tag} already exists at {sha} - skipping create")
         return 0
-    created = await clients.mutate.create_tag_ref(typed_tag, GitRef(sha))
+    if not probe.not_found:
+        print(
+            f"::error::cannot check tag {tag}: {(probe.stderr or probe.stdout).strip()}"
+        )
+        return 1
+    created = await _settled(clients.mutate.create_tag_ref(typed_tag, GitRef(sha)))
     if created.ok:
         return 0
     print(
@@ -362,6 +438,58 @@ async def ensure_tag(
     )
     append_summary(tag_recovery_summary(repo, tag, sha) + gh_output_block(created))
     return 1
+
+
+async def _upload_once(
+    clients: _GhClients,
+    tag: TagName,
+    sha: str,
+    assets: tuple[Path, ...],
+    deadline: UploadDeadline,
+) -> MutationOutcome:
+    """Upload into the release if there is one, else create it with its assets."""
+    client = clients.once(deadline)
+    if await clients.read.release_exists(tag):
+        print(f"release {tag.value} already exists; uploading/replacing assets")
+        return await client.upload_release_assets(tag, assets, clobber=True)
+    return await client.create_release(
+        tag,
+        title=tag.value,
+        target_sha=GitRef(sha),
+        assets=assets,
+        draft=True,
+        generate_notes=True,
+    )
+
+
+async def _upload_with_retry(
+    clients: _GhClients,
+    tag: TagName,
+    sha: str,
+    assets: tuple[Path, ...],
+    retry: UploadRetry,
+) -> MutationOutcome:
+    """Retry transient failures and timeouts while the budget allows another try."""
+    started = retry.clock()
+    attempt = 1
+    deadline = retry.deadline
+    while True:
+        outcome = await _settled(_upload_once(clients, tag, sha, assets, deadline))
+        if outcome.ok or not is_transient(outcome) or attempt >= retry.attempts:
+            return outcome
+        delay = backoff_delay(attempt)
+        left = retry.budget_secs - (retry.clock() - started) - delay
+        if left < retry.deadline.floor_secs:
+            print(f"no time left to retry the upload of {tag.value}", file=sys.stderr)
+            return outcome
+        attempt += 1
+        deadline = replace(retry.deadline, cap_secs=min(retry.deadline.cap_secs, left))
+        print(
+            f"upload failed ({gh_output_excerpt(outcome)}); "
+            f"attempt {attempt}/{retry.attempts} in {delay:.1f}s",
+            file=sys.stderr,
+        )
+        await retry.sleep(delay)
 
 
 async def create_draft_release(
@@ -373,55 +501,24 @@ async def create_draft_release(
     dist: Path,
     run: Runner | None = None,
     transport: AsyncCommandTransport | None = None,
+    retry: UploadRetry | None = None,
 ) -> int:
     """Create the draft release, or re-upload assets if it already exists."""
     asset_paths = tuple(Path(item) for item in release_assets(dist))
     clients = _gh_clients(repo, run, transport=transport)
-    typed_tag = TagName(tag)
-    if await clients.read.release_exists(typed_tag):
-        print(f"release {tag} already exists; uploading/replacing assets")
-        uploaded = await clients.mutate.upload_release_assets(
-            typed_tag, asset_paths, clobber=True
-        )
-        if not uploaded.ok:
-            # The inline version failed here too -- `set -e` aborted the step
-            # on a non-zero `gh release upload`, so `created=true` was never
-            # written. What it did not do was say anything: the step died with
-            # gh's own message and no recovery block. This emits the same
-            # guidance the create path already emitted, for the same reason.
-            print(
-                f"::error::GITHUB_TOKEN could not re-upload assets for {tag}. "
-                f"{BLOCKED_NOTE} gh output: {gh_output_excerpt(uploaded)}"
-            )
-            write_output("created", "false")
-            append_summary(
-                release_recovery_summary(repo, tag, sha, run_id)
-                + gh_output_block(uploaded)
-            )
-            return 1
-        write_output("created", "true")
-        return 0
-
-    created = await clients.mutate.create_release(
-        typed_tag,
-        title=tag,
-        target_sha=GitRef(sha),
-        assets=asset_paths,
-        draft=True,
-        generate_notes=True,
+    outcome = await _upload_with_retry(
+        clients, TagName(tag), sha, asset_paths, retry or UploadRetry()
     )
-    if created.ok:
+    if outcome.ok:
         write_output("created", "true")
         return 0
     write_output("created", "false")
     print(
-        f"::error::GITHUB_TOKEN could not create the GitHub release for {tag}. "
-        "Registry publishes are blocked until the GitHub release exists with "
-        "the expected assets. See soldr#1252. "
-        f"gh output: {gh_output_excerpt(created)}"
+        "::error::could not create the GitHub release or upload its assets for "
+        f"{tag}. {BLOCKED_NOTE} gh output: {gh_output_excerpt(outcome)}"
     )
     append_summary(
-        release_recovery_summary(repo, tag, sha, run_id) + gh_output_block(created)
+        release_recovery_summary(repo, tag, sha, run_id) + gh_output_block(outcome)
     )
     return 1
 
@@ -475,7 +572,7 @@ async def publish_release(
             print(f"  - {failure}", file=sys.stderr)
         return 1
     clients = _gh_clients(repo, run, transport=transport)
-    published = await clients.mutate.publish_release(TagName(tag))
+    published = await _settled(clients.mutate.publish_release(TagName(tag)))
     if published.ok:
         return 0
     print(

@@ -11,6 +11,7 @@ distinct immutable request records and rendered exhaustively into
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import assert_never
 from urllib.parse import quote
 
@@ -722,9 +723,14 @@ class AsyncGitHubManifest:
     def options(self) -> AsyncGhOptions:
         return self._options
 
-    def _policy(self) -> AsyncCommandPolicy:
+    def _policy(self, uploads: tuple[Path, ...] = ()) -> AsyncCommandPolicy:
+        deadline = self._options.deadline_secs
+        if uploads:
+            # A missing file counts as empty here: `gh` names it in its error.
+            total = sum(path.stat().st_size for path in uploads if path.is_file())
+            deadline = max(deadline, self._options.upload_deadline.for_bytes(total))
         return AsyncCommandPolicy(
-            deadline_secs=self._options.deadline_secs,
+            deadline_secs=deadline,
             output_limits=self._options.output_limits,
             cancellation=self._options.cancellation,
         )
@@ -773,11 +779,16 @@ class AsyncGitHubManifest:
                 policy=self._policy(),
             )
         rendered = render_mutation_op(self._require_repo().full_name(), request)
+        uploads = (
+            request.assets
+            if isinstance(request, CreateReleaseRequest | UploadReleaseAssetsRequest)
+            else ()
+        )
         return AsyncInvocationPlan(
             tool=AsyncToolId.GH,
             operation=rendered.operation,
             argv=self._with_program(rendered.argv),
-            policy=self._policy(),
+            policy=self._policy(uploads),
         )
 
 
