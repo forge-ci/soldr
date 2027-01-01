@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from conftest import load_script_module
 
+from soldr._process import run_captured
+
 SCRIPTS = Path(__file__).parents[1] / ".github/scripts"
 gha = load_script_module(SCRIPTS / "gha_workflow_ast.py", "gha_workflow_ast")
 guard = load_script_module(SCRIPTS / "gha_event_guard.py", "gha_event_guard")
@@ -83,6 +85,47 @@ def test_event_data_comments_and_typed_decisions_are_allowed(tmp_path: Path) -> 
 """
     )
     assert guard.check_tree(tmp_path) == []
+
+
+DECISION = "if: github.event_name == 'push'\n"
+
+
+def write_decision(root: Path, relative: str) -> Path:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(DECISION)
+    return path
+
+
+def git(root: Path, *args: str) -> None:
+    assert run_captured(["git", "-C", str(root), *args], timeout=30).returncode == 0
+
+
+@pytest.mark.parametrize("cache", ["registry", "git"])
+def test_an_untracked_repo_root_cargo_cache_is_not_an_owned_workflow(
+    tmp_path: Path, cache: str
+) -> None:
+    git(tmp_path, "init", "--quiet")
+    write_decision(tmp_path, f".cargo/{cache}/src/dep-1.0/.github/workflows/ci.yml")
+    scanned = [
+        write_decision(tmp_path, ".cargo/other/ci.yml"),
+        write_decision(tmp_path, ".cargo/ci.yml"),
+        write_decision(tmp_path, f"nested/.cargo/{cache}/ci.yml"),
+    ]
+    found = {finding.path for finding in guard.check_tree(tmp_path)}
+    assert found == set(scanned)
+
+
+def test_a_cargo_cache_with_a_tracked_file_is_still_scanned(tmp_path: Path) -> None:
+    git(tmp_path, "init", "--quiet")
+    tracked = write_decision(tmp_path, ".cargo/registry/ci.yml")
+    git(tmp_path, "add", "--force", ".cargo/registry/ci.yml")
+    assert [finding.path for finding in guard.check_tree(tmp_path)] == [tracked]
+
+
+def test_a_cargo_cache_is_scanned_when_git_cannot_answer(tmp_path: Path) -> None:
+    path = write_decision(tmp_path, ".cargo/registry/ci.yml")
+    assert [finding.path for finding in guard.check_tree(tmp_path)] == [path]
 
 
 def test_walker_cli_fails_without_ci_plan_marker(

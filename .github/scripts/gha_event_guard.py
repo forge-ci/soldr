@@ -9,6 +9,7 @@ Shell syntax around an interpolation is outside the Actions expression AST.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import sys
@@ -20,10 +21,18 @@ from pathlib import Path
 import yaml
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))  # pyright: ignore[reportSysPathMutation]
+_REPO_ROOT = _SCRIPTS_DIR.parents[1]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci", _SCRIPTS_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 
 import gha_workflow_ast as gha  # noqa: E402
+from _tools import (  # noqa: E402
+    AsyncGitClient,
+    AsyncGitError,
+    LsFilesScope,
+    RepoRelPath,
+)
 
 # A closed registry of provider inputs, including GitLab merge request forms.
 _SOURCES = frozenset(
@@ -251,14 +260,44 @@ def _check_script(
         offset += 1
 
 
+# A repo-local CARGO_HOME keeps downloaded crates here (see .gitignore).
+_CARGO_CACHES = (".cargo/registry", ".cargo/git")
+
+
+def _has_no_tracked_file(root: Path, relative: str) -> bool:
+    """Whether git confirms it tracks nothing there; an error means no."""
+    try:
+        tracked = asyncio.run(
+            AsyncGitClient(root).ls_files(
+                LsFilesScope.TRACKED, pathspec=RepoRelPath(relative)
+            )
+        )
+    except (AsyncGitError, OSError):
+        return False
+    return not tracked
+
+
+def _untracked_cargo_caches(root: Path) -> frozenset[Path]:
+    return frozenset(
+        root / relative
+        for relative in _CARGO_CACHES
+        if (root / relative).is_dir() and _has_no_tracked_file(root, relative)
+    )
+
+
 def check_tree(root: Path) -> list[EventFinding]:
     """Include nested actions, reusable workflows and GitLab includes anywhere."""
     findings: list[EventFinding] = []
+    cargo_caches = _untracked_cargo_caches(root)
     for current, dirs, files in os.walk(root):
         # Generated outputs and third-party source trees are not owned workflows.
         dirs[:] = sorted(
             set(dirs) - {".git", ".venv", "_vender", "target", "node_modules"}
         )
+        if cargo_caches:
+            dirs[:] = [
+                name for name in dirs if Path(current) / name not in cargo_caches
+            ]
         for name in sorted(files):
             path = Path(current) / name
             if path.suffix in (".yml", ".yaml") and not path.is_symlink():
