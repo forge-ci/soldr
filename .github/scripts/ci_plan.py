@@ -616,7 +616,7 @@ WHEEL_CROSS_JOBS: frozenset[str] = frozenset(
     {"wheel-cross-policy", "wheel-cross-verify"}
 )
 PEP517_SMOKE_JOBS: frozenset[str] = frozenset({"pep517-daemon-smoke"})
-SMOKE_GATE_JOBS: frozenset[str] = frozenset({"setup-soldr-action", "cook-size-gate"})
+SMOKE_GATE_JOBS: frozenset[str] = frozenset({"setup-soldr-action"})
 E2E_PLATFORM_POLICY_JOBS: frozenset[str] = frozenset(
     {"e2e-cross-bootstrap-soldr", "windows-e2e-policy"}
 )

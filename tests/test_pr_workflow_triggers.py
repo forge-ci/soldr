@@ -136,7 +136,7 @@ def test_canonical_ci_owns_docs_and_retained_pr_signals() -> None:
     )
     assert jobs["ci-pre"]["uses"] == "./.github/workflows/ci-pre.yml"
     assert jobs["setup-soldr-action"]["uses"].endswith("setup-soldr-action.yml")
-    assert jobs["cook-size-gate"]["uses"].endswith("cook-size-gate.yml")
+    assert "cook-size-gate" not in jobs
 
 
 def test_reusable_workflow_concurrency_does_not_cancel_canonical_ci() -> None:

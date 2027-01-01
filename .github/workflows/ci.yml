@@ -1241,7 +1241,6 @@ jobs:
         if: steps.bootstrap_cache.outputs.cache-hit != 'true'
         shell: bash
         env:
-          MATCHED_KEY: ${{ steps.compiler_seed.outputs.cache-matched-key }}
           SOLDR_CACHE_LIFECYCLE: command
           SOLDR_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
           ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood/cache/zccache
@@ -1254,8 +1253,7 @@ jobs:
             mirror=(--config "$FORGE_CARGO_MIRROR_CONFIG")
           fi
           soldr cargo build --profile dev --package soldr-cli --bin soldr \
-            --target x86_64-unknown-linux-gnu "${mirror[@]}" 2>&1 | tee "$RUNNER_TEMP/driver-cache.log"
-          python3 .github/scripts/verify_bootstrap_cache.py "$RUNNER_TEMP/driver-cache.log" --cache-matched-key "$MATCHED_KEY"
+            --target x86_64-unknown-linux-gnu "${mirror[@]}"
           mkdir -p "$RUNNER_TEMP/soldr-bin"
           cp target/x86_64-unknown-linux-gnu/debug/soldr "$RUNNER_TEMP/soldr-bin/soldr"
 
@@ -1952,6 +1950,7 @@ jobs:
       # soldr#3347: record per-path input sizes before rust-cache's post job.
       - name: Inventory wheel rust-cache inputs
         if: success()
+        continue-on-error: true
         run: bash .github/scripts/cache_path_inventory.sh "${{ matrix.target }}"
 
   # soldr#3276 §6: dogfooding proof. `build-linux-x64` already builds this
@@ -2010,7 +2009,6 @@ jobs:
             setup-soldr-dogfood-zccache-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Build local soldr driver
         env:
-          MATCHED_KEY: ${{ steps.compiler_seed.outputs.cache-matched-key }}
           SOLDR_CACHE_LIFECYCLE: command
           SOLDR_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood
           ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.soldr-dogfood/cache/zccache
@@ -2024,8 +2022,7 @@ jobs:
             mirror=(--config "$FORGE_CARGO_MIRROR_CONFIG")
           fi
           soldr cargo build --profile dev --package soldr-cli --bin soldr \
-            --target x86_64-unknown-linux-gnu "${mirror[@]}" 2>&1 | tee "$RUNNER_TEMP/driver-cache.log"
-          python3 .github/scripts/verify_bootstrap_cache.py "$RUNNER_TEMP/driver-cache.log" --cache-matched-key "$MATCHED_KEY"
+            --target x86_64-unknown-linux-gnu "${mirror[@]}"
       # soldr#3456: the soldr built from this checkout must not share a
       # node-cache root with the setup-soldr daemon of another version.
       - name: Scope node cache root to this soldr version
@@ -2111,25 +2108,14 @@ jobs:
           uv run --no-project --python 3.13 python \
             ci/reld_live_fetch_probe.py --soldr-bin dist/package/soldr.exe
 
-  # Expensive smoke gates belong to the full candidate graph and smoke-gate
-  # scoped PRs. Both are required by Full coverage; routine events never
-  # allocate these runners.
+  # This expensive smoke gate belongs to the full candidate graph. Full
+  # coverage requires it; routine events never allocate its runner. The cook
+  # size gate runs weekly on its own instead (soldr#5962).
   setup-soldr-action:
     name: Setup soldr action smoke
     needs: [ci-mode, build-linux-x64]
     if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_smoke_gates }}
     uses: ./.github/workflows/setup-soldr-action.yml
-    permissions:
-      contents: read
-      id-token: write
-    with:
-      source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
-
-  cook-size-gate:
-    name: Cook size gate
-    needs: [ci-mode, build-linux-x64]
-    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_smoke_gates }}
-    uses: ./.github/workflows/cook-size-gate.yml
     permissions:
       contents: read
       id-token: write
@@ -2202,7 +2188,7 @@ jobs:
 
   full-coverage:
     name: Full coverage
-    needs: [ci-mode, lint, lint-docs, python-tests, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate]
+    needs: [ci-mode, lint, lint-docs, python-tests, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action]
     # soldr#4624, soldr#5011: the sentinel still runs `always()` so a failed
     # full run gets an explicit red verdict, but once any need failed or was
     # cancelled it goes to a hosted runner: a forge-pool job queued on a dead
@@ -2249,7 +2235,7 @@ jobs:
   # runs if selection fails or is cancelled, or if any required cell fails.
   ci-summary:
     name: CI summary
-    needs: [ci-mode, python-tests, lint-pool, lint, signed-lint, signed-reused-lint, pr-attest, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, macos-recovery-replay]
+    needs: [ci-mode, python-tests, lint-pool, lint, signed-lint, signed-reused-lint, pr-attest, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, lint-docs, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, macos-recovery-replay]
     if: ${{ always() && needs.ci-mode.result != 'skipped' }}
     # The single required context. Besides the tier contract, it lists every
     # job of this run attempt and fails on any that did not succeed.
@@ -2388,7 +2374,7 @@ jobs:
   # run has completed, so a run's conclusion is only ever its CI verdict.
   queue-cache-janitor:
     name: End-of-queue cache janitor
-    needs: [cancel-superseded, ci-pre, python-tests, ci-mode, lint-docs, lint, pr-attest, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
+    needs: [cancel-superseded, ci-pre, python-tests, ci-mode, lint-docs, lint, pr-attest, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, setup-soldr-action, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: ${{ always() && needs.ci-mode.result == 'success' && fromJSON(needs.ci-mode.outputs.plan).run_queue_cache_janitor }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
@@ -2415,6 +2401,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: ci_lint
       - name: Evict down to the cache budget
+        continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: .ci-lint

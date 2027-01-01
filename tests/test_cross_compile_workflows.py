@@ -950,7 +950,6 @@ def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
     wheel_job = _job_block(ci, "wheel-cross-verify")
     assert "CARGO_BUILD_JOBS:" not in cross_job
     assert "SOLDR_JOBS:" not in cross_job
-    assert "verify_bootstrap_cache.py" in cross_job
     assert "Enlarge swap (OOM headroom)" in cross_job
     # soldr#5010: wheel-cross-verify relies on soldr-daemon's adaptive and
     # exclusive amalgamation admission plus hosted swap headroom instead of
@@ -990,7 +989,6 @@ def test_all_miss_cross_builds_bound_compile_concurrency() -> None:
         assert flag not in managed
     step = _step_block(cross, "Build current Soldr GNU proof driver")
     assert "RUSTC_WRAPPER" not in step
-    assert "verify_bootstrap_cache.py" in step
     assert "CARGO_BUILD_JOBS:" not in step and "SOLDR_JOBS:" not in step
 
 

@@ -299,6 +299,7 @@ jobs:
 
       - name: Report dogfood compiler cache hits
         if: always()
+        continue-on-error: true
         shell: bash
         env:
           MATCHED_KEY: ${{ steps.dogfood-build-cache.outputs.cache-matched-key }}
@@ -349,7 +350,9 @@ jobs:
       # the save. `check_cache_budget.py --prune` keeps only the newest saved
       # generation per lockfile prefix.
       - name: Measure, prune and trim the dogfood zccache store (soldr#3398)
+        id: dogfood_trim
         if: ${{ success() && github.ref == 'refs/heads/main' && steps.seed_source.outputs.commit == github.sha && steps.dogfood-build-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
         shell: bash
         run: |
           store="$GITHUB_WORKSPACE/.soldr-dogfood/cache/zccache/daemon-state"
@@ -361,13 +364,14 @@ jobs:
             --cap-bytes 4294967296 \
             --reserve-bytes 0 \
             --soldr "$(command -v soldr)"
-          uv run --no-project --python 3.13 python .github/scripts/verify_bootstrap_cache.py --seed-store "$store"
 
       # actions/cache@v4 has no `save-if` input, so main-only saving requires
       # the restore/save split (soldr#3047). This save must stay after the
-      # zccache stop above — the cache is saved with the daemon stopped.
+      # zccache stop above — the cache is saved with the daemon stopped. The
+      # trim runs only for an exact main seed that missed its key, and does not
+      # fail the job, so its outcome alone gates the save.
       - name: Save dogfood build cache (soldr#3047)
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.seed_source.outputs.commit == github.sha && steps.dogfood-build-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.dogfood_trim.outcome == 'success' }}
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: .soldr-dogfood/cache/zccache/daemon-state

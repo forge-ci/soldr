@@ -322,7 +322,6 @@ def build_contract() -> CiWorkflowContract:
             JobGateExpectation(
                 ci_job_wire(CiJobId.SETUP_SOLDR_ACTION), smoke_gates_gate
             ),
-            JobGateExpectation(ci_job_wire(CiJobId.COOK_SIZE_GATE), smoke_gates_gate),
             JobGateExpectation(
                 ci_job_wire(CiJobId.MACOS_RECOVERY_REPLAY), when_plan(run_macos_replay)
             ),

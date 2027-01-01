@@ -52,10 +52,15 @@ The collector also checks API `total_count` against its paginated inventory and
 refuses searches at [GitHub's 1,000-result limit](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository).
 A truncated or changing inventory cannot support a budget claim.
 
-Setup Soldr Action smoke and Cook Size Gate are required full-mode jobs. They
-check out the same candidate SHA as the target matrix and no longer run on
-ordinary PR or `merge_group` events. Explicit manual smoke dispatches remain
-available; full validation seeds their base-branch caches.
+Setup Soldr Action smoke is a required full-mode job. It checks out the same
+candidate SHA as the target matrix and does not run on ordinary PR or
+`merge_group` events. Manual smoke dispatch remains available.
+
+Cache speed and size reports cannot fail a job in CI (soldr#5962). Cook size is
+measured weekly by `cook-size-gate.yml`, outside CI. Checks that protect
+correctness still block: cache attach steps, version scoping, toolchain-home
+leaks and the Windows cache round trip. `tests/test_cache_reports_cannot_block.py`
+lists both groups.
 
 The `Full coverage` job emits a `fleet-ci-coverage/v1` JSON artifact for each
 run attempt, with the candidate SHA, selected SHA, manifest SHA-256, required
@@ -127,15 +132,17 @@ fails closed when the job list cannot be read.
 
 ## Scheduled workflows
 
-Twelve workflows run on cron schedules in `.github/workflows/` (full inventory
+Fourteen workflows run on cron schedules in `.github/workflows/` (full inventory
 in [`.github/workflows/README.md`](../.github/workflows/README.md)):
 
 - **Daily / six-hourly:** `cache-budget.yml` (6-hourly cache janitor & budget),
   `ci.yml` (nightly full matrix), `macos-recovery-replay.yml` (nightly Recovery
-  replay), `benchmark-stats.yml`, `parent-cache-bench.yml`, `perf-matrix.yml`.
+  replay), `release-watchdog.yml`, `benchmark-stats.yml`,
+  `parent-cache-bench.yml`, `perf-matrix.yml`.
 - **Weekly (Mondays):** `dylint-cache-acceptance.yml`,
   `dylint-cook-acceptance.yml`, `nextest-cacheability.yml`,
-  `settings-audit.yml`, `win-gnu-smoke.yml`, `published-dylint-smoke.yml`.
+  `settings-audit.yml`, `win-gnu-smoke.yml`, `cook-size-gate.yml`,
+  `published-dylint-smoke.yml`.
 
 Check scheduled streaks during Stop-the-Line pre-flight (`AGENTS.md`): a
 repeating red schedule is an active pipeline defect, not background noise.

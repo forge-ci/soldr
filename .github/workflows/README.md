@@ -47,11 +47,10 @@ GitHub Actions workflow definitions for `forge-ci/soldr`.
   **`_ci-cross-build-linux.yml`**, **`_ci-target-run.yml`** — Reusable
   `workflow_call` templates for per-platform builds, bootstrap fixtures,
   Linux cross-builds, and target archive execution.
-- **`setup-soldr-action.yml`** & **`cook-size-gate.yml`** — Reusable dogfood
-  smoke and cook-size gate workflows called from `ci.yml` in full mode and
-  available via manual dispatch.
+- **`setup-soldr-action.yml`** — Reusable dogfood smoke workflow called from
+  `ci.yml` in full mode and available via manual dispatch.
 
-## Scheduled Workflows (13)
+## Scheduled Workflows (14)
 
 | Workflow | Cron (UTC) | Purpose |
 |---|---|---|
@@ -67,6 +66,7 @@ GitHub Actions workflow definitions for `forge-ci/soldr`.
 | `nextest-cacheability.yml` | `0 6 * * 1` | Weekly Nextest test-harness cacheability verification |
 | `settings-audit.yml` | `17 6 * * 1` | Weekly live repository settings & ruleset audit |
 | `win-gnu-smoke.yml` | `31 7 * * 1` | Weekly Windows GNU cross/smoke check |
+| `cook-size-gate.yml` | `43 8 * * 1` | Weekly `soldr cook` output size measurement (also manual dispatch) |
 | `published-dylint-smoke.yml` | `17 9 * * 1` | Weekly published-wheel Dylint smoke test |
 
 ## Manual & Diagnostic Workflows

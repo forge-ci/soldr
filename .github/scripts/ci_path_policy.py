@@ -435,7 +435,6 @@ SMOKE_GATE_EXACT_PATHS: frozenset[str] = frozenset(
         "install.sh",
         "action.yml",
         ".github/workflows/setup-soldr-action.yml",
-        ".github/workflows/cook-size-gate.yml",
     }
 )
 

@@ -297,7 +297,6 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         "cancel-superseded",
         "queue-cache-janitor",
         "setup-soldr-action",
-        "cook-size-gate",
         "macos-recovery-replay",
         # soldr#3276 §6: reld dogfooding evidence jobs. Informational only
         # (not in `full-coverage`'s `needs:`), so they carry their own gate.
@@ -648,23 +647,23 @@ def test_full_overrides_platform_and_wheel_path_policies() -> None:
     ).run
 
 
-def test_expensive_smokes_run_only_on_smoke_gates_or_full_mode_on_candidate_sha() -> (
+def test_expensive_smoke_runs_only_on_smoke_gates_or_full_mode_on_candidate_sha() -> (
     None
 ):
-    for name in ("setup-soldr-action", "cook-size-gate"):
-        job = _job(name)
-        assert "needs: [ci-mode, build-linux-x64]" in job
-        assert "fromJSON(needs.ci-mode.outputs.plan).run_smoke_gates" in job
-        assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" not in job
-        assert "source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}" in job
-        workflow = (ROOT / ".github" / "workflows" / f"{name}.yml").read_text()
-        triggers = workflow.split("on:\n", 1)[1].split("permissions:", 1)[0]
-        assert "  push:" not in triggers
-        assert "  workflow_call:" in triggers
-        assert "source_ref:" in triggers
-        assert "ref: ${{ inputs.source_ref || github.sha }}" in workflow
-        assert name in COVERAGE.EXTRA_REQUIRED
-        assert name in _job("full-coverage").split("needs: ", 1)[1].split("\n", 1)[0]
+    name = "setup-soldr-action"
+    job = _job(name)
+    assert "needs: [ci-mode, build-linux-x64]" in job
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_smoke_gates" in job
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" not in job
+    assert "source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}" in job
+    workflow = (ROOT / ".github" / "workflows" / f"{name}.yml").read_text()
+    triggers = workflow.split("on:\n", 1)[1].split("permissions:", 1)[0]
+    assert "  push:" not in triggers
+    assert "  workflow_call:" in triggers
+    assert "source_ref:" in triggers
+    assert "ref: ${{ inputs.source_ref || github.sha }}" in workflow
+    assert name in COVERAGE.EXTRA_REQUIRED
+    assert name in _job("full-coverage").split("needs: ", 1)[1].split("\n", 1)[0]
 
 
 def test_full_mode_overrides_documentation_only_skip() -> None:
@@ -910,10 +909,9 @@ def test_one_selector_is_portable_to_every_fleet_identity(
     ) == MODE.ModeSelection(MODE.CiMode.MINIMAL, SHA)
 
 
-@pytest.mark.parametrize("job", ["setup-soldr-action", "cook-size-gate"])
-def test_full_smokes_receive_no_repository_secrets(job) -> None:
+def test_full_smoke_receives_no_repository_secrets() -> None:
     """Full validation runs untrusted candidates with only the read-only token."""
-    assert "secrets:" not in _job(job)
+    assert "secrets:" not in _job("setup-soldr-action")
 
 
 def test_merge_queue_selects_minimal_mode_on_exact_group_identity():

@@ -128,7 +128,6 @@ class CiJobId(Enum):
     RELD_DOGFOOD_PROOF_LINUX = "reld-dogfood-proof-linux"
     RELD_LIVE_FETCH_WINDOWS_X64 = "reld-live-fetch-windows-x64"
     SETUP_SOLDR_ACTION = "setup-soldr-action"
-    COOK_SIZE_GATE = "cook-size-gate"
     MACOS_RECOVERY_REPLAY = "macos-recovery-replay"
     FULL_COVERAGE = "full-coverage"
     CI_SUMMARY = "ci-summary"
@@ -763,7 +762,6 @@ _JOB_DISPLAY_NAMES: dict[CiJobId | LegacyCiJobId, str] = {
     CiJobId.RELD_DOGFOOD_PROOF_LINUX: "reld dogfood proof (linux x64)",
     CiJobId.RELD_LIVE_FETCH_WINDOWS_X64: "reld live fetch (windows x64)",
     CiJobId.SETUP_SOLDR_ACTION: "Setup soldr action smoke",
-    CiJobId.COOK_SIZE_GATE: "Cook size gate",
     CiJobId.MACOS_RECOVERY_REPLAY: "macOS Recovery replay",
     CiJobId.FULL_COVERAGE: "Full coverage",
     CiJobId.CI_SUMMARY: "CI summary",
@@ -878,7 +876,6 @@ _JOB_PREREQUISITES: dict[CiJobId, tuple[CiJobId | LegacyCiJobId, ...]] = {
         CiJobId.E2E_WINDOWS_X64_BUILD,
     ),
     CiJobId.SETUP_SOLDR_ACTION: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
-    CiJobId.COOK_SIZE_GATE: (CiJobId.CI_MODE, CiJobId.BUILD_LINUX_X64),
     CiJobId.MACOS_RECOVERY_REPLAY: (CiJobId.CI_MODE,),
     CiJobId.FULL_COVERAGE: (
         CiJobId.CI_MODE,

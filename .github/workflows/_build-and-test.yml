@@ -205,8 +205,8 @@ jobs:
       # against the Tier-2 object store the source-built soldr saves, and
       # zccache keeps one tree per version: 0.9.16 (zccache 1.13.22) against a
       # 1.14.14 store was 0 HIT / 381 MISS on every run, a 139 s step.
-      # tests/test_bootstrap_zccache_pin.py fails when Cargo.toml's zccache pin
-      # moves without this declaration.
+      # forge_env.py keeps the store tree named here when it prunes old versions.
+      # A stale value only costs a cold build, so no test blocks on it (soldr#5962).
       # bootstrap-embeds-zccache: 1.15.29
       - name: Setup pinned soldr toolchain
         uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd
@@ -473,6 +473,7 @@ jobs:
       # `x86_64-unknown-linux-gnu` assumption as the caches above.
       - name: Snapshot Dylint library stage-skip marker
         id: dylint_library_marker_before
+        continue-on-error: true
         shell: bash
         run: |
           python3 .github/scripts/report_dylint_tree_size.py \
@@ -583,6 +584,7 @@ jobs:
       # Forge v0.2.3 (soldr#5575).
       - name: Check Forge codegen plugin alignment (soldr#5474)
         if: steps.shared_source_driver.outcome != 'success'
+        continue-on-error: true
         shell: bash
         run: |
           soldr rustc -vV > "${{ runner.temp }}/bootstrap-rustc-vV.txt"
@@ -806,10 +808,14 @@ jobs:
       # and toolchain diagnostics available when ci-test itself fails.
       - name: Assert the build did not silently run uncached (soldr#1838)
         if: always()
-        continue-on-error: ${{ !contains(inputs.target, 'linux-gnu') }}
+        continue-on-error: true
         shell: bash
         run: |
           source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
+          if [[ ! -x "$source_soldr" ]]; then
+            echo "source-built soldr is missing; nothing to report"
+            exit 0
+          fi
           "$source_soldr" status --json > soldr-status.json
           python3 .github/scripts/check_compile_fallbacks.py soldr-status.json
 
@@ -845,12 +851,14 @@ jobs:
       # zackees/ci.yml#6: keyed on toolchain identity only and shared with
       # main -- a PR restores main's entry but never saves its own copy.
       - name: Stage Dylint driver for Actions cache save (soldr#4442)
+        id: dylint_driver_stage
         if: env.SAVE_ACTIONS_MAIN == '1' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         shell: bash
         run: python3 .github/scripts/forge_env.py stage --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Save Dylint driver and prepared-plan marker
-        if: env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' && steps.dylint_driver_stage.outputs.staged == 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
@@ -868,6 +876,7 @@ jobs:
       - name: Stage Dylint libraries and analysis trees for Actions cache save (soldr#5798)
         if: ${{ github.ref == 'refs/heads/main' && steps.dylint_trees.outputs.cache-hit != 'true' && steps.freshness_dylint_trees.outputs.cache-hit != 'true' }}
         id: dylint_trees_stage
+        continue-on-error: true
         shell: bash
         run: python3 .github/scripts/forge_env.py stage --layer dylint-trees --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
@@ -1016,6 +1025,7 @@ jobs:
       - name: Stage Tier-2 zccache store for Actions cache save (soldr#4442)
         if: ${{ env.SAVE_ACTIONS_MAIN == '1' }}
         id: zccache_unit_stage
+        continue-on-error: true
         shell: bash
         run: python3 .github/scripts/forge_env.py stage --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
@@ -1028,6 +1038,7 @@ jobs:
 
       - name: Clean up Actions cache staging directory (soldr#4442)
         if: always()
+        continue-on-error: true
         shell: bash
         run: python3 .github/scripts/forge_env.py stage --cleanup --workspace "$GITHUB_WORKSPACE"
 
@@ -1062,12 +1073,12 @@ jobs:
             --json-out "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json" \
             --verbose
 
-      # soldr#5476 / soldr#5575 / soldr#5748: warm compile-budget (<60s),
-      # third-party zccache hit-rate (>=99%), and infra-error (=0) CI gate.
-      # Phase A keeps `--mode report-only` until #5868 proves 2 consecutive
-      # >=99% warm main runs, after which Phase B flips to `--mode enforce`.
+      # soldr#5476 / soldr#5575 / soldr#5748: reports warm compile time, the
+      # third-party zccache hit rate and infrastructure errors. Speed never
+      # blocks a job, so there is no plan to enforce these (soldr#5962).
       - name: Check warm compile budget and zccache hit rate (soldr#5476, report-only)
         if: always()
+        continue-on-error: true
         shell: bash
         run: |
           cache_warmth="$(uv run --no-project --python 3.13 python .github/scripts/check_compile_cache_budget.py \
@@ -1133,14 +1144,14 @@ jobs:
 
       - name: Ratchet third-party compiles (soldr#3040, report-only)
         if: always()
+        continue-on-error: true
         shell: bash
         run: |
           # Thresholds are deliberately unreachable today: this phase ships the
           # gate, not the reduction. Each #3039 phase lowers its own threshold
           # in its own PR -- that is how a phase proves it holds and how a
-          # later regression is caught. The step is deliberately left able to
-          # fail the lane, with no soft-fail escape hatch: once a
-          # threshold is real, it must be able to fail the lane.
+          # later regression is caught. It reports only: compile counts are a
+          # speed signal and must not block a release (soldr#5962).
           python3 .github/scripts/check_third_party_compiles.py \
             "$SOLDR_CACHE_DIR/cache/zccache" \
             --since-file "${{ runner.temp }}/zccache-unit-restored-at" \

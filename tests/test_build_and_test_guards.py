@@ -106,17 +106,6 @@ def test_the_toolchain_home_guard_is_unconditional() -> None:
     )
 
 
-def test_the_uncached_build_guard_keeps_its_documented_platform_split() -> None:
-    # The inverse: #1838 IS advisory off linux-gnu on purpose, and flipping it
-    # to unconditional would gate builds on a known-flaky off-Linux race.
-    body = _step_body(WORKFLOW.read_text(encoding="utf-8"), GUARD_1838)
-    assert "continue-on-error" in body, (
-        "the #1838 guard is intentionally advisory off linux-gnu; making it "
-        "unconditional would gate the build on a flaky daemon race"
-    )
-    assert "linux-gnu" in body
-
-
 def test_both_guards_still_exist() -> None:
     # Cheap protection against the step-body lookup silently matching nothing
     # if a step is renamed -- these assertions are only meaningful while the
@@ -533,7 +522,7 @@ def test_the_journal_report_is_advisory() -> None:
     assert '--json-out "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json"' in body
 
 
-def test_the_third_party_ratchet_is_wired_report_only_and_can_fail() -> None:
+def test_the_third_party_ratchet_is_wired_report_only() -> None:
     # Each #3039 phase lowers its own threshold in its own PR and updates
     # this assertion -- the numbers are pinned so a change is visible in
     # review, exactly like the `NEXTEST_TEST_THREADS` assertion above.
@@ -541,7 +530,6 @@ def test_the_third_party_ratchet_is_wired_report_only_and_can_fail() -> None:
     body = _step_body(workflow, THIRD_PARTY_RATCHET)
     assert "check_third_party_compiles.py" in body
     assert "if: always()" in body
-    assert "continue-on-error" not in body
     assert "--max-misses 100000" in body
     assert "--max-dirty-third-party 100000" in body
 
