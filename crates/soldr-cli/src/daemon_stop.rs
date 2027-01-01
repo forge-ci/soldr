@@ -138,19 +138,21 @@ fn finish(
 ) -> Result<(), SoldrError> {
     if let Some(compiles @ 1..) = in_flight {
         if !force {
-            return Err(SoldrError::Other(format!(
-                "soldr-daemon: not stopped: pid {pid} is still draining {compiles} compile(s). \
-                 Run `soldr daemon stop --force` to end it now"
-            )));
+            return Err(SoldrError::CommandTimedOut {
+                message: format!(
+                    "soldr-daemon: not stopped: pid {pid} is still draining {compiles} \
+                     compile(s). Run `soldr daemon stop --force` to end it now"
+                ),
+            });
         }
     }
     if terminate(pid, identity) {
         println!("soldr-daemon: stopped (pid {pid} did not exit by itself and was terminated)");
         Ok(())
     } else {
-        Err(SoldrError::Other(format!(
-            "soldr-daemon: not stopped: pid {pid} survived termination"
-        )))
+        Err(SoldrError::CommandTimedOut {
+            message: format!("soldr-daemon: not stopped: pid {pid} survived termination"),
+        })
     }
 }
 
