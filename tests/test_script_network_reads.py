@@ -320,6 +320,8 @@ def test_the_mirror_probe_asks_once(
 def _use_server(server: FaultServer, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
     monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    # These scripts read the clock themselves; a slow machine spends no budget.
+    monkeypatch.setattr(time, "monotonic", lambda: 0.0)
 
 
 @pytest.mark.parametrize("fault", [Fault.RESET, Reply(http_status=502)])

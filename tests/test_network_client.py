@@ -204,14 +204,19 @@ def test_retry_after_is_honoured_in_both_forms() -> None:
     assert server.hits[MIRROR] == 1 and server.waits == [20.0]
 
 
-def test_githubs_primary_rate_limit_waits_for_its_reset_time() -> None:
-    def limited(reset_in: float) -> Reply:
+def test_githubs_primary_rate_limit_waits_for_its_reset_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = int(time.time())
+    monkeypatch.setattr(time, "time", lambda: now)
+
+    def limited(reset_in: int) -> Reply:
         return Reply(
             http_status=403,
             headers=HttpHeaders(
                 {
                     "X-RateLimit-Remaining": "0",
-                    "X-RateLimit-Reset": str(int(time.time() + reset_in)),
+                    "X-RateLimit-Reset": str(now + reset_in),
                 }
             ),
         )
@@ -219,7 +224,7 @@ def test_githubs_primary_rate_limit_waits_for_its_reset_time() -> None:
     script = {URL: [limited(30), Reply(b"ok")], MIRROR: [limited(3000)]}
     with FaultServer(script) as server:
         assert server.client().fetch(URL).body == b"ok"
-        assert len(server.waits) == 1 and 20 < server.waits[0] <= 30
+        assert server.waits == [30.0]
         with pytest.raises(NetworkFailure) as raised:
             server.client().fetch(MIRROR)
     assert raised.value.kind is NetworkFailureKind.RATE_LIMITED

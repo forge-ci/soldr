@@ -822,7 +822,7 @@ def test_live_lookup_is_bound_to_base_repo_and_requests_fresh_data(monkeypatch) 
         == "https://api.github.com/repos/o/r/collaborators/writer/permission"
     )
     assert request.get_header("Cache-control") == "no-cache"
-    assert 19 < timeout <= 20
+    assert timeout == 20
     assert MODE.lookup_author_permission(event, "different/repo", "test-token") is None
     assert len(requests) == 2
 

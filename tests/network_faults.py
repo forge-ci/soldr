@@ -66,6 +66,11 @@ class Script(dict[str, list[Action]]):
 HALF_BODY = b"half of the body"
 
 
+def _stopped_clock() -> float:
+    """Retry budgets are spent by the scripted waits, never by a slow machine."""
+    return 0.0
+
+
 def _abort(connection: socket.socket) -> None:
     """Close with a zero linger time, which makes the kernel send RST."""
     connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -182,6 +187,7 @@ class FaultServer:
         return HttpClient(
             transport=self.transport,
             sleep=self.waits.append,
+            monotonic=_stopped_clock,
             jitter=lambda: 1.0,
             log=self.log.append,
         )
@@ -255,7 +261,9 @@ def canned_client(
             )
         return _CannedResponse(result)
 
-    return HttpClient(transport=answer, sleep=lambda _seconds: None)
+    return HttpClient(
+        transport=answer, sleep=lambda _seconds: None, monotonic=_stopped_clock
+    )
 
 
 def canned_failure(result: Reply | Exception) -> NetworkFailure:
