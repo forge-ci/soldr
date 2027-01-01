@@ -27,6 +27,7 @@ def _deps_with(runner, *, run_checks=None, run_one=None):
         source_soldr=real.source_soldr,
         changed_paths=real.changed_paths,
         select_checks=real.select_checks,
+        combine_checks=real.combine_checks,
         run_checks=real.run_checks if run_checks is None else run_checks,
         run_one=real.run_one if run_one is None else run_one,
         declared_targets=real.declared_targets,

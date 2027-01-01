@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     import push_rust_lint_host as host_readings
     from push_rust_lint_deps import (
         ChangedPaths,
+        CombineChecks,
         DeclaredTargets,
         DylintConcurrency,
         HostProbe,
@@ -42,6 +43,7 @@ def _deps(
     source_soldr: SourceSoldr | None = None,
     changed_paths: ChangedPaths | None = None,
     select_checks: SelectChecks | None = None,
+    combine_checks: CombineChecks | None = None,
     run_checks: RunChecks | None = None,
     declared_targets: DeclaredTargets | None = None,
     cpu_count: HostProbe | None = None,
@@ -56,6 +58,9 @@ def _deps(
         source_soldr=base.source_soldr if source_soldr is None else source_soldr,
         changed_paths=base.changed_paths if changed_paths is None else changed_paths,
         select_checks=base.select_checks if select_checks is None else select_checks,
+        combine_checks=(
+            base.combine_checks if combine_checks is None else combine_checks
+        ),
         run_checks=base.run_checks if run_checks is None else run_checks,
         run_one=base.run_one,
         declared_targets=(

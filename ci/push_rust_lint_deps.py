@@ -1,11 +1,12 @@
 """Typed collaborators of `ci/push_rust_lint.py`: Protocols and `RustLintDeps` only.
 
 This module has no behaviour and no runtime imports from the project. The data
-types the Protocols mention (`RustLintCheck`, `SelectedChecks`, `RustLintScope`,
-`RustLintResult`) stay in `ci/push_rust_lint.py`, because that file is an
-attested Rust input named in five attestation lists. Moving them here would let
-a later change to lint scope pass as "Rust unchanged". The imports below are
-type-only, so there is no runtime cycle.
+types the Protocols mention stay in `ci/push_rust_lint_checks.py`
+(`RustLintCheck`) and `ci/push_rust_lint.py` (`SelectedChecks`, `RustLintScope`,
+`RustLintResult`), because both files are attested Rust inputs named in five
+attestation lists. Moving them here would let a later change to lint scope pass
+as "Rust unchanged". The imports below are type-only, so there is no runtime
+cycle.
 """
 
 # pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
@@ -21,12 +22,8 @@ from typing import IO, TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from crate_graph import BaseRefConfig
-    from push_rust_lint import (
-        RustLintCheck,
-        RustLintResult,
-        RustLintScope,
-        SelectedChecks,
-    )
+    from push_rust_lint import RustLintResult, RustLintScope, SelectedChecks
+    from push_rust_lint_checks import RustLintCheck
 
 
 class SourceSoldr(Protocol):
@@ -56,6 +53,14 @@ class SelectChecks(Protocol):
         *,
         lint_scope: RustLintScope | None = None,
     ) -> SelectedChecks: ...
+
+
+class CombineChecks(Protocol):
+    """`combine_checks`: join each Clippy/Dylint pair that one compile can serve."""
+
+    def __call__(
+        self, checks: tuple[RustLintCheck, ...], host: str, root: Path, /
+    ) -> tuple[RustLintCheck, ...]: ...
 
 
 class RunChecks(Protocol):
@@ -134,6 +139,7 @@ class RustLintDeps:
     source_soldr: SourceSoldr
     changed_paths: ChangedPaths
     select_checks: SelectChecks
+    combine_checks: CombineChecks
     run_checks: RunChecks
     run_one: RunOne
     declared_targets: DeclaredTargets

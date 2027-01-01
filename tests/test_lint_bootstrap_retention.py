@@ -237,6 +237,7 @@ def test_run_rust_lint_holds_its_root_and_prunes_siblings(
         source_soldr=fake_source_soldr,
         changed_paths=no_changed_paths,
         select_checks=fake_select_checks,
+        combine_checks=real.combine_checks,
         run_checks=run_checks,
         run_one=real.run_one,
         declared_targets=real.declared_targets,

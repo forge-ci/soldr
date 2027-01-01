@@ -1227,6 +1227,7 @@ def default_deps() -> RustLintDeps:
         source_soldr=_source_soldr,
         changed_paths=changed_paths,
         select_checks=select_checks,
+        combine_checks=combine_checks,
         run_checks=_run_checks,
         run_one=_run_one,
         declared_targets=_declared_targets,
@@ -1284,7 +1285,7 @@ async def run_rust_lint_async(
     if not plan.checks:
         return 0
     # Last, so a skipped Dylint pass cannot take its Clippy pass with it.
-    checks = combine_checks(plan.checks, host, ROOT)
+    checks = active.combine_checks(plan.checks, host, ROOT)
     base_target_dir = Path(
         _env.get(EnvKey.CARGO_TARGET_DIR, "").strip() or "target"
     ).resolve()

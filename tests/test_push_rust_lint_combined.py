@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import shlex
+import subprocess
 import threading
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
-from conftest import load_script_module
+from conftest import fake_tool_transport, load_script_module
+
+if TYPE_CHECKING:
+    from _tools import AsyncInvocationPlan
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "x86_64-unknown-linux-gnu"
@@ -180,11 +185,8 @@ def test_combined_checks_keep_the_longest_first(runner: Any, tmp_path: Path) -> 
 def test_failure_proves_neither_and_takes_a_dylint_slot(
     runner: Any,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    import subprocess
-
     checks = _selected(runner, PLATFORM_CHANGE)
     combined = runner.combine_checks(checks, HOST, _repo(tmp_path, on=True))
     batch = next(check for check in combined if check.batch_targets)
@@ -194,15 +196,37 @@ def test_failure_proves_neither_and_takes_a_dylint_slot(
         assert not slot.acquire(blocking=False), "a combined check is a Dylint check"
         return subprocess.CompletedProcess(command, 101)
 
-    monkeypatch.setattr(runner.subprocess, "run", run)
+    deps = replace(runner.default_deps(), process_run=run)
     cancelled = threading.Event()
     result = runner._run_one(
-        batch, HOST, tmp_path, 2, {}, cancelled, threading.Lock(), dylint_sem=slot
+        batch,
+        HOST,
+        tmp_path,
+        2,
+        {},
+        cancelled,
+        threading.Lock(),
+        dylint_sem=slot,
+        deps=deps,
     )
     assert result.returncode == 101
     assert cancelled.is_set()
     members = ", ".join(batch.batch_targets)
     assert f"Clippy+dylint unproven: {members}" in capsys.readouterr().out
+
+
+def _fake_soldr(monkeypatch: pytest.MonkeyPatch, patch: int | None) -> None:
+    """An installed soldr 0.9.`patch` on HOST, or none when `patch` is None."""
+
+    def answer(plan: AsyncInvocationPlan) -> subprocess.CompletedProcess[str]:
+        argv = list(plan.argv)
+        if argv == ["soldr", "rustc", "-vV"]:
+            return subprocess.CompletedProcess(argv, 0, f"host: {HOST}\n", "")
+        if argv == ["soldr", "--version"] and patch is not None:
+            return subprocess.CompletedProcess(argv, 0, f"soldr 0.9.{patch}\n", "")
+        return subprocess.CompletedProcess(argv, 1, "", f"unexpected: {argv}")
+
+    fake_tool_transport(monkeypatch, "soldr", answer)
 
 
 @pytest.mark.parametrize(("patch", "expected"), [(71, True), (72, False), (None, True)])
@@ -213,10 +237,7 @@ def test_an_installed_soldr_without_the_option_is_replaced(
     patch: int | None,
     expected: bool,
 ) -> None:
-    async def installed() -> Any:
-        return None if patch is None else runner.SoldrVersion(0, 9, patch)
-
-    monkeypatch.setattr(runner, "installed_soldr_version", installed)
+    _fake_soldr(monkeypatch, patch)
     checks = _selected(runner, CLI_CHANGE)
     combined = runner.combine_checks(checks, HOST, _repo(tmp_path, on=True))
     host_only = tuple(check for check in combined if check.target == HOST)
@@ -231,27 +252,23 @@ def test_run_rust_lint_combines_after_selection(
     checks = _selected(runner, PLATFORM_CHANGE)
     repo = _repo(tmp_path, on=True)
 
-    async def no_source(*_args: object) -> bool:
-        return False
+    async def no_source(_host: str, _target_dir: Path) -> Path:
+        pytest.fail("soldr 0.9.72 runs the combined checks itself")
 
-    async def host_version(_self: object) -> Any:
-        return type("Version", (), {"host": HOST})()
+    async def changed(_root: Path, **_kwargs: object) -> list[str]:
+        return ["crates/soldr-daemon/src/server.rs"]
 
-    async def changed(*_args: object) -> list[str]:
-        return PLATFORM_CHANGE
-
-    monkeypatch.chdir(repo)
-    monkeypatch.setattr(runner, "ROOT", repo)
-    monkeypatch.setattr(runner.AsyncSoldrClient, "rustc_verbose_version", host_version)
-    monkeypatch.setattr(runner, "_resolve_changed_paths_async", changed)
-    monkeypatch.setattr(runner, "needs_source_soldr", no_source)
-    monkeypatch.setattr(
-        runner,
-        "select_checks",
-        lambda *_args, **_kwargs: runner.SelectedChecks(checks, None, 0),
+    _fake_soldr(monkeypatch, 72)
+    deps = replace(
+        runner.default_deps(),
+        source_soldr=no_source,
+        changed_paths=changed,
+        declared_targets=lambda _manifest: [],
+        select_checks=lambda *_args, **_kwargs: runner.SelectedChecks(checks, None, 0),
+        combine_checks=lambda checks, host, _root: runner.combine_checks(
+            checks, host, repo
+        ),
+        run_checks=lambda checks, _host, _deps: ran.extend(checks) or 0,
     )
-    monkeypatch.setattr(
-        runner, "_run_checks", lambda checks, _host: ran.extend(checks) or 0
-    )
-    assert asyncio.run(runner.run_rust_lint_async([])) == 0
+    assert asyncio.run(runner.run_rust_lint_async([], deps)) == 0
     assert len(ran) * 2 == len(checks)
