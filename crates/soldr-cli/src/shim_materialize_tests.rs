@@ -793,7 +793,9 @@ fn temp_names_of_dead_publishers_are_swept_after_the_grace_period() {
     let target = tmp.path().join("clang");
     // No process can have this pid.
     let dead = tmp.path().join("clang.tmp.2147483646-1-0");
-    let live = tmp.path().join(format!("clang.tmp.{}-1-0", std::process::id()));
+    let live = tmp
+        .path()
+        .join(format!("clang.tmp.{}-1-0", std::process::id()));
     let unparsed = tmp.path().join("clang.tmp.notes");
     for path in [&dead, &live, &unparsed] {
         std::fs::write(path, b"soldr").unwrap();
