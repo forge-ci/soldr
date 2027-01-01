@@ -1,4 +1,11 @@
-"""Guard the shared nightly for Soldr builds, releases, Clippy and Dylint (#5935)."""
+"""Guard the shared nightly for Soldr builds, releases, Clippy and Dylint (#5935).
+
+The tree-wide scans (soldr#5953) read every tracked file except ``_vender/``
+(synced from upstream) and test data (``tests/`` and ``test_*`` files). A
+``FROM rust:<version>`` base image is not a pin: it only bootstraps rustup, and
+the repository's ``rust-toolchain.toml`` selects the compiler. A floating
+``stable`` names no version, so it is not a pin either.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +13,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from soldr._process import run_captured
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
 CHANNEL = re.compile(r'^\s*channel\s*=\s*"([^"]+)"', re.MULTILINE)
 DATED_NIGHTLY = re.compile(r"^nightly-\d{4}-\d{2}-\d{2}$")
 
@@ -26,6 +36,30 @@ DYNAMIC_SCRIPT_PINS = {
     ".github/scripts/native_release_build.py": "TOOLCHAIN",
     ".github/scripts/build_release_wheel.py": "SOLDR_TOOLCHAIN",
 }
+
+
+# An exact compiler: a patch release or a dated nightly.
+EXACT = r"(?:1\.\d+\.\d+|nightly-\d{4}-\d{2}-\d{2})"
+
+# Ways a script, Dockerfile or workflow selects a compiler by exact version.
+SELECTORS = re.compile(
+    rf"""(?:rustup\s+default\s+
+          |--default-toolchain[\s=]+
+          |toolchain\s+install\s+
+          |--toolchain[\s=]+
+          |channel\s*=\s*\\?["']
+          |(?:cargo|rustc|"car""go")\s+\+
+        )({EXACT})""",
+    re.VERBOSE,
+)
+
+# `dylint_linting = "..."`, `{ version = "..." }` forms included.
+DYLINT_DEPENDENCY = re.compile(
+    r'^(dylint_[a-z_]+)\s*=\s*(?:\{[^}]*?\bversion\s*=\s*)?"([^"]+)"', re.MULTILINE
+)
+LOCKED_PACKAGE = re.compile(
+    r'^name = "(dylint_[a-z_]+)"\nversion = "([^"]+)"', re.MULTILINE
+)
 
 
 @dataclass(frozen=True)
@@ -132,3 +166,103 @@ def test_soldr_maturin_task_uses_the_root_pin():
     )
     assert match
     assert match.group(1) == root_pin()
+
+
+def tracked_files() -> list[str]:
+    out = run_captured(
+        ["git", "ls-files", "-z"],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return [
+        rel
+        for rel in out.split("\0")
+        if rel
+        and not rel.startswith(("_vender/", "tests/"))
+        and "/tests/" not in rel
+        and not Path(rel).name.startswith("test_")
+    ]
+
+
+def read(rel: str) -> str:
+    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+
+
+def toolchain_files() -> list[str]:
+    return [
+        rel
+        for rel in tracked_files()
+        if Path(rel).name in ("rust-toolchain", "rust-toolchain.toml")
+    ]
+
+
+def selector_files() -> list[str]:
+    return [
+        rel
+        for rel in tracked_files()
+        if rel.endswith((".yml", ".yaml", ".sh", ".py", ".ps1"))
+        or "Dockerfile" in Path(rel).name
+    ]
+
+
+def pinned_dylint() -> str:
+    from conftest import load_script_module
+
+    guard = load_script_module(
+        REPO_ROOT / ".github" / "scripts" / "check_dylint_driver_assets.py",
+        "pin_check_dylint_assets",
+    )
+    return guard.pinned_dylint_version(read(guard.KNOWN_TOOLS_RELATIVE))
+
+
+def test_the_tree_scans_find_the_files_they_guard():
+    assert {
+        "rust-toolchain.toml",
+        "dylints/soldr_dylints/rust-toolchain.toml",
+        "bench/dylint_fixture/rust-toolchain.toml",
+    } <= set(toolchain_files())
+    assert "docker/cook-shared-cache/Dockerfile" in selector_files()
+    assert DYLINT_DEPENDENCY.search(read("ci/fixtures/dylint-cache/lint/Cargo.toml"))
+    assert LOCKED_PACKAGE.search(read("bench/dylint_fixture/Cargo.lock"))
+
+
+def test_every_toolchain_file_uses_the_root_pin():
+    pin = root_pin()
+    stale = [
+        f"{rel}: {channel_of(REPO_ROOT / rel)}"
+        for rel in toolchain_files()
+        if channel_of(REPO_ROOT / rel) != pin
+    ]
+    assert not stale, f"toolchain files differ from {pin}:\n" + "\n".join(stale)
+
+
+def test_every_exact_toolchain_selector_uses_the_root_pin():
+    pin = root_pin()
+    stale = [
+        f"{rel}:{lineno}: {match.group(1)}"
+        for rel in selector_files()
+        for lineno, line in enumerate(read(rel).splitlines(), 1)
+        for match in SELECTORS.finditer(line)
+        if not line.lstrip().startswith("#") and match.group(1) != pin
+    ]
+    assert not stale, f"compiler selections differ from {pin}:\n" + "\n".join(stale)
+
+
+def test_every_dylint_crate_pin_uses_the_managed_dylint_version():
+    version = pinned_dylint()
+    stale: list[str] = []
+    for rel in tracked_files():
+        if Path(rel).name == "Cargo.toml":
+            pattern, expected = DYLINT_DEPENDENCY, f"={version}"
+        elif Path(rel).name == "Cargo.lock":
+            pattern, expected = LOCKED_PACKAGE, version
+        else:
+            continue
+        stale += [
+            f"{rel}: {match.group(1)} {match.group(2)} (want {expected})"
+            for match in pattern.finditer(read(rel))
+            if match.group(2) != expected
+        ]
+    assert not stale, "Dylint crate pins differ:\n" + "\n".join(stale)
