@@ -741,8 +741,9 @@ fn accept_loops_survive_descriptor_exhaustion() {
         "daemon::session_endpoint::tests::accept_loops_survive_descriptor_exhaustion",
         isolated.path(),
     ) {
-        assert!(
-            child.status.success(),
+        assert_eq!(
+            child.exit_code,
+            0,
             "{}{}",
             String::from_utf8_lossy(&child.stdout),
             String::from_utf8_lossy(&child.stderr)

@@ -122,16 +122,21 @@ pub(crate) mod tests {
     pub(crate) fn in_own_process(
         test: &str,
         dir: &std::path::Path,
-    ) -> Option<std::process::Output> {
+    ) -> Option<running_process::RunOutput> {
         if std::path::Path::new(CHILD_MARKER).exists() {
             return None;
         }
         std::fs::write(dir.join(CHILD_MARKER), b"").expect("write child marker");
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        command
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
-            .current_dir(dir)
-            .output()
-            .expect("run the test in its own process");
+            .current_dir(dir);
+        let output = running_process::run_std_command_bounded(
+            command,
+            Some(Duration::from_secs(120)),
+            1024 * 1024,
+        )
+        .expect("run the test in its own process");
         Some(output)
     }
 
@@ -182,8 +187,8 @@ pub(crate) mod tests {
             panic!("the process outlived its listener");
         };
         assert_eq!(
-            child.status.code(),
-            Some(ENDPOINT_LOST_EXIT_CODE),
+            child.exit_code,
+            ENDPOINT_LOST_EXIT_CODE,
             "{}{}",
             String::from_utf8_lossy(&child.stdout),
             String::from_utf8_lossy(&child.stderr)
