@@ -20,6 +20,7 @@
 pub mod cli;
 pub mod context;
 pub mod crates;
+mod external;
 pub mod gate;
 pub mod key;
 pub mod policy;
@@ -27,6 +28,8 @@ pub mod profiles;
 pub mod record;
 pub mod store;
 
+#[cfg(test)]
+mod external_tests;
 #[cfg(test)]
 mod tests;
 

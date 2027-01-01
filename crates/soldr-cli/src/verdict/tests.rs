@@ -366,18 +366,18 @@ fn store_round_trips_and_gc_keeps_newest() {
     );
 }
 
-struct FixtureRepo {
+pub(super) struct FixtureRepo {
     _env_lock: std::sync::MutexGuard<'static, ()>,
     dir: kernal_api::fs::TemporaryDirectory,
 }
 
 impl FixtureRepo {
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.dir.path()
     }
 }
 
-fn git_commit_all(root: &Path, msg: &str) {
+pub(super) fn git_commit_all(root: &Path, msg: &str) {
     crate::cli_runtime::drive_sync(
         crate::git_fixture::Fixture(root).commit(msg),
         crate::platform::wait::PROBE,
@@ -385,7 +385,7 @@ fn git_commit_all(root: &Path, msg: &str) {
     .expect("drive git fixture");
 }
 
-fn write_file(root: &Path, rel: &str, contents: &str) {
+pub(super) fn write_file(root: &Path, rel: &str, contents: &str) {
     let path = root.join(rel);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -393,7 +393,7 @@ fn write_file(root: &Path, rel: &str, contents: &str) {
     std::fs::write(path, contents).unwrap();
 }
 
-fn fixture_repo() -> FixtureRepo {
+pub(super) fn fixture_repo() -> FixtureRepo {
     let _env_lock = crate::TEST_PROCESS_ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -422,7 +422,7 @@ fn fixture_repo() -> FixtureRepo {
     FixtureRepo { _env_lock, dir }
 }
 
-fn key_in(root: &Path, args: &str) -> Result<String, String> {
+pub(super) fn key_in(root: &Path, args: &str) -> Result<String, String> {
     crate::cli_runtime::drive_sync(Context::discover(root), crate::platform::wait::PROBE)
         .expect("discover runtime")
         .and_then(|ctx| ctx.derive(&argv(args), root))

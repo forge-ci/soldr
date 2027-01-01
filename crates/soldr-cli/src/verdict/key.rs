@@ -168,6 +168,8 @@ struct Selection {
     package_roots: Vec<String>,
     include: PatternSet,
     exclude: PatternSet,
+    /// Files outside the package roots that the sources read.
+    external: super::external::External,
 }
 
 impl Selection {
@@ -182,18 +184,32 @@ impl Selection {
                 .copied()
                 .chain(profile.inputs.iter().map(String::as_str)),
         )?;
-        Ok(Self {
+        let mut selection = Self {
             package_roots: package_roots(snapshot),
             include,
             exclude: globset(&config.exclude)?,
-        })
+            external: super::external::External::default(),
+        };
+        let external = super::external::External::scan(
+            snapshot,
+            &selection.package_roots,
+            snapshot
+                .tracked
+                .keys()
+                .chain(snapshot.dirty.keys())
+                .filter(|path| path.ends_with(".rs") && selection.selects(path)),
+        )?;
+        selection.external = external;
+        Ok(selection)
     }
 
     fn selects(&self, path: &str) -> bool {
         if self.exclude.is_match(path) {
             return false;
         }
-        self.include.is_match(path) || self.package_roots.iter().any(|root| under(path, root))
+        self.include.is_match(path)
+            || self.package_roots.iter().any(|root| under(path, root))
+            || self.external.contains(path)
     }
 }
 
