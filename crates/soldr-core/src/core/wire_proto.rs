@@ -521,6 +521,57 @@ pub struct WireStatusInfo {
     /// `BuildRootLease`. `None` from an image that predates the field.
     #[prost(bool, optional, tag = "17")]
     pub has_active_build_lease: Option<bool>,
+    /// Open and leaked handles. `None` from an image that predates the field
+    /// (unknown, never clean).
+    #[prost(message, optional, boxed, tag = "18")]
+    pub handles: Option<Box<WireHandleReport>>,
+}
+
+/// Open handles of one service process. The broker sends the same type as
+/// JSON, under `handles` in its admin status.
+#[derive(Clone, PartialEq, Eq, Message, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct WireHandleReport {
+    /// `None` where the host cannot count them.
+    #[prost(uint64, optional, tag = "1")]
+    pub open: Option<u64>,
+    /// `None` where the host has no such limit.
+    #[prost(uint64, optional, tag = "2")]
+    pub soft_limit: Option<u64>,
+    /// Leaks the process has confirmed itself (two minutes old or more).
+    #[prost(uint32, tag = "3")]
+    pub leaked: u32,
+    /// Whether this host can tell that a peer has closed its end. When false,
+    /// `suspects` covers idle sessions only.
+    #[prost(bool, tag = "4")]
+    pub sees_closed_peers: bool,
+    /// Handles that are leaked if they stay like this. Most are just closing,
+    /// so a reader compares two replies.
+    #[prost(message, repeated, tag = "5")]
+    pub suspects: Vec<WireHandleSuspect>,
+}
+
+/// Why a handle looks leaked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, prost::Enumeration)]
+#[repr(i32)]
+pub enum WireSuspectKind {
+    Unspecified = 0,
+    /// A socket that is still open although its peer closed.
+    ClosedSocket = 1,
+    /// A daemon session that has not received a request.
+    IdleSession = 2,
+}
+
+/// The fields only identify a handle between two replies of one process.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Message, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct WireHandleSuspect {
+    #[prost(enumeration = "WireSuspectKind", tag = "1")]
+    pub kind: i32,
+    #[prost(uint64, tag = "2")]
+    pub slot: u64,
+    #[prost(uint64, tag = "3")]
+    pub object: u64,
 }
 
 #[derive(Clone, PartialEq, Message)]

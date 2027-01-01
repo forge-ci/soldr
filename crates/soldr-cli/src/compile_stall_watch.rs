@@ -353,6 +353,7 @@ mod tests {
             package_version: None,
             active_resident_leases: Some(0),
             has_active_build_lease: Some(false),
+            handles: None,
         }
     }
     #[test]

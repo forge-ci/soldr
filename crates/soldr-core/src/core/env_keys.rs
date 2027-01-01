@@ -713,6 +713,7 @@ env_keys! {
     SoldrTestForceWorkspaceTrampoline = "SOLDR_TEST_FORCE_WORKSPACE_TRAMPOLINE": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FORCE_WORKSPACE_TRAMPOLINE` (tests and child plumbing).";
     SoldrTestFreeDiskBytes = "SOLDR_TEST_FREE_DISK_BYTES": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FREE_DISK_BYTES` (tests and child plumbing).";
     SoldrTestGo = "SOLDR_TEST_GO": String, owned, internal, "Soldr internal variable `SOLDR_TEST_GO` (tests and child plumbing).";
+    SoldrTestHandleLeakSweepMs = "SOLDR_TEST_HANDLE_LEAK_SWEEP_MS": String, owned, internal, "Soldr internal variable `SOLDR_TEST_HANDLE_LEAK_SWEEP_MS` (tests and child plumbing).";
     SoldrTestInstallerExplicitCeilingSecs = "SOLDR_TEST_INSTALLER_EXPLICIT_CEILING_SECS": String, owned, internal, "Soldr internal variable `SOLDR_TEST_INSTALLER_EXPLICIT_CEILING_SECS` (tests and child plumbing).";
     SoldrTestIsolated = "SOLDR_TEST_ISOLATED": String, owned, internal, "Soldr internal variable `SOLDR_TEST_ISOLATED` (tests and child plumbing).";
     SoldrTestIssue4763DeletedCwdChild = "SOLDR_TEST_ISSUE_4763_DELETED_CWD_CHILD": String, owned, internal, "Child fixture variable `SOLDR_TEST_ISSUE_4763_DELETED_CWD_CHILD`.";

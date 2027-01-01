@@ -20,6 +20,36 @@ fn reported_pkg_version(info: &StatusInfo) -> &str {
         .unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
+fn print_admission(a: &crate::core::wire::proto::WireAdmissionProgress, compile_jobs: u32) {
+    println!(
+        "  queued: {} (oldest waited {}s)",
+        a.queued, a.oldest_wait_secs
+    );
+    if let Some(adaptive) = &a.adaptive {
+        println!("  running: {} compiler requests (host admitted)", a.running);
+        print_adaptive(adaptive);
+    } else {
+        println!(
+            "  running: {} of {} slots (host admitted)",
+            a.running, compile_jobs
+        );
+        println!(
+            "  weighted: {} waiting, {} running, slots held {} of {} \
+             (grants: {} weighted, {} full-width)",
+            a.weighted_waiting,
+            a.weighted_running,
+            a.slots_held,
+            compile_jobs,
+            a.weighted_grants,
+            a.full_width_grants
+        );
+    }
+    println!(
+        "  completions in last minute: {}",
+        a.completions_last_minute
+    );
+}
+
 /// Print the status block in whichever form was asked for.
 pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
     // Cook-index aggregate stats (issue #576). Older daemons would emit
@@ -69,35 +99,13 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
         Some(count) => println!("  in-flight compiles: {count}"),
         None => println!("  in-flight compiles: unknown (daemon does not report it)"),
     }
-    if let Some(a) = &info.admission {
-        println!(
-            "  queued: {} (oldest waited {}s)",
-            a.queued, a.oldest_wait_secs
-        );
-        if let Some(adaptive) = &a.adaptive {
-            println!("  running: {} compiler requests (host admitted)", a.running);
-            print_adaptive(adaptive);
-        } else {
-            println!(
-                "  running: {} of {} slots (host admitted)",
-                a.running, info.compile_jobs
-            );
-            println!(
-                "  weighted: {} waiting, {} running, slots held {} of {} \
-                 (grants: {} weighted, {} full-width)",
-                a.weighted_waiting,
-                a.weighted_running,
-                a.slots_held,
-                info.compile_jobs,
-                a.weighted_grants,
-                a.full_width_grants
-            );
-        }
-        println!(
-            "  completions in last minute: {}",
-            a.completions_last_minute
-        );
+    if let Some(admission) = &info.admission {
+        print_admission(admission, info.compile_jobs);
     }
+    println!(
+        "  {}",
+        crate::broker_handles::status_line(info.handles.as_deref())
+    );
     println!(
         "  pkg version: {} (this cli: {})",
         claimed_pkg,
@@ -154,6 +162,7 @@ fn render_json(
         "request_count": info.request_count,
         "in_flight_compiles": info.in_flight_compiles,
         "admission": info.admission,
+        "handles": info.handles.as_deref().map(crate::broker_handles::status_json),
         "compile_jobs": {
             "daemon": info.compile_jobs,
             "daemon_source": info.compile_jobs_source,
@@ -264,6 +273,7 @@ mod tests {
             package_version: package_version.map(str::to_string),
             active_resident_leases: None,
             has_active_build_lease: None,
+            handles: None,
         }
     }
 

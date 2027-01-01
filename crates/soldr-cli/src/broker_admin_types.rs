@@ -87,6 +87,9 @@ pub(crate) struct BrokerAdminSnapshot {
     pub(crate) broker_pid: Option<u32>,
     #[serde(default)]
     pub(crate) backends: Vec<BrokerAdminRoute>,
+    /// Absent from a broker that predates the report: unknown, never clean.
+    #[serde(default)]
+    pub(crate) handles: Option<crate::core::wire::proto::WireHandleReport>,
 }
 
 impl BrokerAdminSnapshot {

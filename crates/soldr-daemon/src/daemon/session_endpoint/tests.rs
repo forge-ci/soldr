@@ -313,6 +313,45 @@ fn session_endpoint_answers_backend_handle_probe() {
         });
 }
 
+/// The compile service can take two minutes to start. A client that gives up in
+/// that time must not leave its socket open until then.
+#[test]
+fn a_client_that_gave_up_during_startup_is_released_at_once() {
+    use running_process::broker::protocol_v2::{session_frame, SessionFrame, SessionStart};
+
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+            let paths = SoldrPaths::with_root(temp.path().join("root"));
+            let mux = soldr_session_endpoint_mux(test_daemon_identity());
+            let (service, _never_ready) = CompileServiceReadiness::pending_without_events();
+            let start = running_process::broker::session_codec::encode_session_frame(
+                &SessionFrame {
+                    kind: Some(session_frame::Kind::Start(SessionStart::default())),
+                },
+                0,
+            )
+            .expect("encode SessionStart");
+
+            let (mut client, server) = kernal_api::rt::tokio::io::duplex(1 << 16);
+            client.write_all(&start).await.expect("send the request");
+            let served = serve_session_connection(server, &service, &paths, &mux);
+            kernal_api::rt::tokio::pin!(served);
+            let limit = std::time::Duration::from_millis(200);
+            let waiting = kernal_api::rt::tokio::time::timeout(limit, &mut served).await;
+            assert!(waiting.is_err(), "ended while the client was waiting");
+            drop(client);
+            let limit = std::time::Duration::from_secs(10);
+            kernal_api::rt::tokio::time::timeout(limit, &mut served)
+                .await
+                .expect("the session outlived its client")
+                .expect("a client that gave up is not an error");
+        });
+}
+
 /// A unique local-socket name for a test: a filesystem path under `temp` on
 /// Unix, a namespaced pipe name on Windows.
 fn unique_session_socket(temp: &kernal_api::fs::TemporaryDirectory) -> String {

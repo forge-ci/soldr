@@ -15,6 +15,17 @@ pub fn set_open_file_soft_limit(_soft: u64) -> std::io::Result<()> {
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
+/// How many handles this process has open.
+pub fn open_handle_count() -> std::io::Result<u64> {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut count = 0_u32;
+    // SAFETY: the pseudo-handle needs no closing and `count` is live and writable.
+    if unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(u64::from(count))
+}
+
 /// Another process's soft limit. This host does not report it.
 pub fn process_open_file_soft_limit(_pid: u32) -> Option<u64> {
     None

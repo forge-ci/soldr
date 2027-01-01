@@ -658,6 +658,10 @@ pub struct StatusInfo {
     /// `BuildRootLease`. Absent on legacy daemons: unknown, never idle.
     #[serde(default)]
     pub has_active_build_lease: Option<bool>,
+    /// Open and leaked handles of the daemon. Absent on legacy daemons:
+    /// unknown, never clean.
+    #[serde(default)]
+    pub handles: Option<Box<crate::core::wire::proto::WireHandleReport>>,
 }
 
 /// Canonical `compile_backend` value emitted by the daemon. The
@@ -791,6 +795,7 @@ mod tests {
             package_version: None,
             active_resident_leases: Some(0),
             has_active_build_lease: Some(false),
+            handles: None,
         };
         assert_eq!(info.cook_stats_or_zero(), CookStats::default());
     }

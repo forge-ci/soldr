@@ -273,6 +273,8 @@ where
 {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; 4096];
+    // One wait, however many probes it answers: a request or a close ends it.
+    let _idle = crate::daemon::handle_leak::IdleSession::begin();
     loop {
         match mux.poll(&buf).map_err(io::Error::other)? {
             MuxPoll::NeedMoreBytes => {
@@ -308,16 +310,21 @@ where
 /// re-read the opening SessionStart via session_codec.
 async fn serve_session_takeover<IO>(
     buf: Vec<u8>,
-    io: IO,
+    mut io: IO,
     service: &CompileServiceReadiness,
     paths: &SoldrPaths,
 ) -> io::Result<()>
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    let replay = ReplayReader::new(buf, io);
     let event_batcher = service.event_batcher.clone();
-    let service = service.wait().await?;
+    // Startup can take two minutes; a client that gave up must not wait it out.
+    let Some(service) = crate::platform::ipc::relay::until_hang_up(&mut io, service.wait()).await
+    else {
+        return Ok(());
+    };
+    let service = service?;
+    let replay = ReplayReader::new(buf, io);
     serve_session_compile(replay, &service, paths, event_batcher.as_ref()).await
 }
 

@@ -20,6 +20,9 @@ struct Fixture {
     cache: PathBuf,
     home: PathBuf,
     relay_everything: bool,
+    /// Sweep every 200 ms under a limit of `LOW_LIMIT`, so that a leak ends the
+    /// daemon within the test.
+    quick_to_exit: bool,
     _guard: common::BrokerHomeGuard,
 }
 
@@ -32,12 +35,16 @@ impl Fixture {
             cache,
             home,
             relay_everything,
+            quick_to_exit: false,
             _guard: guard,
         }
     }
 
     fn command(&self) -> Command {
-        let mut command = common::isolated_soldr_command();
+        self.configure(common::isolated_soldr_command())
+    }
+
+    fn configure(&self, mut command: Command) -> Command {
         command
             .env_key(soldr_cli::core::EnvKey::Home, &self.home)
             .env_key(soldr_cli::core::EnvKey::Userprofile, &self.home)
@@ -48,6 +55,9 @@ impl Fixture {
             // Debug builds of the broker only: relay instead of handing the
             // connection over to the daemon.
             command.env_key(soldr_cli::core::EnvKey::SoldrTestBrokerDisableHandoff, "1");
+        }
+        if self.quick_to_exit {
+            command.env_key(soldr_cli::core::EnvKey::SoldrTestHandleLeakSweepMs, "200");
         }
         command
     }
@@ -67,15 +77,116 @@ impl Fixture {
         stdout
     }
 
-    fn pid(&self, who: &str, key: &str) -> u32 {
+    fn status(&self, who: &str) -> serde_json::Value {
         let output = self.succeed(&[who, "status", "--json"]);
-        let json: serde_json::Value = output
+        output
             .lines()
             .find_map(|line| serde_json::from_str(line).ok())
             .or_else(|| serde_json::from_str(&output).ok())
-            .unwrap_or_else(|| panic!("no JSON in {who} status:\n{output}"));
+            .unwrap_or_else(|| panic!("no JSON in {who} status:\n{output}"))
+    }
+
+    fn pid(&self, who: &str, key: &str) -> u32 {
+        let json = self.status(who);
         let pid = json[key].as_u64();
-        pid.unwrap_or_else(|| panic!("no {key} in {who} status:\n{output}")) as u32
+        pid.unwrap_or_else(|| panic!("no {key} in {who} status:\n{json}")) as u32
+    }
+
+    /// Start both services with this hard limit, which they cannot raise.
+    fn start_under_limit(&self, limit: u64) {
+        let mut shell = Command::new("sh");
+        common::scrub_outer_soldr_env(&mut shell);
+        let output = self
+            .configure(shell)
+            .args([
+                "-c",
+                &format!("ulimit -n {limit} && exec \"$0\" daemon start"),
+            ])
+            .arg(common::soldr_bin())
+            .output()
+            .expect("run soldr daemon start");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// `soldr broker leaks`: its exit status and all it printed.
+    fn leaks(&self, grace_secs: &str) -> (Option<i32>, String) {
+        let output = self
+            .command()
+            .args(["broker", "leaks", "--grace-secs", grace_secs])
+            .output()
+            .expect("run soldr broker leaks");
+        let text =
+            [output.stdout, output.stderr].map(|text| String::from_utf8_lossy(&text).into_owned());
+        (output.status.code(), text.concat())
+    }
+
+    fn assert_no_leaks(&self) {
+        let (code, text) = self.leaks("10");
+        assert_eq!(code, Some(0), "{text}");
+        for service in ["soldr broker pid", "soldr-daemon pid"] {
+            assert!(text.contains(service), "{service} was not checked:\n{text}");
+        }
+    }
+
+    /// Connect to the daemon's session endpoint and never send a request, as a
+    /// broker does that leaked its side of a relay.
+    fn idle_sessions(&self, count: usize) -> Vec<impl Sized> {
+        let broker = self.status("broker");
+        let endpoint = broker["backends"][0]["backend_pipe"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no daemon route in broker status:\n{broker}"));
+        let budget = Duration::from_secs(10);
+        (0..count)
+            .map(|_| {
+                soldr_platform::ipc::connect::connect_unix(Path::new(endpoint), budget, budget)
+                    .expect("connect to the daemon")
+            })
+            .collect()
+    }
+
+    /// Put a `rustc` in place that runs `script` for the crates named
+    /// `soldr_slow_*` and is the real one otherwise.
+    fn slow_rustc(&self, script: &str) -> PathBuf {
+        let directory = self.home.join("fake");
+        std::fs::create_dir_all(&directory).expect("fake toolchain directory");
+        let rustc = directory.join("rustc");
+        let real = common::rustup_which("rustc");
+        std::fs::write(
+            &rustc,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *soldr_slow_crate*) {script} ;;\nesac\nexec '{real}' \"$@\"\n"
+            ),
+        )
+        .expect("write fake rustc");
+        soldr_platform::fs::permissions::make_executable(&rustc).expect("make it executable");
+        rustc
+    }
+
+    fn slow_compile(&self, rustc: &Path, index: usize) -> Command {
+        let source = format!("a{index}.rs");
+        std::fs::write(self.home.join(&source), format!("pub fn a{index}() {{}}\n"))
+            .expect("write source");
+        let mut compile = self.command();
+        compile.arg(rustc).args([
+            "--crate-name",
+            &format!("soldr_slow_crate_{index}"),
+            "--crate-type",
+            "lib",
+            &source,
+        ]);
+        compile
+    }
+}
+
+fn wait_until(what: &str, seconds: u64, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} did not happen");
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -147,6 +258,7 @@ fn route_probes_leave_no_sockets_behind() {
         fixture.succeed(&["daemon", "start"]);
     }
     watched.assert_released("route probes");
+    fixture.assert_no_leaks();
 }
 
 #[test]
@@ -169,46 +281,106 @@ fn kill_compile_clients(label: &str, relay_everything: bool) {
     let fixture = Fixture::new(label, relay_everything);
     let started = fixture.home.join("started");
     std::fs::create_dir_all(&started).expect("marker directory");
-    let fake = fixture.home.join("fake");
-    std::fs::create_dir_all(&fake).expect("fake toolchain directory");
-    let rustc = fake.join("rustc");
-    let real = common::rustup_which("rustc");
-    std::fs::write(
-        &rustc,
-        format!(
-            "#!/bin/sh\ncase \"$*\" in\n  *soldr_slow_crate*) : > '{}'/$$; exec sleep 60 ;;\nesac\n\
-             exec '{}' \"$@\"\n",
-            started.display(),
-            real
-        ),
-    )
-    .expect("write fake rustc");
-    soldr_platform::fs::permissions::make_executable(&rustc).expect("make it executable");
+    let rustc = fixture.slow_rustc(&format!(": > '{}'/$$; exec sleep 60", started.display()));
     let watched = Watched::start(&fixture);
 
     for index in 0..CLIENTS {
-        let source = format!("a{index}.rs");
-        std::fs::write(
-            fixture.home.join(&source),
-            format!("pub fn a{index}() {{}}\n"),
-        )
-        .expect("write source");
-        let mut compile = fixture.command();
-        compile.arg(&rustc).args([
-            "--crate-name",
-            &format!("soldr_slow_crate_{index}"),
-            "--crate-type",
-            "lib",
-            &source,
-        ]);
         let mut compile =
-            common::tracked_child::spawn_tracked(&mut compile).expect("spawn compile");
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while std::fs::read_dir(&started).expect("markers").count() <= index {
-            assert!(Instant::now() < deadline, "compile {index} never started");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            common::tracked_child::spawn_tracked(&mut fixture.slow_compile(&rustc, index))
+                .expect("spawn compile");
+        wait_until("the start of a compile", 60, || {
+            std::fs::read_dir(&started).expect("markers").count() > index
+        });
         compile.kill_now();
     }
     watched.assert_released("killed compile clients");
+    fixture.assert_no_leaks();
+}
+
+/// The broker holds the other end, so the kernel calls these sockets healthy.
+#[test]
+fn a_daemon_session_without_a_request_is_reported_as_a_leak() {
+    if unsupported_host() {
+        return;
+    }
+    let fixture = Fixture::new("leak-idle", false);
+    Watched::start(&fixture);
+    let idle = fixture.idle_sessions(3);
+    let (code, text) = fixture.leaks("2");
+    assert_eq!(code, Some(72), "{text}");
+    let daemon = format!(
+        "HANDLE LEAK DETECTED!!! soldr-daemon pid {}: 3 handles",
+        fixture.pid("daemon", "pid")
+    );
+    assert!(text.contains(&daemon), "{text}");
+    assert!(!text.contains("DETECTED!!! soldr broker"), "{text}");
+    drop(idle);
+    fixture.assert_no_leaks();
+}
+
+/// Far above what the services need, and low enough to leak a quarter of it.
+const LOW_LIMIT: u64 = 1024;
+
+#[test]
+fn a_daemon_that_exits_for_its_leaks_costs_a_silent_compile_one_retry() {
+    exit_during_compile("leak-exit-silent", false);
+}
+
+#[test]
+fn a_daemon_that_exits_for_its_leaks_is_named_when_a_compile_cannot_retry() {
+    exit_during_compile("leak-exit-loud", true);
+}
+
+/// Make the daemon leak a quarter of its limit while a compile runs. A compile
+/// that has printed something cannot be retried, or it would print it twice.
+fn exit_during_compile(label: &str, prints_first: bool) {
+    if unsupported_host() {
+        return;
+    }
+    let mut fixture = Fixture::new(label, false);
+    fixture.quick_to_exit = true;
+    let (started, finish) = (fixture.home.join("started"), fixture.home.join("finish"));
+    let rustc = fixture.slow_rustc(&format!(
+        "{}: > '{}'; n=0; while [ ! -e '{}' ] && [ $n -lt 900 ]; do n=$((n+1)); sleep 0.1; done",
+        if prints_first {
+            "echo warning-from-rustc >&2; "
+        } else {
+            ""
+        },
+        started.display(),
+        finish.display()
+    ));
+    fixture.start_under_limit(LOW_LIMIT);
+    let daemon = fixture.pid("daemon", "pid");
+
+    let compile = common::tracked_child::spawn_tracked(&mut fixture.slow_compile(&rustc, 0))
+        .expect("spawn compile");
+    wait_until("the start of the compile", 60, || started.exists());
+    let _leaked = fixture.idle_sessions(LOW_LIMIT as usize / 4);
+    wait_until("the exit of the daemon", 60, || {
+        !soldr_platform::process::inspect::is_alive(daemon)
+    });
+    std::fs::write(&finish, "").expect("let rustc finish");
+
+    let output = compile.wait_bounded(Duration::from_secs(60)).into_output();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if prints_first {
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("HANDLE LEAK DETECTED!!!"), "{stderr}");
+    } else {
+        assert!(output.status.success(), "{stderr}");
+        assert!(stderr.contains("retrying once"), "{stderr}");
+    }
+
+    // The next build gets a new daemon, which names the exit of the old one.
+    let next = fixture.slow_compile(&rustc, 1).output().expect("compile");
+    assert!(
+        next.status.success(),
+        "{}",
+        String::from_utf8_lossy(&next.stderr)
+    );
+    let status = fixture.status("daemon");
+    assert_ne!(status["pid"].as_u64(), Some(u64::from(daemon)));
+    assert_eq!(status["previous_exit"]["exit_code"], 72, "{status}");
+    fixture.assert_no_leaks();
 }

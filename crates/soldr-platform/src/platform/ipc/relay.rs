@@ -4,8 +4,9 @@
 //! other side depends on the host's local sockets.
 
 use kernal_api::rt::tokio;
+use std::future::Future;
 use std::io;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite};
 
 /// Relay until either side closes, then close both.
 ///
@@ -30,6 +31,24 @@ where
         received = tokio::io::copy(&mut backend_reader, &mut client_writer) => received,
     }
     .map(drop)
+}
+
+/// Run `work`, or return `None` as soon as the client hangs up.
+///
+/// For a step that does not touch the client but can take long: without this,
+/// the socket of a client that gave up stays open until the step ends. Only for
+/// a client that is waiting for a reply, because it reads from the client.
+pub async fn until_hang_up<C, F>(client: &mut C, work: F) -> Option<F::Output>
+where
+    C: AsyncRead + Unpin,
+    F: Future,
+{
+    let mut unexpected = [0_u8; 1];
+    tokio::select! {
+        biased;
+        output = work => Some(output),
+        _ = client.read(&mut unexpected) => None,
+    }
 }
 
 #[cfg(test)]

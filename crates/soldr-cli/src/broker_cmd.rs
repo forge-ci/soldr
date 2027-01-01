@@ -45,6 +45,20 @@ pub(crate) enum BrokerSubcommand {
         #[arg(long)]
         json: bool,
     },
+    /// Check the broker and its daemons for leaked handles. Prints `HANDLE
+    /// LEAK DETECTED!!!` and exits 72 when a process still holds handles that
+    /// nobody uses after the grace period. Exits 3 when a process cannot be
+    /// checked completely, and 0 when nothing leaked or nothing is running.
+    /// Other builds may use the same daemon meanwhile. Read-only: it never
+    /// starts a broker or a daemon.
+    Leaks {
+        /// How long a handle may take to close before it counts as leaked.
+        #[arg(long, default_value_t = 10)]
+        grace_secs: u64,
+        /// Emit the stable schema_version=1 JSON report instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop the running broker without stopping its daemon routes. A replacement
     /// broker re-adopts those daemons from their verified claims. With no broker
     /// bound this prints a "not running" line and exits 0.
@@ -83,6 +97,9 @@ pub(crate) fn run_broker_command(command: BrokerSubcommand) -> Result<(), SoldrE
         BrokerSubcommand::Serve => run_broker_serve(),
         BrokerSubcommand::Status { json } => run_broker_status(json),
         BrokerSubcommand::Routes { json } => run_broker_routes(json),
+        BrokerSubcommand::Leaks { grace_secs, json } => {
+            crate::broker_handles::run_broker_leaks(grace_secs, json)
+        }
         BrokerSubcommand::Stop => run_broker_stop(),
         BrokerSubcommand::Remove => run_broker_remove(),
         BrokerSubcommand::Purge { dry_run, json } => {
@@ -252,7 +269,7 @@ fn run_broker_serve() -> Result<(), SoldrError> {
 }
 
 /// Resolve the one stable endpoint shared by admin and compile sessions.
-fn broker_control_socket_path() -> Result<String, SoldrError> {
+pub(crate) fn broker_control_socket_path() -> Result<String, SoldrError> {
     crate::broker_identity::ResolvedBrokerEndpoint::resolve()
         .map(|endpoint| endpoint.bind_endpoint)
         .map_err(|error| SoldrError::Other(format!("soldr broker: {error}")))
@@ -477,7 +494,7 @@ fn stop_verified_broker(
 /// One admin STATUS round trip, parsed. `Ok(None)` means nothing is bound —
 /// every broker verb treats that as a clean, non-error outcome so scripts can
 /// probe without starting anything.
-fn broker_status_snapshot(
+pub(crate) fn broker_status_snapshot(
     socket_path: &str,
     operation: &str,
 ) -> Result<Option<BrokerAdminSnapshot>, SoldrError> {

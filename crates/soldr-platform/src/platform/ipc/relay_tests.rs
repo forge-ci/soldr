@@ -5,7 +5,7 @@ use kernal_api::ipc::raw::local_socket::{tokio::prelude::*, tokio::Stream};
 use running_process::broker::server::singleton_bind::wrap_socket_name;
 use std::future::Future;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 
 const ROUNDS: usize = 20;
 
@@ -128,5 +128,25 @@ fn relay_delivers_a_large_last_message_before_closing() {
             .await
             .expect("join")
             .expect("relay");
+    });
+}
+
+#[test]
+fn a_long_step_ends_when_the_client_hangs_up_and_not_before() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    runtime.block_on(async {
+        let (client, mut served) = socket_pair(directory.path(), "step").await;
+        assert_eq!(until_hang_up(&mut served, async { 7 }).await, Some(7));
+        let step = until_hang_up(&mut served, std::future::pending::<()>());
+        tokio::pin!(step);
+        let connected = tokio::time::timeout(Duration::from_millis(200), &mut step).await;
+        assert!(connected.is_err(), "ended while the client was connected");
+        drop(client);
+        let ended = tokio::time::timeout(Duration::from_secs(10), &mut step).await;
+        assert_eq!(ended.expect("noticed the close"), None);
     });
 }
