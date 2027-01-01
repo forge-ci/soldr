@@ -2,6 +2,7 @@
 
 mod audit_policy;
 mod canonical_profile;
+mod clippy_fold;
 mod dylint_library_marker;
 mod dylint_target_guard;
 mod execute;

@@ -2,6 +2,7 @@ use super::model::{
     CiTestPlan, CiTestStageGroup, CompilerExecutionGroup, CookDecision, DylintTargetTrees,
     Invocation, ResourceLimits, Stage, WorkspaceMetadata, PLAN_SCHEMA_VERSION,
 };
+use crate::clippy_in_dylint::{clippy_pass, ClippyPass};
 use crate::core::{SoldrError, TargetTriple};
 use std::path::{Path, PathBuf};
 
@@ -33,7 +34,7 @@ pub(crate) async fn freeze(
 }
 
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
-async fn freeze_in(
+pub(super) async fn freeze_in(
     root: &Path,
     invocation: &Invocation,
     cache_enabled: bool,
@@ -196,7 +197,16 @@ async fn freeze_in(
     if invocation.stage == Some(CiTestStageGroup::Tests) {
         compiler_execution_groups.push(group("nextest", "stable", vec!["nextest".into()]));
     }
-    let subsumed_steps = build_subsumed_steps(invocation, include_lint_stages);
+    let mut subsumed_steps = build_subsumed_steps(invocation, include_lint_stages);
+    let scope = super::canonical_profile::apply(root, invocation, &host, &target, &mut stages)?;
+    let (lint_config, _) = crate::cargo_metadata_soldr::lint_config_from(root)?;
+    if clippy_pass(&lint_config) == ClippyPass::InDylint {
+        super::clippy_fold::fold_clippy_stage(
+            &mut stages,
+            &mut compiler_execution_groups,
+            &mut subsumed_steps,
+        );
+    }
     let dylint_target_trees = match &dylint_trees {
         Some((_, libraries, analysis, tests)) => DylintTargetTrees {
             libraries: libraries.display().to_string(),
@@ -225,7 +235,7 @@ async fn freeze_in(
         no_run: invocation.no_run,
         skip_attested_lint: invocation.skip_attested_lint,
         archive_file,
-        scope: super::canonical_profile::apply(root, invocation, &host, &target, &mut stages)?,
+        scope,
         domains,
         stages,
         subsumed_steps,

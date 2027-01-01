@@ -65,6 +65,8 @@ MANDATORY_RUST_INPUTS: frozenset[str] = frozenset(
         "ci-attestations.yml",
         "ci/local_gate.py",
         "ci/push_rust_lint.py",
+        "ci/push_rust_lint_checks.py",
+        "ci/push_rust_lint_combined.py",
         "ci/rust_attestation.py",
         "ci/audit-policy-cases.json",
         "contracts/soldr-host-contract.v1.json",

@@ -58,6 +58,8 @@ fn explain_plan_with_limits(
         .current_dir(workspace_root())
         .args(["ci-test", "--explain-plan", "--format", "json"])
         .args(extra)
+        // These tests pin the two-pass DAG, whatever this repository opted into.
+        .env_key(soldr_cli::core::EnvKey::SoldrLintSeparateClippy, "1")
         .env_remove_key(soldr_cli::core::EnvKey::NextestTestThreads);
     // soldr#2885: an unset NEXTEST_TEST_THREADS is now measured from the
     // host's CPUs and memory. Pin a one-CPU, 16 GiB envelope so the frozen
@@ -647,7 +649,8 @@ fn ci_test_human_explain_plan_renders_the_same_named_domains_and_stages() {
     let mut command = isolated_soldr_command();
     command
         .current_dir(workspace_root())
-        .args(["ci-test", "--explain-plan"]);
+        .args(["ci-test", "--explain-plan"])
+        .env_key(soldr_cli::core::EnvKey::SoldrLintSeparateClippy, "1");
     configure_dylint_identity(&mut command);
     let output = command.output().expect("run human ci-test plan");
     assert!(

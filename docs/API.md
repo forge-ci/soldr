@@ -953,6 +953,11 @@ before. Steps that do not match stay separate. The step proves both the Clippy
 and the Dylint gate. `SOLDR_LINT_SEPARATE_CLIPPY=1` restores two passes for one
 run, and removing the key restores them for the repository.
 
+`--only` and `--skip` still name the two passes: `--only dylint` runs Dylint
+alone, and only passes that are both selected are combined. `soldr test` follows
+the same option: its `dylint-workspace` stage then runs Clippy too, there is no
+`clippy` stage, and Nextest compilation waits for `dylint-workspace`.
+
 Two differences from separate passes: `-D warnings` also applies to the
 repository's own lints, and Clippy sees `cfg(dylint_lib = "...")`, so an
 `allow` hidden behind it is subject to `clippy::allow_attributes`; write

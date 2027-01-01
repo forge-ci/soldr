@@ -1,3 +1,4 @@
+use super::clippy_fold::clippy_pass_of;
 use super::dylint_library_marker;
 #[cfg(test)]
 use super::execute_report::{
@@ -5,6 +6,7 @@ use super::execute_report::{
 };
 use super::model::{CiTestPlan, CiTestStageGroup, Stage};
 use super::nextest_resident_lease;
+use crate::clippy_in_dylint::ClippyPass;
 use crate::core::CommandEnvExt as _;
 use crate::core::CommandTargetEnvExt as _;
 use crate::core::SoldrError;
@@ -35,7 +37,9 @@ pub(super) use super::executor_contract::validate_policy_dependencies;
 /// three non-compiling policy checks (`cargo-deny-bans`, `cargo-audit`,
 /// `cargo-machete`) in parallel BEFORE any compiler work so manifest/advisory
 /// failures short-circuit in seconds instead of after compilation and tests.
-/// After Clippy, two chains run side by side: stable Nextest compilation ->
+/// With `clippy_in_dylint` the lint library and the combined analysis come
+/// next, and only the Dylint UI tests run beside Nextest. Otherwise,
+/// after Clippy, two chains run side by side: stable Nextest compilation ->
 /// Fresh Nextest execution, and the Dylint library -> workspace-analysis ->
 /// UI-test branch. Compiles on both sides are compiler-bearing, so the
 /// daemon's canonical shared/exclusive admission sees all of their rustc work
@@ -106,7 +110,8 @@ async fn run_plan_inner(
             message: "soldr ci-test: missing Dylint toolchain plan".into(),
         })?;
     let preparing = kernal_api::rt::tokio::spawn(prepare_dylint(dylint_plan));
-    let clippy = run_group(factory, plan, &["clippy"]).await;
+    let clippy_pass = clippy_pass_of(&plan.stages);
+    let clippy = run_separate_clippy(factory, plan, clippy_pass).await;
     let prepared = preparing
         .await
         .map_err(|error| SoldrError::InvalidConfiguration {
@@ -121,15 +126,25 @@ async fn run_plan_inner(
             message: "soldr ci-test: missing prepared Dylint toolchain plan".into(),
         })?;
     let library_decision = dylint_library_marker::decide(plan, dylint_ref)?;
+    // Nextest links nothing until Clippy is clean, wherever Clippy runs.
+    let skip_libraries = match clippy_pass {
+        ClippyPass::Separate => Some(library_decision.skip),
+        ClippyPass::InDylint => {
+            stop_on_failure!(run_combined_analysis(factory, plan, library_decision.skip).await);
+            None
+        }
+    };
     if plan.no_run {
-        eprintln!(
-            "soldr ci-test: overlapping Nextest compilation with Dylint library/workspace compilation under canonical compiler admission"
-        );
-        stop_on_failure!(run_parallel_nextest_compile_and_dylint_compile(
-            factory,
-            plan,
-            library_decision.skip
-        ));
+        if let Some(skip) = skip_libraries {
+            eprintln!(
+                "soldr ci-test: overlapping Nextest compilation with Dylint library/workspace compilation under canonical compiler admission"
+            );
+            stop_on_failure!(run_parallel_nextest_compile_and_dylint_compile(
+                factory, plan, skip
+            ));
+        } else {
+            stop_on_failure!(run_group(factory, plan, &["nextest-compile"]).await);
+        }
         dylint_library_marker::finish(&library_decision);
         let archive_file =
             plan.archive_file
@@ -155,11 +170,14 @@ async fn run_plan_inner(
         return Ok(0);
     }
     eprintln!(
-        "soldr ci-test: running Nextest compile -> execution beside the Dylint library -> workspace -> UI-test branch under canonical compiler admission"
+        "soldr ci-test: running Nextest compile -> execution beside the Dylint {} branch under canonical compiler admission",
+        match clippy_pass {
+            ClippyPass::Separate => "library -> workspace -> UI-test",
+            ClippyPass::InDylint => "UI-test",
+        }
     );
-    let (code, libraries_built) =
-        run_nextest_and_dylint_branches(factory, plan, Some(library_decision.skip))?;
-    if libraries_built {
+    let (code, libraries_built) = run_nextest_and_dylint_branches(factory, plan, skip_libraries)?;
+    if libraries_built || clippy_pass == ClippyPass::InDylint {
         dylint_library_marker::finish(&library_decision);
     }
     Ok(failure_code(code).unwrap_or(0))

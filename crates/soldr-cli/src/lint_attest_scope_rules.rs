@@ -35,6 +35,8 @@ const MANDATORY_RUST_POLICY_INPUTS: &[&str] = &[
     "ci-attestations.yml",
     "ci/local_gate.py",
     "ci/push_rust_lint.py",
+    "ci/push_rust_lint_checks.py",
+    "ci/push_rust_lint_combined.py",
     "ci/rust_attestation.py",
 ];
 

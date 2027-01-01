@@ -97,6 +97,8 @@ keep = [
   "ci/audit-policy-cases.json",
   "ci/local_gate.py",
   "ci/push_rust_lint.py",
+  "ci/push_rust_lint_checks.py",
+  "ci/push_rust_lint_combined.py",
 ]
 
 # zackees/ci.yml#190 (GATE-008, pilot #189): an attested PR head skips the

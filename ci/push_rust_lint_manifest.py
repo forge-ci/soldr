@@ -98,6 +98,7 @@ _SOURCE_SOLDR_EXACT_PATHS = frozenset(
         "crates/soldr-cli/src/blessed_build_crt.rs",
         "crates/soldr-cli/src/blessed_build_xwin.rs",
         "crates/soldr-cli/src/cli_dispatch.rs",
+        "crates/soldr-cli/src/clippy_in_dylint.rs",
         "crates/soldr-cli/src/lint_attest.rs",
         "crates/soldr-cli/src/lint_attest_plan.rs",
         "crates/soldr-cli/src/lint_cmd.rs",

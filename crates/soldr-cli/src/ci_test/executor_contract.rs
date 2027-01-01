@@ -1,8 +1,10 @@
 //! The frozen executor contract `soldr ci-test` checks before running a
 //! plan. Split out of `execute.rs` for the 1,000-line production ceiling.
 
+use super::clippy_fold::clippy_pass_of;
 use super::execute::stage_named;
 use super::model::{CiTestPlan, CiTestStageGroup, Stage};
+use crate::clippy_in_dylint::ClippyPass;
 use crate::core::SoldrError;
 
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
@@ -19,8 +21,16 @@ pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrE
         "cargo-deny-bans",
         "cargo-audit",
         "cargo-machete",
-        "clippy",
     ];
+    // Without a `clippy` stage, the Dylint analysis is the one that proves it.
+    let pass = clippy_pass_of(&plan.stages);
+    let (library_upstream, clippy_proof): (&[&str], _) = match pass {
+        ClippyPass::Separate => {
+            expected.push("clippy");
+            (&["clippy"], "clippy")
+        }
+        ClippyPass::InDylint => (&super::plan::POLICY_STAGES, "dylint-workspace"),
+    };
     expected.extend(
         plan.stages
             .iter()
@@ -73,19 +83,20 @@ pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrE
         require_dependencies(stage_named(plan, preflight)?, &[])?;
     }
     validate_policy_dependencies(&plan.stages, false)?;
-    require_dependencies(stage_named(plan, "clippy")?, &super::plan::POLICY_STAGES)?;
+    if pass == ClippyPass::Separate {
+        require_dependencies(stage_named(plan, "clippy")?, &super::plan::POLICY_STAGES)?;
+    }
     let libraries: Vec<_> = plan
         .stages
         .iter()
         .filter(|stage| stage.name.starts_with("dylint-library-"))
         .collect();
     for (index, stage) in libraries.iter().enumerate() {
-        let dependency = if index == 0 {
-            "clippy"
+        if index == 0 {
+            require_dependencies(stage, library_upstream)?;
         } else {
-            libraries[index - 1].name.as_str()
-        };
-        require_dependencies(stage, &[dependency])?;
+            require_dependencies(stage, &[libraries[index - 1].name.as_str()])?;
+        }
     }
     let last_library = libraries
         .last()
@@ -136,7 +147,7 @@ pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrE
         };
         require_dependencies(stage, &[dependency])?;
     }
-    require_dependencies(stage_named(plan, "nextest-compile")?, &["clippy"])?;
+    require_dependencies(stage_named(plan, "nextest-compile")?, &[clippy_proof])?;
     if plan.no_run {
         require_dependencies(
             stage_named(plan, "nextest-archive")?,
@@ -292,7 +303,15 @@ fn validate_stage_group_contract(
 }
 
 fn validate_lint_stage_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
-    let mut expected = vec!["rustfmt", "lint-ci", "clippy"];
+    let mut expected = vec!["rustfmt", "lint-ci"];
+    let pass = clippy_pass_of(&plan.stages);
+    let library_upstream: &[&str] = match pass {
+        ClippyPass::Separate => {
+            expected.push("clippy");
+            &["clippy"]
+        }
+        ClippyPass::InDylint => &super::plan::PREFLIGHT_STAGES,
+    };
     expected.extend(
         plan.stages
             .iter()
@@ -317,7 +336,9 @@ fn validate_lint_stage_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
     validate_prior_dependencies(plan)?;
     require_dependencies(stage_named(plan, "rustfmt")?, &[])?;
     require_dependencies(stage_named(plan, "lint-ci")?, &[])?;
-    require_dependencies(stage_named(plan, "clippy")?, &["rustfmt", "lint-ci"])?;
+    if pass == ClippyPass::Separate {
+        require_dependencies(stage_named(plan, "clippy")?, &["rustfmt", "lint-ci"])?;
+    }
     let libraries: Vec<_> = plan
         .stages
         .iter()
@@ -331,12 +352,11 @@ fn validate_lint_stage_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
         .name
         .as_str();
     for (index, stage) in libraries.iter().enumerate() {
-        let dep = if index == 0 {
-            "clippy"
+        if index == 0 {
+            require_dependencies(stage, library_upstream)?;
         } else {
-            libraries[index - 1].name.as_str()
-        };
-        require_dependencies(stage, &[dep])?;
+            require_dependencies(stage, &[libraries[index - 1].name.as_str()])?;
+        }
     }
     require_dependencies(stage_named(plan, "dylint-workspace")?, &[last_library])?;
     let ui_tests: Vec<_> = plan
