@@ -546,9 +546,7 @@ impl Capacity {
             {
                 let mut state = self.state.lock();
                 let now = Instant::now();
-                if let Some((idx, overtaken_id)) =
-                    self.pick_next_waiter_index_locked(&state, now)
-                {
+                if let Some((idx, overtaken_id)) = self.pick_next_waiter_index_locked(&state, now) {
                     if state.compile_waiters[idx].id == waiter_id {
                         if let Some(permit) =
                             self.try_acquire_locked(&mut state, demand, false, &session_key)

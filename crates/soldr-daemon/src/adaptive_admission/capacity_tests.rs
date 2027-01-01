@@ -717,11 +717,7 @@ async fn measure_synthetic_backlog() {
             _ => 4,
         };
         // 20 to 200 ms, and every 97th compile takes 2 s.
-        let run = Duration::from_millis(if i % 97 == 0 {
-            2000
-        } else {
-            20 + i * 37 % 181
-        });
+        let run = Duration::from_millis(if i % 97 == 0 { 2000 } else { 20 + i * 37 % 181 });
         kernal_api::rt::tokio::spawn(async move {
             let queued = Instant::now();
             let mut ticket = WaiterTicket::with_age(Duration::from_secs(20), 0);
