@@ -292,15 +292,6 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Install native musl build tools
-        if: matrix.is_musl
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools mold cmake perl
-          musl-gcc --version
-
       - name: Probe forge environment
         id: forge
         shell: bash
@@ -331,6 +322,18 @@ jobs:
           solo-toolchain-cache: false
           prebuild-deps: none
           zccache-seed-strict: false
+
+      # After setup-soldr on purpose: musl-tools installs the musl loader, which
+      # makes setup-soldr pick a musl soldr. Development builds have none, so it
+      # fell back to the last stable release, which could not parse Cargo.toml.
+      - name: Install native musl build tools
+        if: matrix.is_musl
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools mold cmake perl
+          musl-gcc --version
 
       - name: Select persistent release cache domain
         shell: bash
@@ -824,6 +827,7 @@ jobs:
       - route
       - prepare
       - full_ci_gate
+      - build
     if: ${{ fromJSON(needs.prepare.outputs.plan).run_build_sdist }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 45
@@ -872,6 +876,15 @@ jobs:
         shell: bash
         run: uv run --no-project --python 3.13 .github/scripts/build_release_sdist.py build --out dist --version "${{ needs.prepare.outputs.version }}"
 
+      # PyPI does not have this version yet, so the isolated build would take
+      # the previous release, which cannot always parse the new Cargo.toml.
+      # Offer the wheel this run built: what users get once it is published.
+      - name: Download the built wheel as the PEP 517 backend
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: pypi-soldr-x86_64-unknown-linux-gnu
+          path: sdist-backend
+
       - name: Smoke source install from sdist in a clean venv
         shell: bash
         # soldr#4757: the isolated build environment runs soldr from PyPI, which
@@ -880,6 +893,7 @@ jobs:
         env:
           SOLDR_CACHE_DIR: ${{ runner.temp }}/sdist-smoke-soldr
           ZCCACHE_CACHE_DIR: ${{ runner.temp }}/sdist-smoke-soldr/cache/zccache
+          UV_FIND_LINKS: ${{ github.workspace }}/sdist-backend
         run: uv run --no-project --python 3.13 .github/scripts/build_release_sdist.py smoke --dist dist --version "${{ needs.prepare.outputs.version }}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

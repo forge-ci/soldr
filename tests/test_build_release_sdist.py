@@ -210,6 +210,28 @@ def test_release_workflow_and_docs_wire_sdist_end_to_end() -> None:
     assert "source fallback" in release_doc.lower()
 
 
+def test_release_builds_never_start_from_an_older_soldr() -> None:
+    """v0.9.71's release failed twice because 0.9.70 could not parse Cargo.toml."""
+    jobs = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(
+            encoding="utf-8"
+        )
+    )["jobs"]
+
+    build = [step.get("name", "") for step in jobs["build"]["steps"]]
+    assert build.index("Install pinned Soldr and prepare target environment") < (
+        build.index("Install native musl build tools")
+    ), "the musl loader makes setup-soldr pick a musl soldr, which dev builds lack"
+
+    sdist = jobs["build_sdist"]
+    assert "build" in sdist["needs"]
+    steps = {step.get("name", ""): step for step in sdist["steps"]}
+    backend = steps["Download the built wheel as the PEP 517 backend"]["with"]
+    assert backend["name"] == "pypi-soldr-x86_64-unknown-linux-gnu"
+    smoke = steps["Smoke source install from sdist in a clean venv"]
+    assert smoke["env"]["UV_FIND_LINKS"].endswith("/" + backend["path"])
+
+
 def test_sdist_smoke_step_builds_in_its_own_soldr_root() -> None:
     """soldr#4757: the smoke builds with soldr from PyPI, a fresh machine's one.
 
