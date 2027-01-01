@@ -94,10 +94,8 @@ def test_cli_writes_manifest_and_candidate_bound_report(
     manifest.write_text(json.dumps(contract()))
     report = tmp_path / "reports" / "coverage.json"
     monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(states()))
-    monkeypatch.setattr(
-        "sys.argv",
+    assert COVERAGE.main(
         [
-            "coverage",
             "--contract",
             str(manifest),
             "--expected-sha",
@@ -106,9 +104,8 @@ def test_cli_writes_manifest_and_candidate_bound_report(
             selected_sha,
             "--report",
             str(report),
-        ],
-    )
-    assert COVERAGE.main() == (0 if passed else 1)
+        ]
+    ) == (0 if passed else 1)
     result = json.loads(report.read_text())
     assert result["schema"] == "fleet-ci-coverage/v1"
     assert (
@@ -126,11 +123,8 @@ def test_cli_cannot_report_green_without_candidate_identity(tmp_path, monkeypatc
     manifest.write_text(json.dumps(contract()))
     report = tmp_path / "coverage.json"
     monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(states()))
-    monkeypatch.setattr(
-        "sys.argv", ["coverage", "--contract", str(manifest), "--report", str(report)]
-    )
     with pytest.raises(ValueError, match="both candidate SHAs"):
-        COVERAGE.main()
+        COVERAGE.main(["--contract", str(manifest), "--report", str(report)])
     assert not report.exists()
 
 
@@ -196,9 +190,8 @@ def test_portable_schema_version_requires_integer_one(version):
 def test_default_contract_report_requires_candidate_identity(tmp_path, monkeypatch):
     report = tmp_path / "coverage.json"
     monkeypatch.setenv("CI_NEEDS_JSON", "{}")
-    monkeypatch.setattr("sys.argv", ["coverage", "--report", str(report)])
     with pytest.raises(ValueError, match="both candidate SHAs"):
-        COVERAGE.main()
+        COVERAGE.main(["--report", str(report)])
     assert not report.exists()
 
 
@@ -238,25 +231,25 @@ def test_cli_pull_request_carrying_ci_full_fails_closed(
     manifest.write_text(json.dumps(contract()))
     report = tmp_path / "reports" / "coverage.json"
     monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(states()))
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "coverage",
-            "--contract",
-            str(manifest),
-            "--expected-sha",
-            SHA,
-            "--selected-sha",
-            SHA,
-            "--report",
-            str(report),
-            "--event-name",
-            "pull_request",
-            "--pr-labels-json",
-            pr_labels_json,
-        ],
+    assert (
+        COVERAGE.main(
+            [
+                "--contract",
+                str(manifest),
+                "--expected-sha",
+                SHA,
+                "--selected-sha",
+                SHA,
+                "--report",
+                str(report),
+                "--event-name",
+                "pull_request",
+                "--pr-labels-json",
+                pr_labels_json,
+            ]
+        )
+        == 1
     )
-    assert COVERAGE.main() == 1
     out = capsys.readouterr().out
     result = json.loads(report.read_text())
     assert result["success"] is False
@@ -279,10 +272,31 @@ def test_cli_event_name_allows_non_banned_pr_and_dispatch_and_rejects_bad_json(
         ("workflow_dispatch", json.dumps(["ci-full"])),
         ("schedule", ""),
     ):
-        monkeypatch.setattr(
-            "sys.argv",
+        assert (
+            COVERAGE.main(
+                [
+                    "--contract",
+                    str(manifest),
+                    "--expected-sha",
+                    SHA,
+                    "--selected-sha",
+                    SHA,
+                    "--report",
+                    str(report),
+                    "--event-name",
+                    event_name,
+                    "--pr-labels-json",
+                    labels_json,
+                ]
+            )
+            == 0
+        )
+        assert json.loads(report.read_text())["success"] is True
+
+    # Malformed JSON on pull_request must fail closed rather than silently pass.
+    assert (
+        COVERAGE.main(
             [
-                "coverage",
                 "--contract",
                 str(manifest),
                 "--expected-sha",
@@ -292,32 +306,11 @@ def test_cli_event_name_allows_non_banned_pr_and_dispatch_and_rejects_bad_json(
                 "--report",
                 str(report),
                 "--event-name",
-                event_name,
+                "pull_request",
                 "--pr-labels-json",
-                labels_json,
-            ],
+                "{not-json",
+            ]
         )
-        assert COVERAGE.main() == 0
-        assert json.loads(report.read_text())["success"] is True
-
-    # Malformed JSON on pull_request must fail closed rather than silently pass.
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "coverage",
-            "--contract",
-            str(manifest),
-            "--expected-sha",
-            SHA,
-            "--selected-sha",
-            SHA,
-            "--report",
-            str(report),
-            "--event-name",
-            "pull_request",
-            "--pr-labels-json",
-            "{not-json",
-        ],
+        == 1
     )
-    assert COVERAGE.main() == 1
     assert json.loads(report.read_text())["success"] is False

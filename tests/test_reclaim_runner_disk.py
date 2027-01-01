@@ -2,9 +2,12 @@
 
 import importlib.util
 import os
+import shutil
 import sys
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -32,10 +35,19 @@ _SPEC.loader.exec_module(reclaim)
 
 
 def test_refuses_off_github_hosted(tmp_path):
+    removed: list[str] = []
     with mock.patch.dict(reclaim.os.environ, {"GITHUB_ACTIONS": ""}, clear=True):
-        with mock.patch.object(reclaim, "remove_dir") as rm:
-            assert reclaim.main(["--volume", str(tmp_path)]) == 2
-            rm.assert_not_called()
+        code = reclaim.main(["--volume", str(tmp_path)], remove=removed.append)
+    assert code == 2
+    assert removed == []
+
+
+def test_free_gib_reports_disk_usage_in_gib(tmp_path):
+    # Every other test fakes free_gib, so this is the only check of its unit.
+    # 0.5 GiB absorbs writes by other processes. A byte or MiB mix-up is far
+    # outside it; GB for GiB (about 7%) is caught once the disk has ~7 GiB free.
+    expected = shutil.disk_usage(tmp_path).free / reclaim.GIB
+    assert reclaim.free_gib(tmp_path) == pytest.approx(expected, abs=0.5)
 
 
 def test_refuses_self_hosted():
@@ -44,7 +56,6 @@ def test_refuses_self_hosted():
 
 
 def _run(tmp_path, free_after_gib):
-    usage = mock.Mock(free=int(free_after_gib * reclaim.GIB))
     # Keep PATH: main() runs `du`, and a cleared environment falls back to
     # os.defpath (/bin:/usr/bin), which has no du on non-FHS hosts (NixOS).
     env = {
@@ -67,25 +78,23 @@ def _run(tmp_path, free_after_gib):
             elapsed_secs=0.01,
         )
 
-    with (
-        mock.patch.dict(reclaim.os.environ, env, clear=True),
-        mock.patch.object(reclaim.sys, "platform", "linux"),
-        mock.patch.object(reclaim.shutil, "disk_usage", return_value=usage),
-        mock.patch.object(reclaim, "remove_dir") as rm,
-        mock.patch.object(
-            reclaim,
-            "_make_binary_host_client",
-            return_value=AsyncBinaryHostClient(transport=fake_transport),
-        ),
-    ):
-        code = reclaim.main(["--volume", str(tmp_path), "--require-gib", "20"])
-    return code, rm
+    # Deletion is a recording fake: no test may remove real directories.
+    removed: list[str] = []
+    with mock.patch.dict(reclaim.os.environ, env, clear=True):
+        code = reclaim.main(
+            ["--volume", str(tmp_path), "--require-gib", "20"],
+            platform="linux",
+            disk_free_gib=lambda _path: free_after_gib,
+            remove=removed.append,
+            make_client=lambda: AsyncBinaryHostClient(transport=fake_transport),
+        )
+    return code, removed
 
 
 def test_removes_every_listed_dir_and_passes(tmp_path):
-    code, rm = _run(tmp_path, 40)
+    code, removed = _run(tmp_path, 40)
     assert code == 0
-    assert [c.args[0] for c in rm.call_args_list] == list(reclaim.RECLAIM_DIRS)
+    assert removed == list(reclaim.RECLAIM_DIRS)
 
 
 def test_fails_loudly_below_floor(tmp_path, capsys):

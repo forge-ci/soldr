@@ -39,26 +39,17 @@
   ".github/scripts/test_fetch_catalogued_nextest.py": {
     "mock.patch": 1
   },
-  ".github/scripts/test_glibc_container_smoke.py": {
-    "monkeypatch.setattr": 6
-  },
   ".github/scripts/test_measure_libgit2_cost.py": {
     "hasattr": 1
   },
   ".github/scripts/test_toolchain_asset_query.py": {
     "mock.patch": 7
   },
-  ".github/scripts/test_verify_glibc_baseline.py": {
-    "monkeypatch.setattr": 5
-  },
   ".github/scripts/test_verify_wheel_glibc.py": {
     "monkeypatch.setattr": 2
   },
   ".github/scripts/test_windows_e2e_policy.py": {
     "monkeypatch.setattr": 2
-  },
-  ".github/scripts/test_windows_msvc_cache_roundtrip.py": {
-    "monkeypatch.setattr": 5
   },
   ".github/scripts/toolchain_asset_query.py": {
     "getattr": 2
@@ -133,9 +124,6 @@
     "hasattr": 1,
     "monkeypatch.setattr": 2
   },
-  "tests/test_check_zccache_feature_graph.py": {
-    "mock.patch": 6
-  },
   "tests/test_ci_and_autorelease_workflow_dsl.py": {
     "getattr": 1
   },
@@ -179,9 +167,6 @@
   "tests/test_fleet_bench.py": {
     "monkeypatch.setattr": 4
   },
-  "tests/test_fleet_coverage.py": {
-    "monkeypatch.setattr": 6
-  },
   "tests/test_forge_artifact_transfer.py": {
     "getattr": 1,
     "monkeypatch.setattr": 28
@@ -191,9 +176,6 @@
   },
   "tests/test_forge_route.py": {
     "monkeypatch.setattr": 2
-  },
-  "tests/test_hosted_dylint.py": {
-    "monkeypatch.setattr": 6
   },
   "tests/test_indirect_launch_ratchet.py": {
     "mock.patch": 1
@@ -268,9 +250,6 @@
   },
   "tests/test_python_test_attestation.py": {
     "monkeypatch.setattr": 9
-  },
-  "tests/test_reclaim_runner_disk.py": {
-    "mock.patch": 5
   },
   "tests/test_reld_live_fetch_probe.py": {
     "monkeypatch.setattr": 1

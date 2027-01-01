@@ -117,61 +117,70 @@ def test_wording_drift_falls_back_rather_than_reporting_clean(mod):
 # --- the ratchet decision -------------------------------------------------
 
 
-def _run(mod, monkeypatch, output: str, code: int, ceiling: str) -> int:
-    monkeypatch.setattr(mod, "_readelf_versions", lambda binary: (code, output))
-    return mod.main(["--max-glibc", ceiling, "fake-binary"])
+def _run(mod, output: str, code: int, ceiling: str) -> int:
+    return mod.main(
+        ["--max-glibc", ceiling, "fake-binary"],
+        readelf=lambda binary: mod.ReadelfResult(code, output),
+    )
 
 
-def test_binary_at_the_ceiling_passes(mod, monkeypatch):
-    assert _run(mod, monkeypatch, REAL_OUTPUT, 0, "2.39") == 0
+def test_binary_at_the_ceiling_passes(mod):
+    assert _run(mod, REAL_OUTPUT, 0, "2.39") == 0
 
 
-def test_binary_above_the_ceiling_fails(mod, monkeypatch):
-    assert _run(mod, monkeypatch, REAL_OUTPUT, 0, "2.17") == 1
+def test_binary_above_the_ceiling_fails(mod):
+    assert _run(mod, REAL_OUTPUT, 0, "2.17") == 1
 
 
-def test_binary_below_the_ceiling_passes(mod, monkeypatch):
-    assert _run(mod, monkeypatch, REAL_OUTPUT, 0, "2.40") == 0
+def test_binary_below_the_ceiling_passes(mod):
+    assert _run(mod, REAL_OUTPUT, 0, "2.40") == 0
 
 
-def test_the_default_ceiling_is_the_rfc_target(mod, monkeypatch):
+def test_the_default_ceiling_is_the_rfc_target(mod):
     # Default 2.17, so anyone running the script by hand is told the truth
     # even though CI passes the current measured floor.
-    monkeypatch.setattr(mod, "_readelf_versions", lambda binary: (0, REAL_OUTPUT))
-    assert mod.main(["fake-binary"]) == 1
+    assert (
+        mod.main(
+            ["fake-binary"], readelf=lambda binary: mod.ReadelfResult(0, REAL_OUTPUT)
+        )
+        == 1
+    )
 
 
-def test_a_static_binary_passes_any_ceiling(mod, monkeypatch):
-    assert _run(mod, monkeypatch, STATIC_OUTPUT, 0, "2.17") == 0
+def test_a_static_binary_passes_any_ceiling(mod):
+    assert _run(mod, STATIC_OUTPUT, 0, "2.17") == 0
 
 
-def test_an_unreadable_binary_fails_rather_than_passes(mod, monkeypatch):
+def test_an_unreadable_binary_fails_rather_than_passes(mod):
     # readelf exiting non-zero means we learned nothing. "Cannot verify" must
     # never be reported as "verified" -- that is the wrong-reason pass that
     # verify_static_link had to be fixed for.
-    assert _run(mod, monkeypatch, "readelf: Error: No such file", 1, "2.17") == 1
+    assert _run(mod, "readelf: Error: No such file", 1, "2.17") == 1
 
 
-def test_a_missing_readelf_fails_rather_than_passes(mod, monkeypatch):
+def test_a_missing_readelf_fails_rather_than_passes(mod):
     def boom(binary):
         raise FileNotFoundError("readelf not found on PATH")
 
-    monkeypatch.setattr(mod, "_readelf_versions", boom)
-    assert mod.main(["--max-glibc", "2.17", "fake-binary"]) == 1
+    assert mod.main(["--max-glibc", "2.17", "fake-binary"], readelf=boom) == 1
 
 
-def test_a_nonsense_ceiling_is_rejected(mod, monkeypatch):
-    monkeypatch.setattr(mod, "_readelf_versions", lambda binary: (0, REAL_OUTPUT))
-    assert mod.main(["--max-glibc", "not-a-version", "fake-binary"]) == 1
+def test_a_nonsense_ceiling_is_rejected(mod):
+    assert (
+        mod.main(
+            ["--max-glibc", "not-a-version", "fake-binary"],
+            readelf=lambda binary: mod.ReadelfResult(0, REAL_OUTPUT),
+        )
+        == 1
+    )
 
 
-def test_every_binary_is_reported_not_just_the_first(mod, monkeypatch):
+def test_every_binary_is_reported_not_just_the_first(mod):
     seen = []
 
     def fake(binary):
         seen.append(binary)
-        return 0, REAL_OUTPUT
+        return mod.ReadelfResult(0, REAL_OUTPUT)
 
-    monkeypatch.setattr(mod, "_readelf_versions", fake)
-    assert mod.main(["--max-glibc", "2.17", "a", "b", "c"]) == 1
+    assert mod.main(["--max-glibc", "2.17", "a", "b", "c"], readelf=fake) == 1
     assert seen == ["a", "b", "c"]

@@ -24,6 +24,7 @@ import asyncio
 import os
 import shutil
 import sys
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
@@ -82,9 +83,9 @@ def parse_runner_environment(raw: str | None) -> RunnerEnvironment:
     return RunnerEnvironment.OTHER
 
 
-def is_github_hosted_linux(env: dict[str, str]) -> bool:
+def is_github_hosted_linux(env: dict[str, str], platform: str = sys.platform) -> bool:
     return (
-        sys.platform.startswith("linux")
+        platform.startswith("linux")
         and _env.flag(EnvKey.GITHUB_ACTIONS, env)
         and parse_runner_environment(env.get("RUNNER_ENVIRONMENT"))
         is RunnerEnvironment.GITHUB_HOSTED
@@ -124,21 +125,28 @@ def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _
     return _CliArgs(volume=raw.volume, require_gib=raw.require_gib)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    platform: str = sys.platform,
+    disk_free_gib: Callable[[Path], float] = free_gib,
+    remove: Callable[[str], None] = remove_dir,
+    make_client: Callable[[], AsyncBinaryHostClient] = _make_binary_host_client,
+) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--volume", default=_env.get(EnvKey.GITHUB_WORKSPACE, "."))
     parser.add_argument("--require-gib", type=float, default=20.0)
     args = parse_cli_args(parser, argv)
 
-    if not is_github_hosted_linux(_env.snapshot()):
+    if not is_github_hosted_linux(_env.snapshot(), platform):
         sys.stderr.write("reclaim: refusing: not a GitHub-hosted Linux runner\n")
         return 2
 
     volume = Path(args.volume)
-    before = free_gib(volume)
+    before = disk_free_gib(volume)
     print(f"reclaim: {volume} free before = {before:.2f} GiB")
     # Attribute image and restored build/cache bytes without deleting useful state.
-    client = _make_binary_host_client()
+    client = make_client()
     for candidate in ("/usr/share", "/usr/local/lib", "/opt", str(volume)):
         try:
             asyncio.run(
@@ -149,8 +157,8 @@ def main(argv: list[str] | None = None) -> int:
         except AsyncBinaryHostError as exc:
             sys.stderr.write(f"reclaim: du {candidate} failed ({exc})\n")
     for path in RECLAIM_DIRS:
-        remove_dir(path)
-    after = free_gib(volume)
+        remove(path)
+    after = disk_free_gib(volume)
     print(f"reclaim: {volume} free after = {after:.2f} GiB (+{after - before:.2f})")
     if after < args.require_gib:
         sys.stderr.write(

@@ -27,16 +27,14 @@ def test_build_roundtrip_requires_missing_pe_to_be_restored(
         assert "--no-cache" not in command
         artifact.write_bytes(b"MZwarm")
 
-    monkeypatch.setattr(roundtrip, "clean_first_party", fake_clean)
-    from _tools import AsyncSoldrManifest
+    from _tools import AsyncSoldrManifest, SoldrCliRequest
 
-    monkeypatch.setattr(
-        roundtrip,
-        "run_soldr",
-        lambda request: fake_run(list(AsyncSoldrManifest().render(request).argv)),
+    def fake_soldr(request: SoldrCliRequest) -> None:
+        fake_run(list(AsyncSoldrManifest().render(request).argv))
+
+    roundtrip.build_roundtrip(
+        target=target, profile=profile, clean=fake_clean, run=fake_soldr
     )
-
-    roundtrip.build_roundtrip(target=target, profile=profile)
 
     assert artifact.read_bytes() == b"MZwarm"
     assert commands == [
@@ -77,18 +75,18 @@ def test_archive_roundtrip_rebuilds_without_bypass_and_preserves_cli(
         assert "--no-cache" not in command
         archive.write_bytes(b"warm archive")
 
-    monkeypatch.setattr(roundtrip, "clean_first_party", fake_clean)
-    from _tools import AsyncSoldrManifest
+    from _tools import AsyncSoldrManifest, SoldrCliRequest
 
-    monkeypatch.setattr(
-        roundtrip,
-        "run_soldr",
-        lambda request: fake_run(list(AsyncSoldrManifest().render(request).argv)),
-    )
-    monkeypatch.setattr(roundtrip, "archive_members", lambda path: ["test.exe"])
+    def fake_soldr(request: SoldrCliRequest) -> None:
+        fake_run(list(AsyncSoldrManifest().render(request).argv))
 
     roundtrip.archive_roundtrip(
-        target=target, profile=profile, archive=archive.relative_to(tmp_path)
+        target=target,
+        profile=profile,
+        archive=archive.relative_to(tmp_path),
+        clean=fake_clean,
+        run=fake_soldr,
+        list_members=lambda path: ["test.exe"],
     )
 
     assert artifact.read_bytes() == b"MZvalidated-cli"

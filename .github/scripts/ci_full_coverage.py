@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Sequence
 
 # Resolve the adapter from the same reviewed checkout as this policy.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -242,8 +242,10 @@ class _CliArgs(NamedTuple):
     pr_labels_json: str
 
 
-def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
-    raw = parser.parse_args()
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: Sequence[str] | None = None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
     if (
         not isinstance(raw.contract, Path | None)
         or not isinstance(raw.expected_sha, str | None)
@@ -263,7 +265,7 @@ def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
     )
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--contract", type=Path)
     parser.add_argument("--expected-sha")
@@ -271,7 +273,7 @@ def main() -> int:
     parser.add_argument("--report", type=Path)
     parser.add_argument("--event-name", default="")
     parser.add_argument("--pr-labels-json", default="")
-    args = _parse_cli_args(parser)
+    args = _parse_cli_args(parser, argv)
     contract_path = args.contract or ROOT / "ci" / "canonical-targets.json"
     raw = contract_path.read_bytes()
     contract = JsonDocument(json.loads(raw))

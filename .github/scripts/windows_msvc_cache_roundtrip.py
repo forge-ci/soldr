@@ -11,9 +11,10 @@ import os
 import shlex
 import stat
 import sys
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -89,15 +90,29 @@ def archive_members(path: Path) -> list[str]:
     return members
 
 
-def build_roundtrip(*, target: str, profile: str) -> None:
+class CleanFirstParty(Protocol):
+    def __call__(self, *, target: str, profile: str) -> None: ...
+
+
+class SoldrRunner(Protocol):
+    def __call__(self, request: SoldrCliRequest) -> None: ...
+
+
+def build_roundtrip(
+    *,
+    target: str,
+    profile: str,
+    clean: CleanFirstParty = clean_first_party,
+    run: SoldrRunner = run_soldr,
+) -> None:
     artifact = Path("target") / target / profile / "soldr.exe"
     validate_pe(artifact, context="cold cached build")
-    clean_first_party(target=target, profile=profile)
+    clean(target=target, profile=profile)
     if artifact.exists():
         raise SystemExit(
             f"cargo clean left the warm-restore probe in place: {artifact}"
         )
-    run_soldr(
+    run(
         SoldrBuildRequest(
             profile=profile,
             target=target,
@@ -108,8 +123,16 @@ def build_roundtrip(*, target: str, profile: str) -> None:
     validate_pe(artifact, context="warm cached rebuild")
 
 
-def archive_roundtrip(*, target: str, profile: str, archive: Path) -> None:
-    members = archive_members(archive)
+def archive_roundtrip(
+    *,
+    target: str,
+    profile: str,
+    archive: Path,
+    clean: CleanFirstParty = clean_first_party,
+    run: SoldrRunner = run_soldr,
+    list_members: Callable[[Path], list[str]] = archive_members,
+) -> None:
+    members = list_members(archive)
     print(f"cold cached archive: {len(members)} members including Windows executables")
 
     # Cleaning first-party test outputs also removes Stage B's validated CLI.
@@ -118,9 +141,9 @@ def archive_roundtrip(*, target: str, profile: str, archive: Path) -> None:
     soldr_artifact = Path("target") / target / profile / "soldr.exe"
     saved_soldr = soldr_artifact.read_bytes()
     saved_mode = stat.S_IMODE(soldr_artifact.stat().st_mode)
-    clean_first_party(target=target, profile=profile)
+    clean(target=target, profile=profile)
     archive.unlink()
-    run_soldr(
+    run(
         SoldrCargoRequest(
             subcommand=SoldrCargoNextestArchive(
                 cargo_profile=profile,
@@ -131,7 +154,7 @@ def archive_roundtrip(*, target: str, profile: str, archive: Path) -> None:
             )
         )
     )
-    members = archive_members(archive)
+    members = list_members(archive)
     print(f"warm cached archive: {len(members)} members including Windows executables")
     if not soldr_artifact.exists():
         soldr_artifact.parent.mkdir(parents=True, exist_ok=True)

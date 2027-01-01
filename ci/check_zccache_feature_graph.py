@@ -20,7 +20,7 @@ import asyncio
 import sys
 import tomllib
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 for _p in (REPO_ROOT / "src", REPO_ROOT / "ci"):
@@ -84,6 +84,17 @@ def _run_tree(
     )
 
 
+class TreeRunner(Protocol):
+    def __call__(
+        self,
+        soldr: str,
+        package: str,
+        *,
+        edges: str | None = None,
+        invert: str | None = None,
+    ) -> SoldrCommandResult: ...
+
+
 def _check_manifest_features() -> list[str]:
     failures: list[str] = []
     root = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
@@ -119,8 +130,9 @@ def _check_tree(
     package: str,
     required_features: tuple[str, ...],
     forbidden_features: tuple[str, ...],
+    run_tree: TreeRunner = _run_tree,
 ) -> list[str]:
-    result = _run_tree(soldr, package, edges="features", invert="zccache")
+    result = run_tree(soldr, package, edges="features", invert="zccache")
     if result.returncode:
         return [f"{package}: could not inspect zccache features:\n{result.stderr}"]
     failures: list[str] = []
@@ -135,8 +147,10 @@ def _check_tree(
     return failures
 
 
-def _check_no_normal_archive_stack(soldr: str) -> list[str]:
-    result = _run_tree(soldr, "soldr-cli", edges="normal")
+def _check_no_normal_archive_stack(
+    soldr: str, run_tree: TreeRunner = _run_tree
+) -> list[str]:
+    result = run_tree(soldr, "soldr-cli", edges="normal")
     if result.returncode:
         return [
             f"soldr-cli: could not inspect normal dependency tree:\n{result.stderr}"
