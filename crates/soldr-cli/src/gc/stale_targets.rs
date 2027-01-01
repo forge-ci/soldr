@@ -292,14 +292,7 @@ fn reclaim_stale_from_inventory(
         );
     }
 
-    reclaim_idle_private_roots(
-        paths,
-        inventory,
-        stale_age_secs,
-        now_unix,
-        log_path,
-        &mut report,
-    );
+    reclaim_idle_private_roots(paths, inventory, stale_age_secs, now_unix, log_path, &mut report);
     report
 }
 
@@ -335,13 +328,7 @@ fn reclaim_one_stale_target(
         return;
     }
     if !dev_roots.is_empty() && !is_under_any_root(&entry.path, dev_roots) {
-        record_stale_skip(
-            report,
-            &entry.path,
-            "outside_allowlist",
-            idle_secs,
-            log_path,
-        );
+        record_stale_skip(report, &entry.path, "outside_allowlist", idle_secs, log_path);
         return;
     }
     if !looks_like_cargo_target(&entry.path) {
@@ -357,13 +344,7 @@ fn reclaim_one_stale_target(
     let lock_guard = match cargo_lock::probe(&entry.path) {
         Ok(CargoLockProbe::Idle(guard)) => guard,
         Ok(CargoLockProbe::Active(_)) => {
-            record_stale_skip(
-                report,
-                &entry.path,
-                "active_cargo_lock",
-                idle_secs,
-                log_path,
-            );
+            record_stale_skip(report, &entry.path, "active_cargo_lock", idle_secs, log_path);
             return;
         }
         Err(_) => {
@@ -570,7 +551,9 @@ fn move_aside_if_idle(
 
     // Held over the rename: no build starts in the root meanwhile.
     let Ok(Some(build_lease)) =
-        crate::cache_lib::build_active::MaintenanceLease::try_acquire_unrecorded(&candidate_paths)
+        crate::cache_lib::build_active::MaintenanceLease::try_acquire_unrecorded(
+            &candidate_paths,
+        )
     else {
         return Err("build_lease_active");
     };
@@ -635,10 +618,7 @@ fn protected_root_reason(
     if default_home.is_some_and(|home| paths_overlap(root, home)) {
         return Some("default_home_root");
     }
-    if root
-        .join(crate::cache_lib::target_inventory::GC_PIN_FILE)
-        .exists()
-    {
+    if root.join(crate::cache_lib::target_inventory::GC_PIN_FILE).exists() {
         return Some("pinned");
     }
     (!looks_like_soldr_root(root)).then_some("not_soldr_root")
