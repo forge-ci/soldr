@@ -12,9 +12,11 @@ included, except `_vender/`.
 
 Existing uses are frozen per file in `baselines/dynamic_attribute_baseline.json`.
 A count must match exactly, so a removed use must lower it. `--shrink` lowers
-counts and never raises one. `--base-ref` also rejects a baseline that allows
-more than the merge base did, so raising a count by hand does not help. Once the
-file is deleted, nothing is allowed. Samples of good and bad code are in
+counts and never raises one. `--base-ref` also rejects a baseline that allows a
+file more than the merge base did, so raising a count by hand does not help, and
+neither does moving one to another file. Only a file that Git reports as renamed
+takes its counts along. A file split in two does not: replace the uses that move.
+Once the file is deleted, nothing is allowed. Samples of good and bad code are in
 `tests/fixtures/dynamic_attribute_samples.json`, for other tools too.
 
 Known gaps: `vars(obj)`, `obj.__dict__`, a class's own `super().__setattr__`,
@@ -49,6 +51,8 @@ for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncGitClient,
     AsyncGitError,
+    DiffStatusKind,
+    DiffWorktree,
     LsFilesScope,
     RepoRelPath,
     Revision,
@@ -266,19 +270,23 @@ def shrink(frozen: Sequence[Entry], found: Sequence[Entry]) -> tuple[Entry, ...]
 
 
 # stringly: edge
-def growth(old: Sequence[Entry], new: Sequence[Entry]) -> list[str]:
-    """Forms that `new` allows more often, in total, than `old` did.
+def growth(
+    old: Sequence[Entry], new: Sequence[Entry], renamed_from: Mapping[str, str]
+) -> list[str]:
+    """Files that `new` allows more uses than `old` did.
 
-    Totals, and not files: a renamed or split file keeps its uses.
+    `renamed_from` gives the old path of each file that Git reports as renamed.
+    Such a file may keep its counts.
     """
     problems: list[str] = []
-    for access in Access:
-        before = sum(entry.count for entry in old if entry.access is access)
-        after = sum(entry.count for entry in new if entry.access is access)
-        if after > before:
+    for entry in new:
+        before = _limit(old, renamed_from.get(entry.path, entry.path), entry.access)
+        if entry.count > before:
             problems.append(
-                f"{BASELINE}: ATTR-001 allows {after} `{access.value}`, the base "
-                f"allows {before}. Fix: remove the new use; {_FIXES[access]}."
+                f"{BASELINE}: ATTR-001 allows {entry.count} `{entry.access.value}` "
+                f"in {entry.path}, the base allows {before}. Only a file that Git "
+                f"reports as renamed may take counts along. "
+                f"Fix: remove the new use; {_FIXES[entry.access]}."
             )
     return problems
 
@@ -381,25 +389,43 @@ class BaseRefError(Exception):
     """The base to compare with cannot be read, so nothing can be proven."""
 
 
-async def _base_baseline(git: AsyncGitClient, ref: str) -> tuple[Entry, ...] | None:
-    """The counts frozen where this branch left `ref`.
-
-    None means that the base does not have this lint yet.
-    """
+async def _branch_point(git: AsyncGitClient, ref: str) -> Revision:
+    """The commit where this branch left `ref`."""
     try:
         tip = await git.resolve_commit(Revision(ref))
     except (AsyncGitError, ValueError) as error:
         raise BaseRefError(f"cannot read the base {ref!r}: {error}") from error
     try:
-        base = Revision((await git.merge_base(tip)).value)
+        return Revision((await git.merge_base(tip)).value)
     except AsyncGitError:
         # A shallow checkout has no merge base. The tip allows no more than it did.
-        base = Revision(tip.value)
+        return Revision(tip.value)
+
+
+async def _base_baseline(
+    git: AsyncGitClient, base: Revision
+) -> tuple[Entry, ...] | None:
+    """The counts frozen at `base`, or None if it does not have this lint yet."""
     old = await git.show_bytes(base, RepoRelPath(BASELINE))
     if old is not None:
         return parse_baseline(old.decode("utf-8"))
     lint = await git.show_bytes(base, RepoRelPath(LINT))
     return None if lint is None else ()
+
+
+class OldPaths(dict[str, str]):
+    """The path that each renamed file had before (PY-002)."""
+
+
+async def _renames_since(git: AsyncGitClient, base: Revision) -> OldPaths:
+    changes = await git.diff_name_status(base, DiffWorktree())
+    return OldPaths(
+        {
+            change.path: change.baseline_path
+            for change in changes
+            if change.status is DiffStatusKind.RENAMED and change.baseline_path
+        }
+    )
 
 
 def _read_baseline(file: Path) -> tuple[Entry, ...]:
@@ -417,9 +443,10 @@ async def check_tree(root: Path, options: Options) -> Report:
         file.write_text(render_baseline(frozen), encoding="utf-8", newline="\n")
     problems = check(sites, frozen)
     if options.base_ref:
-        old = await _base_baseline(git, options.base_ref)
+        base = await _branch_point(git, options.base_ref)
+        old = await _base_baseline(git, base)
         if old is not None:
-            problems += growth(old, frozen)
+            problems += growth(old, frozen, await _renames_since(git, base))
     return Report(sites, tuple(problems))
 
 

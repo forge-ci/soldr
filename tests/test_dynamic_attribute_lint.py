@@ -113,7 +113,7 @@ def test_raising_the_baseline_by_hand_fails(tree: Repo) -> None:
     tree.freeze(2)
     assert tree.problems(base="") == ()
     [problem] = tree.problems()
-    assert "allows 2 `getattr`, the base allows 1" in problem
+    assert "allows 2 `getattr` in a.py, the base allows 1" in problem
 
 
 def test_a_rename_may_move_its_count(tree: Repo) -> None:
@@ -121,6 +121,44 @@ def test_a_rename_may_move_its_count(tree: Repo) -> None:
     tree.freeze(1, "b.py")
     tree.commit()
     assert tree.problems() == ()
+
+
+def test_a_rename_may_not_add_to_its_count(tree: Repo) -> None:
+    tree.write("a.py", "x = 1\n" * 20 + "getattr(x, 'a')\n")
+    tree.commit()
+    git(tree.root, "branch", "-q", "long")
+    git(tree.root, "mv", "a.py", "b.py")
+    tree.write("b.py", "x = 1\n" * 20 + "getattr(x, 'a')\n" * 2)
+    tree.freeze(2, "b.py")
+    [problem] = tree.problems("long")
+    assert "allows 2 `getattr` in b.py, the base allows 1" in problem
+
+
+@pytest.mark.parametrize("commit", [True, False])
+def test_a_count_may_not_move_to_another_file(tree: Repo, commit: bool) -> None:
+    """The total stays the same, and both files match the baseline exactly."""
+    tree.write("a.py", "x = 1\n")
+    tree.use_getattr(1, "b.py")
+    tree.freeze(1, "b.py")
+    git(tree.root, "add", ".")
+    if commit:
+        tree.commit()
+    assert tree.problems(base="") == ()
+    [problem] = tree.problems()
+    assert "allows 1 `getattr` in b.py, the base allows 0" in problem
+
+
+def test_a_split_file_does_not_take_its_count_along(tree: Repo) -> None:
+    body = "".join(f"x{n} = {n}\n" for n in range(40))
+    tree.write("a.py", body + "getattr(x, 'a')\n")
+    tree.commit()
+    git(tree.root, "branch", "-q", "whole")
+    tree.write("a.py", body)
+    tree.write("part.py", body[: len(body) // 2] + "\ngetattr(x, 'a')\n")
+    tree.freeze(1, "part.py")
+    tree.commit()
+    [problem] = tree.problems("whole")
+    assert "in part.py, the base allows 0" in problem
 
 
 def test_shrink_lowers_the_file_on_disk(tree: Repo) -> None:
