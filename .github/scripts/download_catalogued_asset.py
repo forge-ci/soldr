@@ -13,16 +13,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import http.client
 import json
 import shutil
 import sys
-import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple, cast
+from typing import NamedTuple, cast
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -30,8 +26,12 @@ if _SCRIPT_DIR not in sys.path:
 
 from catalogue_http import (  # noqa: E402  # pylint: disable=wrong-import-position
     display_url,
-    open_url,
     validate_https_url,
+)
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    NetworkFailure,
+    RetryPolicy,
 )
 from toolchain_asset_query import (  # noqa: E402  # pylint: disable=wrong-import-position
     resolve_metadata,
@@ -48,10 +48,10 @@ class TransferLimits:
     retry_base_delay_secs: float = 1.0
     stall_timeout_secs: int = 120
     max_transfer_secs: int = 7200
-    copy_chunk_bytes: int = 1024 * 1024
 
 
 TRANSFER = TransferLimits()
+HTTP = HttpClient()
 
 
 def sha256(path: Path) -> str:
@@ -62,82 +62,40 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def copy_response(response: Any, output: Path, *, append: bool) -> None:
-    """Copy with a socket-level stall timeout and an overall safety bound."""
-    started = time.monotonic()
-    with output.open("ab" if append else "wb") as handle:
-        while True:
-            chunk = response.read(TRANSFER.copy_chunk_bytes)
-            if not chunk:
-                return
-            handle.write(chunk)
-            if time.monotonic() - started > TRANSFER.max_transfer_secs:
-                raise TimeoutError(
-                    f"catalogue transfer exceeded {TRANSFER.max_transfer_secs} seconds"
-                )
-
-
-def response_supports_resume(response: Any, offset: int) -> bool:
-    """Accept a resume only when the server explicitly starts at our offset."""
-    status = getattr(response, "status", None)
-    headers = getattr(response, "headers", None)
-    content_range = headers.get("Content-Range", "") if headers is not None else ""
-    return status == 206 and content_range.startswith(f"bytes {offset}-")
-
-
 def download_one_of(
     urls: list[object], expected: str, expected_size: int, output: Path
 ) -> str:
-    last_error: Exception | None = None
+    """Download from the first mirror that serves the file, then verify it."""
+    policy = RetryPolicy(
+        attempts=TRANSFER.attempts,
+        timeout_secs=TRANSFER.stall_timeout_secs,
+        budget_secs=TRANSFER.max_transfer_secs,
+        base_delay_secs=TRANSFER.retry_base_delay_secs,
+        single_attempt_because="the limits were set to one attempt",
+    )
+    last_kind = "unknown"
     for raw_url in urls:
         url = validate_https_url(raw_url, label="catalogued asset URL")
-        output.unlink(missing_ok=True)
-        for attempt in range(1, TRANSFER.attempts + 1):
-            offset = output.stat().st_size if output.exists() else 0
-            headers = {"Accept-Encoding": "identity"}
-            if offset:
-                headers["Range"] = f"bytes={offset}-"
-            request = urllib.request.Request(
-                url,
-                headers=headers,
+        try:
+            HTTP.download(url, output, policy=policy, expected_bytes=expected_size)
+        except NetworkFailure as failure:
+            last_kind = str(failure.kind)
+            print(f"catalogue URL failed: {display_url(url)}", file=sys.stderr)
+            output.unlink(missing_ok=True)
+            continue
+        actual_size = output.stat().st_size
+        if actual_size > expected_size:
+            raise SystemExit(
+                "catalogued asset size mismatch: "
+                f"expected {expected_size}, got {actual_size}"
             )
-            try:
-                with open_url(request, timeout=TRANSFER.stall_timeout_secs) as response:
-                    append = bool(offset and response_supports_resume(response, offset))
-                    copy_response(response, output, append=append)
-                actual_size = output.stat().st_size
-                if actual_size < expected_size:
-                    raise http.client.IncompleteRead(b"", expected_size - actual_size)
-                if actual_size > expected_size:
-                    raise SystemExit(
-                        "catalogued asset size mismatch: "
-                        f"expected {expected_size}, got {actual_size}"
-                    )
-                actual = sha256(output)
-                if actual != expected:
-                    raise SystemExit(
-                        "catalogued asset sha256 mismatch: "
-                        f"expected {expected}, got {actual}"
-                    )
-                return url
-            except (
-                urllib.error.URLError,
-                TimeoutError,
-                ConnectionError,
-                http.client.IncompleteRead,
-            ) as exc:
-                last_error = exc
-                print(
-                    f"catalogue download failed attempt={attempt}/"
-                    f"{TRANSFER.attempts} url={display_url(url)} "
-                    f"error={type(exc).__name__}",
-                    file=sys.stderr,
-                )
-                if attempt < TRANSFER.attempts:
-                    time.sleep(TRANSFER.retry_base_delay_secs * (2 ** (attempt - 1)))
-        output.unlink(missing_ok=True)
-    error_kind = type(last_error).__name__ if last_error is not None else "unknown"
-    raise SystemExit(f"all catalogue URLs failed: {error_kind}")
+        actual = sha256(output)
+        if actual != expected:
+            raise SystemExit(
+                f"catalogued asset sha256 mismatch: expected {expected}, got {actual}"
+            )
+        return url
+    raise SystemExit(f"all catalogue URLs failed: {last_kind}")
 
 
 def download_verified(  # noqa: C901

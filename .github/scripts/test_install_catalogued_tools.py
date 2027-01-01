@@ -9,12 +9,13 @@ import json
 import tarfile
 import tempfile
 import unittest
-import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
-from _script_loader import load_sibling_script
+from _script_loader import load_sibling_script, network_faults
 from network_client import SafeRedirectHandler
 
 script = load_sibling_script("install_catalogued_tools")
@@ -77,23 +78,18 @@ class InstallCataloguedToolsTests(unittest.TestCase):
     def test_catalogue_fetch_retries_a_transient_failure(self) -> None:
         documents = publication_documents()
         catalogue, state = documents.catalogue, documents.state
-        with (
-            mock.patch.object(
-                script,
-                "open_url",
-                side_effect=[
-                    urllib.error.URLError("reset"),
-                    io.BytesIO(catalogue),
-                    io.BytesIO(state),
-                ],
-            ) as urlopen,
-            mock.patch.object(script.time, "sleep") as sleep,
-        ):
+        sent: list[Any] = []
+        client = network_faults.canned_client(
+            ConnectionResetError(),
+            network_faults.Reply(catalogue),
+            network_faults.Reply(state),
+            sent=sent,
+        )
+        with mock.patch.object(script, "HTTP", client):
             catalogue = script.fetch_catalogue("https://example.test/catalogue.json")
 
         self.assertEqual(catalogue["schema_version"], 2)
-        self.assertEqual(urlopen.call_count, 3)
-        sleep.assert_called_once_with(script.INSTALL.retry_base_delay_secs)
+        self.assertEqual(len(sent), 3)
 
     def test_catalogue_fetch_rejects_duplicate_keys_and_unbound_state(self) -> None:
         with self.assertRaisesRegex(SystemExit, "duplicate JSON key"):
@@ -108,8 +104,11 @@ class InstallCataloguedToolsTests(unittest.TestCase):
         with (
             mock.patch.object(
                 script,
-                "open_url",
-                side_effect=[io.BytesIO(catalogue), io.BytesIO(encoded(forged_state))],
+                "HTTP",
+                network_faults.canned_client(
+                    network_faults.Reply(catalogue),
+                    network_faults.Reply(encoded(forged_state)),
+                ),
             ),
             self.assertRaisesRegex(SystemExit, "does not bind"),
         ):
@@ -128,20 +127,14 @@ class InstallCataloguedToolsTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "tool.tar.gz"
-            with (
-                mock.patch.object(
-                    script,
-                    "open_url",
-                    side_effect=[
-                        urllib.error.URLError("reset"),
-                        io.BytesIO(payload),
-                    ],
-                ) as urlopen,
-                mock.patch.object(script.time, "sleep"),
-            ):
+            sent: list[Any] = []
+            client = network_faults.canned_client(
+                ConnectionResetError(), network_faults.Reply(payload), sent=sent
+            )
+            with mock.patch.object(script, "HTTP", client):
                 script.download_verified(script.JsonObject(entry), output)
 
-            self.assertEqual(urlopen.call_count, 2)
+            self.assertEqual(len(sent), 2)
             self.assertEqual(output.read_bytes(), payload)
 
     def test_multipart_download_reconstructs_and_verifies_asset(self) -> None:
@@ -168,14 +161,14 @@ class InstallCataloguedToolsTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "tool.tar.gz"
-            with mock.patch.object(
-                script,
-                "open_url",
-                side_effect=[io.BytesIO(part) for part in payloads],
-            ) as urlopen:
+            sent: list[Any] = []
+            client = network_faults.canned_client(
+                *(network_faults.Reply(part) for part in payloads), sent=sent
+            )
+            with mock.patch.object(script, "HTTP", client):
                 script.download_verified(script.JsonObject(entry), output)
 
-            self.assertEqual(urlopen.call_count, 2)
+            self.assertEqual(len(sent), 2)
             self.assertEqual(output.read_bytes(), payload)
 
     def test_all_supported_targets_have_exact_asset_names(self) -> None:
@@ -293,9 +286,7 @@ class InstallCataloguedToolsTests(unittest.TestCase):
 
     def test_redirect_policy_rejects_https_downgrade_and_credentials(self) -> None:
         secret = "redirect-token-must-not-leak"
-        request = script.urllib.request.Request(
-            f"https://example.test/source?token={secret}"
-        )
+        request = urllib.request.Request(f"https://example.test/source?token={secret}")
         for target in (
             "http://example.test/plaintext",
             "https://user:secret@example.test/credentialed",

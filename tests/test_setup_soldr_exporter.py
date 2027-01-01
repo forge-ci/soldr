@@ -30,6 +30,7 @@ def test_export_bundle_creates_expected_public_repo_layout(tmp_path: Path) -> No
     ) == [
         ".github/actions/setup-soldr/_bootstrap_manifest.py",
         ".github/actions/setup-soldr/_bootstrap_tools.py",
+        ".github/actions/setup-soldr/_network.py",
         ".github/actions/setup-soldr/ensure_rust_toolchain.py",
         ".github/actions/setup-soldr/ensure_soldr.py",
         ".github/actions/setup-soldr/install_tool_shims.py",
@@ -79,6 +80,8 @@ import install_tool_shims
 import verify_soldr
 import ensure_rust_toolchain
 import s3_cache
+import resolve_setup
+import _network
 
 for mod in (
     soldr._async_process,
@@ -89,6 +92,8 @@ for mod in (
     verify_soldr,
     ensure_rust_toolchain,
     s3_cache,
+    resolve_setup,
+    _network,
 ):
     mod_file = Path(mod.__file__).resolve()
     assert mod_file.is_relative_to(dest.resolve()), f"{{mod.__name__}} loaded from {{mod_file}}"

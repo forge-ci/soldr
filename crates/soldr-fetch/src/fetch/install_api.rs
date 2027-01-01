@@ -27,12 +27,15 @@ fn control_request(
 
 fn not_found_hint(url: &str, status: u16, token_present: bool) -> SoldrError {
     if (status == 404 || status == 403) && !token_present {
-        SoldrError::Network(format!(
-            "{url} returned HTTP {status}. If this is a private repo, set GITHUB_TOKEN \
-             (or GH_TOKEN / SOLDR_GITHUB_TOKEN) and retry."
-        ))
+        SoldrError::network_status(
+            status,
+            format!(
+                "{url} returned HTTP {status}. If this is a private repo, set GITHUB_TOKEN \
+                 (or GH_TOKEN / SOLDR_GITHUB_TOKEN) and retry."
+            ),
+        )
     } else {
-        SoldrError::Network(format!("{url} failed: HTTP {status}"))
+        SoldrError::network_status(status, format!("{url} failed: HTTP {status}"))
     }
 }
 

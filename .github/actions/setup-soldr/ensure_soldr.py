@@ -25,6 +25,7 @@ from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-posi
 # before the import, and the import genuinely cannot move to the top.
 # pylint: disable-next=wrong-import-position
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _network  # noqa: E402  # pylint: disable=wrong-import-position
 from _bootstrap_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
     TarZstdMode,
 )
@@ -210,8 +211,8 @@ def _fetch_release(repo: str, version: str) -> Release:
     request = urllib.request.Request(_release_url(repo, version))
     for header in _request_headers(repo):
         request.add_header(header.name, header.value)
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return _parse_release(json.load(response))
+    body = _network.fetch(request, timeout=30)
+    return _parse_release(_network.parse_json_body(body).value)
 
 
 async def _installed_version_async(
@@ -292,11 +293,7 @@ def _extract_archive(
 
 
 def _download_file(url: str, destination: Path) -> None:
-    with (
-        urllib.request.urlopen(url, timeout=120) as response,
-        open(destination, "wb") as fh,
-    ):
-        shutil.copyfileobj(response, fh)
+    _network.download(url, destination, timeout=120)
 
 
 def _locate_binary(out_dir: Path, binary_name: str) -> Path:

@@ -11,11 +11,10 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from urllib.error import URLError
-from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # pyright: ignore[reportSysPathMutation]
+import _network  # noqa: E402  # pylint: disable=wrong-import-position
 from _bootstrap_tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncBootstrapToolsClient,
 )
@@ -119,10 +118,9 @@ def download_rustup_init(destination_dir: Path) -> Path:
     url = rustup_init_url()
     temp_destination = destination.with_name(f"{destination.name}.tmp")
     try:
-        with urlopen(url, timeout=30) as response, open(temp_destination, "wb") as fh:
-            shutil.copyfileobj(response, fh)
+        _network.download(url, temp_destination, timeout=30)
         temp_destination.replace(destination)
-    except (OSError, URLError) as exc:
+    except OSError as exc:
         if temp_destination.exists():
             temp_destination.unlink()
         raise RuntimeError(

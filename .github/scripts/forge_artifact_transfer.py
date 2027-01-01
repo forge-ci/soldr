@@ -36,7 +36,14 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, NamedTuple, TypedDict, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_SCRIPTS = Path(__file__).resolve().parent
+for _p in (_SCRIPTS, _SCRIPTS.parents[1] / "src"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    classify_failure,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -587,6 +594,22 @@ def _http_json_request(
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", "replace")
         return HttpResponse(status=e.code, body_text=raw)
+    except (OSError, http.client.HTTPException) as e:
+        _log_network_failure(method, urllib.parse.urlsplit(url).hostname, e)
+        raise
+
+
+def _log_network_failure(operation: str, host: str | None, error: Exception) -> None:
+    """Name the kind of failure. The message may hold a signed URL, so leave it out.
+
+    This script keeps its own transport: it streams bulk data and speaks the
+    LAN daemon's protocol, with resume and retry rules of its own (soldr#6006).
+    """
+    print(
+        f"forge-artifact: network failure: operation={operation} host={host} "
+        f"kind={classify_failure(error)} ({type(error).__name__})",
+        file=sys.stderr,
+    )
 
 
 def _optional_str(value: object) -> str | None:
@@ -916,6 +939,7 @@ def _attempt_direct_r2_part_put(
     try:
         put_resp = _put_direct_r2_part_once(tar_path, part)
     except (OSError, http.client.HTTPException) as exc:
+        _log_network_failure("part-put", "r2", exc)
         return DirectR2PartAttempt(completed=None, error=f"network error: {exc}")
     if 200 <= put_resp.status < 300:
         if put_resp.etag:
@@ -1555,7 +1579,8 @@ def _stream_download(
                 resp.close()
         except RuntimeError:
             raise
-        except Exception:
+        except Exception as exc:
+            _log_network_failure("stream", urllib.parse.urlsplit(url).hostname, exc)
             if attempts >= max_retries:
                 raise
             attempts += 1
@@ -1619,7 +1644,8 @@ def _download_plain(
                 initial_backoff_s * (2**attempt), _DOWNLOAD_PLAIN_MAX_BACKOFF_SECS
             )
             print(
-                f"forge-artifact: presigned GET transient error ({type(exc).__name__}) "
+                "forge-artifact: presigned GET transient error "
+                f"kind={classify_failure(exc)} ({type(exc).__name__}) "
                 f"(attempt {attempt + 1}/{attempts}); retrying in {delay:.2f}s",
                 file=sys.stderr,
             )
@@ -1692,6 +1718,7 @@ def _try_local_lan_fetch(
         )
     except Exception as exc:
         safe_exc = _sanitize_diagnostic_detail(str(exc))
+        _log_network_failure("local-lan", parsed.hostname, exc)
         print(
             f"forge-artifact: local-lan fetch failed ({safe_exc}); "
             "falling back to artifact cache",
@@ -1895,6 +1922,7 @@ def _lookup_head_sha256(
             lookup_detail=f"HTTP {exc.code}",
         )
     except urllib.error.URLError as exc:
+        _log_network_failure("head", urllib.parse.urlsplit(base).hostname, exc)
         return ChecksumMetadataLookup(
             expected_sha256=None,
             source=ChecksumMetadataSource.ARTIFACT_HEAD,

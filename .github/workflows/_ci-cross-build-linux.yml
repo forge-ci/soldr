@@ -122,6 +122,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/forge_route.py
+            .github/scripts/network_client.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py

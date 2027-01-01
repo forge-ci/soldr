@@ -11,7 +11,6 @@ import json
 import re
 import sys
 import time
-import urllib.request
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -37,11 +36,20 @@ import ci_full_coverage  # noqa: E402  # pylint: disable=wrong-import-position
 import ci_mode  # noqa: E402  # pylint: disable=wrong-import-position
 import ci_plan  # noqa: E402  # pylint: disable=wrong-import-position
 import ci_summary_diagnostics  # noqa: E402  # pylint: disable=wrong-import-position
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpMethod,
+    HttpRequest,
+    RetryPolicy,
+    parse_json_body,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 SCHEMA = "fleet-ci-summary/v1"
+HTTP = HttpClient()
 
 # Shared wall-clock budget for forge-quick runners (soldr#4545, forge-ci/ci.yml#724):
 # keep the entire summary job comfortably inside the quick fleet's 120 s watchdog
@@ -1070,6 +1078,22 @@ def append_step_summary_markdown(path: str, content: str) -> None:
         handle.write(content)
 
 
+def _github_headers(token: str) -> HttpHeaders:
+    return HttpHeaders(
+        {
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+    )
+
+
+def _read_github(url: str, token: str, timeout: float) -> object:
+    request = HttpRequest(url, headers=_github_headers(token))
+    response = HTTP.fetch(request, policy=RetryPolicy.within(timeout))
+    return parse_json_body(response.body).value
+
+
 def list_run_attempt_jobs(
     repository: str, run_id: str, attempt: str, token: str
 ) -> list[object]:
@@ -1078,17 +1102,11 @@ def list_run_attempt_jobs(
     page = 1
     while True:
         timeout = _request_timeout()
-        request = urllib.request.Request(
+        url = (
             f"https://api.github.com/repos/{repository}/actions/runs/{run_id}"
-            f"/attempts/{attempt}/jobs?per_page=100&page={page}",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
+            f"/attempts/{attempt}/jobs?per_page=100&page={page}"
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw_body: object = json.loads(response.read().decode("utf-8"))
+        raw_body = _read_github(url, token, timeout)
         body = (
             _JsonMap(cast(Mapping[str, object], raw_body))
             if isinstance(raw_body, Mapping)
@@ -1132,16 +1150,8 @@ def lookup_replacement_run(
             return ""
         timeout = min(REPLACEMENT_LOOKUP_TIMEOUT_SECONDS, budget)
     try:
-        request = urllib.request.Request(
-            f"https://api.github.com/repos/{repository}/actions/runs?per_page=10",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            loaded: object = json.loads(response.read().decode("utf-8"))
+        url = f"https://api.github.com/repos/{repository}/actions/runs?per_page=10"
+        loaded = _read_github(url, token, timeout)
     except (OSError, ValueError):
         return ""
     if not isinstance(loaded, Mapping):
@@ -1274,18 +1284,12 @@ def current_selection_failures(
 
 def force_cancel_run(repository: str, run_id: str, token: str) -> None:
     """Ask GitHub to cancel this run, including its `always()` jobs."""
-    timeout = _request_timeout()
-    request = urllib.request.Request(
+    request = HttpRequest(
         f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/force-cancel",
-        method="POST",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
+        method=HttpMethod.POST,
+        headers=_github_headers(token),
     )
-    with urllib.request.urlopen(request, timeout=timeout):
-        pass
+    HTTP.fetch(request, policy=RetryPolicy.within(_request_timeout()))
 
 
 CANCEL_GRACE_SECONDS = 30

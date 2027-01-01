@@ -23,7 +23,6 @@ import os
 import subprocess
 import sys
 import time
-import urllib.request
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -55,6 +54,9 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     UvPipInstallRequest,
     UvVenvRequest,
 )
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+)
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -75,6 +77,7 @@ driver_assets = cast(
     DriverAssetHelpers, importlib.import_module("check_dylint_driver_assets")
 )
 
+HTTP = HttpClient()
 PYPI_PROJECT = "soldr"
 PYPI_JSON = f"https://pypi.org/pypi/{PYPI_PROJECT}/json"
 PRESERVED_SOLDR_ENV = {"SOLDR_GITHUB_TOKEN"}
@@ -92,10 +95,9 @@ def normalized_version(version: str) -> str:
 
 
 def fetch_pypi_bytes(url: str) -> bytes:
-    """Fetch one PyPI JSON document without exposing urllib's handle type."""
+    """Fetch one PyPI JSON document."""
 
-    with urllib.request.urlopen(url, timeout=30) as response:
-        return response.read()
+    return HTTP.fetch(url).body
 
 
 def latest_pypi_version(fetch: Callable[[str], bytes] = fetch_pypi_bytes) -> str:

@@ -39,13 +39,26 @@ import importlib.util
 import json
 import sys
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, NoReturn, cast
 
+_SCRIPTS = str(Path(__file__).resolve().parent)
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)  # pyright: ignore[reportSysPathMutation]
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    NetworkFailure,
+    NetworkFailureKind,
+    RetryPolicy,
+    parse_json_body,
+)
+
+HTTP = HttpClient()
+PROBE_POLICY = RetryPolicy.once(
+    "poll_pypi_wheels repeats the probe until its own deadline", timeout_secs=30
+)
 PYPI_JSON = "https://pypi.org/pypi/soldr/{version}/json"
 
 
@@ -214,44 +227,23 @@ def parse_pypi_payload(payload: object, url: str) -> PypiProbeResult:
     return PypiProbeResult(status=ProbeStatus.OBSERVED, filenames=tuple(names))
 
 
+def _probe_error_kind(failure: NetworkFailure) -> ProbeErrorKind:
+    if failure.http_status == 404:
+        return ProbeErrorKind.NOT_FOUND
+    if failure.http_status is not None:
+        return ProbeErrorKind.HTTP_ERROR
+    if failure.kind is NetworkFailureKind.TIMEOUT:
+        return ProbeErrorKind.TIMEOUT
+    return ProbeErrorKind.CONNECTION_ERROR
+
+
 def _probe_error_from_exception(exc: Exception, url: str) -> ProbeError:
-    if isinstance(exc, urllib.error.HTTPError):
-        code = exc.code
-        reason = str(exc.reason)
-        exc.close()
-        if code == 404:
-            return ProbeError(
-                attempt=0,
-                kind=ProbeErrorKind.NOT_FOUND,
-                http_status=code,
-                detail=f"HTTP 404 {reason} for {url}",
-            )
+    if isinstance(exc, NetworkFailure):
         return ProbeError(
             attempt=0,
-            kind=ProbeErrorKind.HTTP_ERROR,
-            http_status=code,
-            detail=f"HTTP {code} {reason} for {url}",
-        )
-    if isinstance(exc, TimeoutError):
-        return ProbeError(
-            attempt=0,
-            kind=ProbeErrorKind.TIMEOUT,
-            http_status=None,
-            detail=f"request timeout contacting {url}: {exc}",
-        )
-    if isinstance(exc, urllib.error.URLError):
-        if isinstance(exc.reason, TimeoutError):
-            return ProbeError(
-                attempt=0,
-                kind=ProbeErrorKind.TIMEOUT,
-                http_status=None,
-                detail=f"request timeout contacting {url}: {exc.reason}",
-            )
-        return ProbeError(
-            attempt=0,
-            kind=ProbeErrorKind.CONNECTION_ERROR,
-            http_status=None,
-            detail=f"connection error contacting {url}: {exc.reason}",
+            kind=_probe_error_kind(exc),
+            http_status=exc.http_status,
+            detail=str(exc),
         )
     if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
         return ProbeError(
@@ -277,17 +269,8 @@ def fetch_published(version: str) -> PypiProbeResult:
     """
     url = PYPI_JSON.format(version=version)
     try:
-        with urllib.request.urlopen(url, timeout=30) as response:
-            raw_body = response.read()
-        payload = json.loads(raw_body.decode("utf-8"))
-    except (
-        urllib.error.HTTPError,
-        urllib.error.URLError,
-        json.JSONDecodeError,
-        UnicodeDecodeError,
-        TimeoutError,
-        OSError,
-    ) as exc:
+        payload = parse_json_body(HTTP.fetch(url, policy=PROBE_POLICY).body).value
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         return PypiProbeResult(
             status=ProbeStatus.ERROR,
             error=_probe_error_from_exception(exc, url),

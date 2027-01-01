@@ -123,9 +123,6 @@ import pathlib
 import re
 import subprocess
 import sys
-import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -178,6 +175,14 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable-next=wrong-import-position,wrong-import-order
 import cache_families  # noqa: E402 -- sibling-module bootstrap precedes this import
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpMethod,
+    HttpRequest,
+    NetworkFailure,
+    RetryPolicy,
+)
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST = REPO_ROOT / "ci" / "cache-ownership.json"
@@ -538,70 +543,34 @@ def _github_token() -> str:
     )
 
 
-_GITHUB_API_MAX_ATTEMPTS = 3
-_GITHUB_API_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
-_GITHUB_API_BACKOFF_BASE_SECONDS = 1.0
-_GITHUB_API_MAX_RETRY_AFTER_SECONDS = 30.0
+HTTP = HttpClient()
+GITHUB_POLICY = RetryPolicy(attempts=3, timeout_secs=30, budget_secs=150)
 
 
-def _retry_delay_seconds(
-    attempt: int,
-    retry_after_header: str | None = None,
-) -> float:
-    """Compute bounded retry delay, respecting a numeric Retry-After header."""
-    if retry_after_header:
-        try:
-            parsed = float(retry_after_header.strip())
-        except ValueError:
-            parsed = -1.0
-        if parsed >= 0:
-            return min(parsed, _GITHUB_API_MAX_RETRY_AFTER_SECONDS)
-    return _GITHUB_API_BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
-
-
-def _github_api_request(
-    method: str,
-    url: str,
-    token: str,
-    *,
-    max_attempts: int = _GITHUB_API_MAX_ATTEMPTS,
-    sleep_fn: Callable[[float], None] = time.sleep,
-) -> str:
-    """In-process GitHub REST API request via stdlib urllib with bounded retries.
+def _github_api_request(method: str, url: str, token: str) -> str:
+    """In-process GitHub REST API request (soldr#5666).
 
     Avoids spawning the ~65 MiB Go `gh` binary on memory-tight `forge-quick`
     containers (256 MiB cgroup cap, where Runner.Worker + Runner.Listener
-    consume ~184 MiB before the step starts). Retries transient HTTP
-    429/5xx, TimeoutError, ConnectionResetError, and URLError (soldr#5666).
+    consume ~184 MiB before the step starts).
     """
-    attempts = max(1, max_attempts)
-    for attempt in range(1, attempts + 1):
-        req = urllib.request.Request(
-            url,
-            method=method,
-            headers={
+    request = HttpRequest(
+        url,
+        method=HttpMethod(method),
+        headers=HttpHeaders(
+            {
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
                 "User-Agent": "soldr-check-cache-budget",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as response:
-                return response.read().decode("utf-8")
-        except urllib.error.HTTPError as exc:
-            if exc.code in _GITHUB_API_RETRYABLE_STATUSES and attempt < attempts:
-                retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                exc.close()
-                sleep_fn(_retry_delay_seconds(attempt, retry_after))
-                continue
-            raise
-        except (TimeoutError, ConnectionResetError, urllib.error.URLError):
-            if attempt < attempts:
-                sleep_fn(_retry_delay_seconds(attempt))
-                continue
-            raise
-    raise AssertionError("unreachable")  # pragma: no cover
+            }
+        ),
+        repeat_safe_because=(
+            "the only write deletes a cache by id, and a repeat answers 404, "
+            "which apply_prune counts as deleted"
+        ),
+    )
+    return HTTP.fetch(request, policy=GITHUB_POLICY).body.decode("utf-8")
 
 
 def _flag_value(args: list[str], flag: str) -> str | None:
@@ -1396,10 +1365,10 @@ async def apply_prune(candidates: list[CacheEntry], repo: str) -> list[str]:
             continue
         try:
             await run_gh(["cache", "delete", entry.id, "--repo", repo])
-        except urllib.error.HTTPError as error:
+        except NetworkFailure as error:
             # Concurrent cache eviction or janitor sweeps can delete the same
             # entry first; HTTP 404 on DELETE is idempotent success (soldr#5666).
-            if error.code == 404:
+            if error.http_status == 404:
                 continue
             failures.append(f"{entry.key} ({entry.id}): {error}")
         except subprocess.CalledProcessError as error:

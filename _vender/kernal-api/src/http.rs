@@ -21,8 +21,12 @@ use std::time::Duration;
 #[path = "http_tls_tests.rs"]
 mod tls_tests;
 
+#[path = "http_failure.rs"]
+mod failure;
 #[path = "http_url.rs"]
 mod url;
+
+pub use failure::{failure_kind, FailureKind};
 
 use http_body_util::BodyExt;
 use tower_service::Service;
@@ -105,9 +109,13 @@ impl Service<hyper_util::client::legacy::connect::dns::Name> for Dns {
         let resolve = self.0.clone();
         Box::pin(async move {
             match resolve {
-                Some(resolve) => Ok(resolve(host).await?.into_iter()),
-                None => Ok(tokio::net::lookup_host((host, 0)).await?.collect::<Vec<_>>().into_iter()),
+                Some(resolve) => resolve(host).await,
+                None => tokio::net::lookup_host((host, 0))
+                    .await
+                    .map(Iterator::collect::<Vec<_>>),
             }
+            .map(Vec::into_iter)
+            .map_err(failure::DnsFailure::wrap)
         })
     }
 }

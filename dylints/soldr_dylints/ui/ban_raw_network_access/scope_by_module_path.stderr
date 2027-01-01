@@ -1,0 +1,28 @@
+error: kernal_api::http `new` bypasses fetch::stream_download; use its control or asset request helpers
+  --> $DIR/crates/soldr-cli/src/cache/snapshot_remote.rs:2:18
+   |
+LL |     let client = kernal_api::http::Client::new();
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_raw_network_access)]` on by default
+
+error: kernal_api::http `execute` bypasses fetch::stream_download; use its control or asset request helpers
+  --> $DIR/crates/soldr-cli/src/cache/snapshot_remote.rs:3:13
+   |
+LL |     let _ = client.execute();
+   |             ^^^^^^^^^^^^^^^^
+
+error: kernal_api::http `execute` bypasses fetch::stream_download; use its control or asset request helpers
+  --> $DIR/crates/soldr-cli/src/remote_build/control.rs:2:20
+   |
+LL |     let response = kernal_api::http::Client::new().execute();
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: kernal_api::http `new` bypasses fetch::stream_download; use its control or asset request helpers
+  --> $DIR/crates/soldr-cli/src/remote_build/control.rs:2:20
+   |
+LL |     let response = kernal_api::http::Client::new().execute();
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 4 previous errors
+

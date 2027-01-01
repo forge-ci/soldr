@@ -59,14 +59,18 @@ pub async fn stream_and_extract_source_zip(
     let status = response.status();
     if !(200..300).contains(&status) {
         if matches!(status, 403 | 404) && token.is_none() {
-            return Err(SoldrError::Network(format!(
-                "source zip {url} returned HTTP {status}. If this is a private repo, set \
-                 GITHUB_TOKEN (or GH_TOKEN / SOLDR_GITHUB_TOKEN) and retry."
-            )));
+            return Err(SoldrError::network_status(
+                status,
+                format!(
+                    "source zip {url} returned HTTP {status}. If this is a private repo, set \
+                     GITHUB_TOKEN (or GH_TOKEN / SOLDR_GITHUB_TOKEN) and retry."
+                ),
+            ));
         }
-        return Err(SoldrError::Network(format!(
-            "source zip {url} failed: HTTP {status}"
-        )));
+        return Err(SoldrError::network_status(
+            status,
+            format!("source zip {url} failed: HTTP {status}"),
+        ));
     }
 
     let downloaded = stream_response_to_temp_file(response, url, ASSET_IDLE_TIMEOUT).await?;

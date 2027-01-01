@@ -46,6 +46,7 @@ jobs:
             ci/fleet-patch-lease.toml
             .github/scripts/release_plan.py
             .github/scripts/release_completeness.py
+            .github/scripts/network_client.py
             ci/_tools
             src/soldr/__init__.py
             src/soldr/_env.py
@@ -80,6 +81,7 @@ jobs:
             ci/fleet_patch_lease.py
             .github/scripts/release_plan.py
             .github/scripts/release_completeness.py
+            .github/scripts/network_client.py
             .github/workflows/ci.yml
             .github/workflows/auto-release.yml
             .github/workflows/_ci-target-run.yml

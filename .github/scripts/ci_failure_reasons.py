@@ -22,15 +22,27 @@ from __future__ import annotations
 
 import inspect
 import re
-import socket
+import sys
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, cast
+from pathlib import Path
+from typing import cast
 
+_SCRIPTS = str(Path(__file__).resolve().parent)
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)  # pyright: ignore[reportSysPathMutation]
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpRequest,
+    NetworkFailure,
+    NetworkFailureKind,
+    RetryPolicy,
+)
+
+HTTP = HttpClient()
 # Strip ANSI colour and the leading Actions timestamp from each log line.
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ?")
@@ -379,24 +391,6 @@ def job_html_url(
     return ""
 
 
-class _NoAuthRedirect(urllib.request.HTTPRedirectHandler):
-    """Job logs redirect to signed blob storage, which rejects a Bearer token."""
-
-    def redirect_request(  # type: ignore[override]
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None:
-            new.remove_header("Authorization")
-        return new
-
-
 def fetch_log(
     repository: str,
     job_id: int,
@@ -405,18 +399,47 @@ def fetch_log(
     timeout: float = DEFAULT_LOG_TIMEOUT_SECONDS,
 ) -> str:
     """Fetch a job log bounded by `timeout` seconds."""
-    request = urllib.request.Request(
+    # Job logs redirect to signed blob storage on another host. The client
+    # drops the token there, which that storage would reject.
+    request = HttpRequest(
         f"https://api.github.com/repos/{repository}/actions/jobs/{job_id}/logs",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
+        headers=HttpHeaders(
+            {
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+            }
+        ),
+        keep_body_bytes=REPORT.log_bytes,
     )
-    opener = urllib.request.build_opener(_NoAuthRedirect)
-    with opener.open(request, timeout=timeout) as response:
-        raw: bytes = response.read(REPORT.log_bytes)
-        return raw.decode("utf-8", errors="replace")
+    response = HTTP.fetch(request, policy=RetryPolicy.within(timeout))
+    return response.body.decode("utf-8", errors="replace")
+
+
+def _timed_out_log_fetch(timeout: float) -> LogFetchResult:
+    return LogFetchResult(
+        status=LogFetchStatus.TIMEOUT,
+        note=f"log fetch timed out after {timeout:.1f}s within remaining diagnostic budget",
+    )
+
+
+def _failed_log_fetch(failure: NetworkFailure, timeout: float) -> LogFetchResult:
+    code = failure.http_status
+    if code == 403:
+        return LogFetchResult(
+            status=LogFetchStatus.DENIED_403,
+            note=f"log access denied (HTTP 403; token lacks actions log read permission: {failure})",
+        )
+    if code in (404, 410):
+        return LogFetchResult(
+            status=LogFetchStatus.MISSING_404,
+            note=f"log missing or expired (HTTP {code})",
+        )
+    if failure.kind is NetworkFailureKind.TIMEOUT:
+        return _timed_out_log_fetch(timeout)
+    return LogFetchResult(
+        status=LogFetchStatus.UNAVAILABLE, note=f"log unavailable: {failure}"
+    )
 
 
 def fetch_log_bounded(
@@ -430,38 +453,10 @@ def fetch_log_bounded(
     """Fetch a job log and classify HTTP 403/404/timeout/truncation explicitly."""
     try:
         text = _invoke_fetch(fetch, repository, job_id, token, timeout)
-    except urllib.error.HTTPError as err:
-        detail = sanitize_error_text(str(err), secrets=(token,))
-        if err.code == 403:
-            return LogFetchResult(
-                status=LogFetchStatus.DENIED_403,
-                note=f"log access denied (HTTP 403; token lacks actions log read permission: {detail})",
-            )
-        if err.code in (404, 410):
-            return LogFetchResult(
-                status=LogFetchStatus.MISSING_404,
-                note=f"log missing or expired (HTTP {err.code})",
-            )
-        return LogFetchResult(
-            status=LogFetchStatus.UNAVAILABLE,
-            note=f"log fetch failed (HTTP {err.code}: {detail})",
-        )
-    except (TimeoutError, socket.timeout):
-        return LogFetchResult(
-            status=LogFetchStatus.TIMEOUT,
-            note=f"log fetch timed out after {timeout:.1f}s within remaining diagnostic budget",
-        )
-    except urllib.error.URLError as err:
-        if isinstance(err.reason, (TimeoutError, socket.timeout)):
-            return LogFetchResult(
-                status=LogFetchStatus.TIMEOUT,
-                note=f"log fetch timed out after {timeout:.1f}s within remaining diagnostic budget",
-            )
-        detail = sanitize_error_text(str(err), secrets=(token,))
-        return LogFetchResult(
-            status=LogFetchStatus.UNAVAILABLE,
-            note=f"log unavailable: {detail}",
-        )
+    except NetworkFailure as err:
+        return _failed_log_fetch(err, timeout)
+    except TimeoutError:
+        return _timed_out_log_fetch(timeout)
     except (OSError, ValueError, KeyError) as err:
         detail = sanitize_error_text(str(err), secrets=(token,))
         return LogFetchResult(

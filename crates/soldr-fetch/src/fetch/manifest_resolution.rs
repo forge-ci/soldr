@@ -160,7 +160,9 @@ fn annotate_release_fetch_error(
         SoldrError::ToolNotFound(message) => {
             SoldrError::ToolNotFound(format!("{prefix}: {message}"))
         }
-        SoldrError::Network(message) => SoldrError::Network(format!("{prefix}: {message}")),
+        SoldrError::Network(failure) => failure
+            .map_message(|message| format!("{prefix}: {message}"))
+            .into(),
         SoldrError::UnsupportedPlatform(message) => {
             SoldrError::UnsupportedPlatform(format!("{prefix}: {message}"))
         }

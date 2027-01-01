@@ -5,6 +5,8 @@ import runpy
 from pathlib import Path
 
 import pytest
+from conftest import load_script_module
+from network_faults import FaultServer, Reply
 
 SCRIPT = Path(__file__).parents[1] / ".github/scripts/ci_candidate.py"
 SHA = "a" * 40
@@ -115,23 +117,9 @@ def test_default_branch_contract_supports_master():
 
 
 def test_repository_endpoint_has_no_trailing_slash(monkeypatch):
-    helper = runpy.run_path(str(SCRIPT))
-    requests = []
-
-    class Response:
-        def __enter__(self):
-            import io
-
-            return io.StringIO("{}")
-
-        def __exit__(self, *_):
-            return False
-
-    def capture(request, timeout):
-        requests.append(request.full_url)
-        assert timeout == 30
-        return Response()
-
-    monkeypatch.setattr(helper["urllib"].request, "urlopen", capture)
-    helper["github_get"]("zackees/soldr", "", "test-token")
-    assert requests == ["https://api.github.com/repos/zackees/soldr"]
+    module = load_script_module(SCRIPT)
+    url = "https://api.github.com/repos/zackees/soldr"
+    with FaultServer({url: [Reply(b"{}")]}) as server:
+        monkeypatch.setattr(module, "HTTP", server.client())
+        assert module.github_get("zackees/soldr", "", "test-token") == {}
+    assert server.hits == {url: 1}

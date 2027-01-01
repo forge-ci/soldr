@@ -10,7 +10,6 @@ import json
 import re
 import sys
 import urllib.parse
-import urllib.request
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,7 +17,7 @@ from typing import NamedTuple, TypeAlias, cast
 
 # Use typed Git client without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
-for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -27,6 +26,12 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncGitOptions,
     OptionalLocks,
     Revision,
+)
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpRequest,
+    parse_json_body,
 )
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -60,6 +65,9 @@ except ImportError:  # pragma: no cover -- older Pythons
         sys.exit(2)
 
 
+HTTP = HttpClient()
+
+
 class ValidationError(RuntimeError):
     """The requested npm recovery is not tied to a complete release."""
 
@@ -74,16 +82,15 @@ GitRunner = Callable[[Path, Sequence[str]], Awaitable[str] | str]
 
 
 def fetch_json(url: str, token: str | None = None) -> JsonObject:
-    headers = {"Accept": "application/vnd.github+json"}
+    headers = HttpHeaders({"Accept": "application/vnd.github+json"})
     if token:
         headers["Authorization"] = f"Bearer {token}"
         headers["X-GitHub-Api-Version"] = "2022-11-28"
-    request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=30) as response:
-        payload = json.load(response)
+    response = HTTP.fetch(HttpRequest(url, headers=headers))
+    payload = parse_json_body(response.body).value
     if not isinstance(payload, dict):
         raise ValidationError(f"expected a JSON object from {url}")
-    return payload
+    return cast(JsonObject, payload)
 
 
 # stringly: edge

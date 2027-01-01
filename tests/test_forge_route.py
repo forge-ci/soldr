@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
-import io
 import json
 import sys
 from pathlib import Path
 
 import pytest
+from network_faults import Reply, canned_client, canned_failure
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "forge_route.py"
 spec = importlib.util.spec_from_file_location("forge_route", SCRIPT)
@@ -115,7 +115,7 @@ def test_http_exception_fails_safe_to_hosted() -> None:
     import http.client
 
     def incomplete(_org: str) -> object:
-        raise http.client.IncompleteRead(b"partial")
+        raise canned_failure(http.client.IncompleteRead(b"partial"))
 
     decision = fr.decide_route(
         {
@@ -271,17 +271,10 @@ def test_main_writes_normalized_github_outputs(
 ) -> None:
     if unavailable is not None:
         status = _status() if unavailable else _healthy_status()
-        monkeypatch.setattr(
-            fr,
-            "urlopen",
-            lambda *args, **kwargs: io.BytesIO(json.dumps(status).encode()),
-        )
+        client = canned_client(Reply(json.dumps(status).encode()))
     else:
-
-        def timeout(*_args: object, **_kwargs: object) -> None:
-            raise TimeoutError
-
-        monkeypatch.setattr(fr, "urlopen", timeout)
+        client = canned_client(TimeoutError())
+    monkeypatch.setattr(fr, "HTTP", client)
 
     out = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
@@ -335,7 +328,7 @@ def test_signal_timeout_surfaces_distinct_category_route_and_owner(
     }
 
     def wrapped_timeout(_org: str) -> object:
-        raise urllib.error.URLError(TimeoutError("timed out"))
+        raise canned_failure(urllib.error.URLError(TimeoutError("timed out")))
 
     decision = fr.decide_route(env, fetch_status=wrapped_timeout)
     out = capsys.readouterr().out
@@ -394,12 +387,14 @@ def test_signal_http_rejection_reports_status_owner_and_redacts_credentials(
     def reject(_org: str) -> object:
         headers = email.message.Message()
         headers["Authorization"] = f"Bearer {secret_token}"
-        raise urllib.error.HTTPError(
-            f"https://signal.forge-ci.com/v1/pool?token={secret_token}",
-            code,
-            f"Denied Bearer {secret_token}",
-            headers,
-            None,
+        raise canned_failure(
+            urllib.error.HTTPError(
+                f"https://signal.forge-ci.com/v1/pool?token={secret_token}",
+                code,
+                f"Denied Bearer {secret_token}",
+                headers,
+                None,
+            )
         )
 
     decision = fr.decide_route(env, fetch_status=reject)
@@ -437,12 +432,9 @@ def test_signal_bad_json_and_malformed_payload_are_distinct(
         "GITHUB_STEP_SUMMARY": str(summary),
     }
 
-    # Bad JSON via urlopen returning HTML gateway page.
-    monkeypatch.setattr(
-        fr,
-        "urlopen",
-        lambda *_args, **_kwargs: io.BytesIO(b"<html>502 Bad Gateway</html>"),
-    )
+    # Bad JSON: a gateway answers 200 with an HTML page.
+    page = Reply(b"<html>502 Bad Gateway</html>")
+    monkeypatch.setattr(fr, "HTTP", canned_client(page))
     bad_json = fr.decide_route(env)
     out_json = capsys.readouterr().out
     assert bad_json.outcome is fr.RouteOutcome.SIGNAL_INVALID_JSON

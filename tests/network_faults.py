@@ -10,13 +10,17 @@ recorded instead of slept.
 
 from __future__ import annotations
 
+import io
 import socket
 import struct
 import sys
 import threading
+import urllib.error
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass, field
+from email.message import Message
+from email.utils import formatdate
 from enum import Enum, auto
 from pathlib import Path
 from types import TracebackType
@@ -30,6 +34,7 @@ if str(_SCRIPTS) not in sys.path:
 from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
     HttpClient,
     HttpHeaders,
+    NetworkFailure,
     OpenedResponse,
     validate_https_url,
 )
@@ -59,6 +64,11 @@ class Script(dict[str, list[Action]]):
 
 
 HALF_BODY = b"half of the body"
+
+
+def _stopped_clock() -> float:
+    """Retry budgets are spent by the scripted waits, never by a slow machine."""
+    return 0.0
 
 
 def _abort(connection: socket.socket) -> None:
@@ -138,7 +148,13 @@ class FaultServer:
 
     @staticmethod
     def _send(connection: socket.socket, reply: Reply, declared: int) -> None:
-        headers = {"Content-Length": str(declared), **reply.headers}
+        # Stamped when sent, as a real server does: a test may run minutes after
+        # its replies were built, and some callers reject an old answer.
+        headers = {
+            "Content-Length": str(declared),
+            "Date": formatdate(usegmt=True),
+            **reply.headers,
+        }
         lines = [f"HTTP/1.1 {reply.http_status} Scripted", "Connection: close"]
         lines += [f"{name}: {value}" for name, value in headers.items()]
         connection.sendall("\r\n".join([*lines, "", ""]).encode() + reply.body)
@@ -147,7 +163,16 @@ class FaultServer:
         self, request: urllib.request.Request, *, timeout: float
     ) -> OpenedResponse:
         """Keep the production HTTPS rule, then connect to this server."""
-        parsed = urlsplit(validate_https_url(request.full_url, label="request URL"))
+        validate_https_url(request.full_url, label="request URL")
+        opened = self.urlopen(request, timeout=timeout)
+        return _SignallingResponse(opened, self._halves_read.release)
+
+    def urlopen(
+        self, target: urllib.request.Request | str, timeout: float
+    ) -> OpenedResponse:
+        """Stands in for `urllib.request.urlopen` in a self-contained script."""
+        request = urllib.request.Request(target) if isinstance(target, str) else target
+        parsed = urlsplit(request.full_url)
         port = self._listener.getsockname()[1]
         local = urllib.request.Request(
             parsed._replace(scheme="http", netloc=f"127.0.0.1:{port}").geturl(),
@@ -156,14 +181,13 @@ class FaultServer:
             headers={**dict(request.header_items()), "Host": parsed.netloc},
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        return _SignallingResponse(
-            opener.open(local, timeout=timeout), self._halves_read.release
-        )
+        return opener.open(local, timeout=timeout)
 
     def client(self) -> HttpClient:
         return HttpClient(
             transport=self.transport,
             sleep=self.waits.append,
+            monotonic=_stopped_clock,
             jitter=lambda: 1.0,
             log=self.log.append,
         )
@@ -185,3 +209,67 @@ class _SignallingResponse:
 
     def close(self) -> None:
         self._opened.close()
+
+
+class _CannedResponse:
+    def __init__(self, reply: Reply) -> None:
+        self._body = io.BytesIO(reply.body)
+        self.status = reply.http_status
+        self.headers = _message(reply.headers)
+
+    def read1(self, n: int = -1, /) -> bytes:
+        return self._body.read(n)
+
+    def close(self) -> None:
+        self._body.close()
+
+
+def _message(headers: HttpHeaders) -> Message:
+    message = Message()
+    for name, value in headers.items():
+        message[name] = value
+    return message
+
+
+@dataclass(frozen=True)
+class Sent:
+    """One request as it reached the transport."""
+
+    request: urllib.request.Request
+    timeout: float
+
+
+def canned_client(
+    *results: Reply | Exception, sent: list[Sent] | None = None
+) -> HttpClient:
+    """Plays `results` in order and repeats the last, without any connection."""
+    remaining = list(results)
+
+    def answer(request: urllib.request.Request, *, timeout: float) -> OpenedResponse:
+        if sent is not None:
+            sent.append(Sent(request, timeout))
+        result = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+        if isinstance(result, Exception):
+            raise result
+        if result.http_status >= 400:
+            raise urllib.error.HTTPError(
+                request.full_url,
+                result.http_status,
+                "",
+                _message(result.headers),
+                io.BytesIO(result.body),
+            )
+        return _CannedResponse(result)
+
+    return HttpClient(
+        transport=answer, sleep=lambda _seconds: None, monotonic=_stopped_clock
+    )
+
+
+def canned_failure(result: Reply | Exception) -> NetworkFailure:
+    """The error the production client raises for `result`."""
+    try:
+        canned_client(result).fetch("https://example.com/canned")
+    except NetworkFailure as failure:
+        return failure
+    raise AssertionError(f"{result} is not a failure")

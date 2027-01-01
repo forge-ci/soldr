@@ -9,9 +9,7 @@ import json
 import re
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
@@ -28,17 +26,26 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
 
 # Resolve the adapter from the same reviewed checkout as this policy.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+for _p in (Path(__file__).resolve().parent, _REPO_ROOT / "src", _REPO_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncGitClient,
     Revision,
 )
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpRequest,
+    HttpResponse,
+    RetryPolicy,
+    parse_json_body,
+)
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
+HTTP = HttpClient()
 SELECTOR_SCHEMA = "fleet-ci-mode/v1"
 
 
@@ -340,6 +347,21 @@ def permission_from_response(
     )
 
 
+def _fetch_fresh(url: str, token: str, timeout: float) -> HttpResponse:
+    """Read the live answer. The client logs why, if there is none."""
+    headers = HttpHeaders(
+        {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Cache-Control": "no-cache",
+        }
+    )
+    return HTTP.fetch(
+        HttpRequest(url, headers=headers), policy=RetryPolicy.within(timeout)
+    )
+
+
 def lookup_author_permission(
     event: object, repository: str, token: str, *, timeout: float = 20.0
 ) -> str | None:
@@ -363,30 +385,24 @@ def lookup_author_permission(
     ):
         return None
     author = urllib.parse.quote(login, safe="")
-    request = urllib.request.Request(
-        f"https://api.github.com/repos/{repository}/collaborators/{author}/permission",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "Cache-Control": "no-cache",
-        },
-    )
+    url = f"https://api.github.com/repos/{repository}/collaborators/{author}/permission"
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            data = json.load(response)
-            if not isinstance(data, dict):
-                return None
-            return permission_from_response(
-                data,
-                login=login,
-                response_date=response.headers.get("Date", ""),
-                now=time.time(),
-            )
-    except (urllib.error.URLError, OSError, ValueError):
+        response = _fetch_fresh(url, token, timeout)
+        data = parse_json_body(response.body).value
+    except (OSError, ValueError):
+        # None is "unknown", which every caller treats as no permission.
         return None
+    if not isinstance(data, dict):
+        return None
+    return permission_from_response(
+        data,
+        login=login,
+        response_date=response.headers.get("Date", ""),
+        now=time.time(),
+    )
 
 
+# pyrighter: edge
 def lookup_current_pull_request(
     event: object, repository: str, token: str, *, timeout: float = 20.0
 ) -> JsonPayload | None:
@@ -407,49 +423,40 @@ def lookup_current_pull_request(
         or base.get("full_name") != repository
     ):
         return None
-    request = urllib.request.Request(
-        f"https://api.github.com/repos/{repository}/pulls/{number}",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "Cache-Control": "no-cache",
-        },
-    )
+    url = f"https://api.github.com/repos/{repository}/pulls/{number}"
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            data = json.load(response)
-            age = (
-                time.time()
-                - parsedate_to_datetime(response.headers.get("Date", "")).timestamp()
+        response = _fetch_fresh(url, token, timeout)
+        data = parse_json_body(response.body).value
+        age = (
+            time.time()
+            - parsedate_to_datetime(response.headers.get("Date", "")).timestamp()
+        )
+        if not isinstance(data, dict) or not 0 <= age <= 60:
+            return None
+        current_base = data.get("base")
+        current_base = (
+            current_base.get("repo") if isinstance(current_base, dict) else None
+        )
+        labels = data.get("labels")
+        if (
+            data.get("number") != number
+            or not isinstance(current_base, dict)
+            or current_base.get("full_name") != repository
+            or not _pr_is_open(data)
+            or not isinstance(labels, list)
+            or any(
+                not isinstance(label, dict) or not isinstance(label.get("name"), str)
+                for label in labels
             )
-            if not isinstance(data, dict) or not 0 <= age <= 60:
-                return None
-            current_base = data.get("base")
-            current_base = (
-                current_base.get("repo") if isinstance(current_base, dict) else None
-            )
-            labels = data.get("labels")
-            if (
-                data.get("number") != number
-                or not isinstance(current_base, dict)
-                or current_base.get("full_name") != repository
-                or not _pr_is_open(data)
-                or not isinstance(labels, list)
-                or any(
-                    not isinstance(label, dict)
-                    or not isinstance(label.get("name"), str)
-                    for label in labels
-                )
-            ):
-                return None
-            current_event = JsonPayload({"number": number, "pull_request": data})
-            try:
-                select_mode("pull_request", current_event, "")
-            except BannedPrLabelError:
-                return current_event
+        ):
+            return None
+        current_event = JsonPayload({"number": number, "pull_request": data})
+        try:
+            select_mode("pull_request", current_event, "")
+        except BannedPrLabelError:
             return current_event
-    except (urllib.error.URLError, OSError, ValueError, TypeError, OverflowError):
+        return current_event
+    except (OSError, ValueError, TypeError, OverflowError):
         return None
 
 

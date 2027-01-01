@@ -11,28 +11,25 @@
 //!   - `<base>/manifests/latest-<repo_compat_hash>`
 //! - Local/NAS mirrors (`file://<dir>`)
 //! - Optional bearer authentication (`SOLDR_SNAPSHOT_REMOTE_TOKEN`, never logged)
-//! - Bounded exponential retry/backoff on transient 5xx / 429 / transport errors
-//!   (fails fast on 4xx client/auth errors).
+//! - Bounded, logged retries on transient 5xx / 429 / transport errors, and none
+//!   on 4xx client/auth errors. `soldr-fetch` owns the HTTP client.
 
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use kernal_api::hash::Sha256Hasher;
-use kernal_api::http::{Client, Limits, Method, Request};
 use serde::{Deserialize, Serialize};
 
-use crate::core::{hex_lower, SoldrError};
+use crate::core::{hex_lower, NetworkFailureKind, SoldrError};
+use soldr_fetch::fetch::snapshot_transfer::SnapshotHttp;
+pub use soldr_fetch::fetch::snapshot_transfer::{
+    RetryPolicy, DEFAULT_REMOTE_BASE_DELAY, DEFAULT_REMOTE_MAX_ATTEMPTS,
+};
 
 /// Environment variable supplying an optional bearer token for remote snapshot
 /// HTTP/OCI requests (matches `forge-ci/setup-soldr#761`).
 pub const SNAPSHOT_REMOTE_TOKEN_ENV: &str = "SOLDR_SNAPSHOT_REMOTE_TOKEN";
-
-/// Default retry attempts for transient HTTP 5xx / 429 / transport failures.
-pub const DEFAULT_REMOTE_MAX_ATTEMPTS: usize = 4;
-/// Default initial backoff delay before retry #1 (doubles per attempt).
-pub const DEFAULT_REMOTE_BASE_DELAY: Duration = Duration::from_millis(100);
 
 /// Latest-snapshot pointer stored at `<remote>/latest/<repo_compat_hash>.json`
 /// (or OCI manifest endpoint).
@@ -104,29 +101,6 @@ impl RemoteAuthConfig {
         self.bearer_token
             .as_deref()
             .map(|tok| format!("Bearer {tok}"))
-    }
-}
-
-/// Bounded exponential retry policy for transient remote HTTP failures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetryPolicy {
-    pub max_attempts: usize,
-    pub base_delay: Duration,
-}
-
-impl Default for RetryPolicy {
-    fn default() -> Self {
-        Self {
-            max_attempts: DEFAULT_REMOTE_MAX_ATTEMPTS,
-            base_delay: DEFAULT_REMOTE_BASE_DELAY,
-        }
-    }
-}
-
-impl RetryPolicy {
-    fn delay_for_attempt(&self, attempt_zero_based: usize) -> Duration {
-        let shift = (attempt_zero_based as u32).min(4);
-        self.base_delay.saturating_mul(1u32 << shift)
     }
 }
 
@@ -302,28 +276,22 @@ pub async fn publish_snapshot_archive_with_options(
     let pointer_url = endpoint.pointer_url(&ptr_id);
     let archive_bytes_vec = std::fs::read(archive_path)?;
 
-    let client = Client::new(snapshot_http_limits())
-        .map_err(|err| SoldrError::Network(format!("create HTTP client: {err}")))?;
-    http_post_bytes(
-        &client,
-        &archive_url,
-        &archive_bytes_vec,
-        endpoint.archive_content_type(),
-        Some(&archive_sha256),
-        auth,
-        retry,
-    )
-    .await?;
-    http_post_bytes(
-        &client,
-        &pointer_url,
-        &pointer_bytes,
-        endpoint.pointer_content_type(),
-        None,
-        auth,
-        retry,
-    )
-    .await?;
+    let http = SnapshotHttp::new(auth.authorization_header(), retry)?;
+    // Repeatable: the archive is stored under its own key or digest, so every
+    // attempt writes the same bytes to the same address.
+    let digest = format!("sha256:{archive_sha256}");
+    let archive_headers = [
+        ("content-type", endpoint.archive_content_type()),
+        ("x-soldr-snapshot-digest", digest.as_str()),
+    ];
+    http.post_repeatable(&archive_url, &archive_headers, &archive_bytes_vec)
+        .await?;
+    // Repeatable too: every attempt writes the same pointer. At worst a repeat
+    // replaces a newer pointer from another publisher. This one still names a
+    // valid archive, and a reader checks that archive against its digest.
+    let pointer_headers = [("content-type", endpoint.pointer_content_type())];
+    http.post_repeatable(&pointer_url, &pointer_headers, &pointer_bytes)
+        .await?;
 
     Ok(RemotePublishReceipt {
         archive_url,
@@ -424,9 +392,8 @@ pub async fn fetch_latest_snapshot_with_options(
     }
 
     let pointer_url = endpoint.pointer_url(&ptr_id);
-    let client = Client::new(snapshot_http_limits())
-        .map_err(|err| SoldrError::Network(format!("create HTTP client: {err}")))?;
-    let Some(pointer_bytes) = http_get_optional(&client, &pointer_url, auth, retry).await? else {
+    let http = SnapshotHttp::new(auth.authorization_header(), retry)?;
+    let Some(pointer_bytes) = http.get_optional(&pointer_url).await? else {
         return Ok(RemoteFetchOutcome::NotFound);
     };
     let pointer: RemoteSnapshotPointer = serde_json::from_slice(&pointer_bytes)
@@ -436,10 +403,14 @@ pub async fn fetch_latest_snapshot_with_options(
     }
 
     let archive_url = endpoint.archive_url(&pointer.key_id, &pointer.archive_sha256);
-    let Some(archive_bytes) = http_get_optional(&client, &archive_url, auth, retry).await? else {
-        return Err(SoldrError::Network(format!(
-            "remote pointer references missing archive {archive_url}"
-        )));
+    let Some(archive_bytes) = http.get_optional(&archive_url).await? else {
+        return Err(SoldrError::network(
+            NetworkFailureKind::ClientError,
+            format!(
+                "remote pointer references missing archive {}",
+                pointer.key_id
+            ),
+        ));
     };
     let local_archive = dest_dir.join(format!("{}.tar.zst", pointer.key_id));
     write_bytes_atomic(&archive_bytes, &local_archive)?;
@@ -448,15 +419,6 @@ pub async fn fetch_latest_snapshot_with_options(
         pointer,
         archive_path: local_archive,
     })
-}
-
-fn snapshot_http_limits() -> Limits {
-    Limits {
-        max_request_bytes: 512 * 1024 * 1024,
-        max_body_bytes: 512 * 1024 * 1024,
-        total_timeout: Duration::from_secs(300),
-        ..Limits::default()
-    }
 }
 
 fn base_already_present(local_bases_dir: Option<&Path>, key_id: &str) -> bool {
@@ -472,10 +434,6 @@ fn base_already_present(local_bases_dir: Option<&Path>, key_id: &str) -> bool {
     )
 }
 
-fn is_retryable_status(status: u16) -> bool {
-    status == 429 || (500..=599).contains(&status)
-}
-
 fn verify_downloaded_sha256(path: &Path, expected_hex: &str) -> Result<(), SoldrError> {
     let (actual_hex, _) = sha256_file_hex(path)?;
     if actual_hex != expected_hex {
@@ -485,105 +443,6 @@ fn verify_downloaded_sha256(path: &Path, expected_hex: &str) -> Result<(), Soldr
         )));
     }
     Ok(())
-}
-
-async fn http_post_bytes(
-    client: &Client,
-    url: &str,
-    body: &[u8],
-    content_type: &str,
-    digest_sha256: Option<&str>,
-    auth: &RemoteAuthConfig,
-    retry: RetryPolicy,
-) -> Result<(), SoldrError> {
-    let attempts = retry.max_attempts.max(1);
-    let auth_header = auth.authorization_header();
-    let digest_header = digest_sha256.map(|hex| format!("sha256:{hex}"));
-    for attempt in 0..attempts {
-        let mut headers: Vec<(&str, &str)> = vec![("content-type", content_type)];
-        if let Some(ref val) = auth_header {
-            headers.push(("authorization", val.as_str()));
-        }
-        if let Some(ref val) = digest_header {
-            headers.push(("x-soldr-snapshot-digest", val.as_str()));
-        }
-        let req = Request {
-            method: Method::Post,
-            url,
-            headers: &headers,
-            body,
-        };
-        match client.execute(req).await {
-            Ok(resp) if (200..300).contains(&resp.status()) => return Ok(()),
-            Ok(resp) if is_retryable_status(resp.status()) && attempt + 1 < attempts => {
-                kernal_api::rt::tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
-            }
-            Ok(resp) => {
-                return Err(SoldrError::Network(format!(
-                    "POST {url} returned HTTP {}",
-                    resp.status()
-                )));
-            }
-            Err(_) if attempt + 1 < attempts => {
-                kernal_api::rt::tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
-            }
-            Err(err) => {
-                return Err(SoldrError::Network(format!("POST {url} failed: {err}")));
-            }
-        }
-    }
-    Err(SoldrError::Network(format!(
-        "POST {url} exhausted {attempts} retry attempts"
-    )))
-}
-
-async fn http_get_optional(
-    client: &Client,
-    url: &str,
-    auth: &RemoteAuthConfig,
-    retry: RetryPolicy,
-) -> Result<Option<Vec<u8>>, SoldrError> {
-    let attempts = retry.max_attempts.max(1);
-    let auth_header = auth.authorization_header();
-    for attempt in 0..attempts {
-        let mut headers: Vec<(&str, &str)> = Vec::new();
-        if let Some(ref val) = auth_header {
-            headers.push(("authorization", val.as_str()));
-        }
-        let req = Request {
-            method: Method::Get,
-            url,
-            headers: &headers,
-            body: &[],
-        };
-        match client.execute(req).await {
-            Ok(resp) if resp.status() == 404 => return Ok(None),
-            Ok(resp) if (200..300).contains(&resp.status()) => {
-                let bytes = resp.into_bytes().await.map_err(|err| {
-                    SoldrError::Network(format!("read body from {url} failed: {err}"))
-                })?;
-                return Ok(Some(bytes));
-            }
-            Ok(resp) if is_retryable_status(resp.status()) && attempt + 1 < attempts => {
-                kernal_api::rt::tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
-            }
-            Ok(resp) => {
-                return Err(SoldrError::Network(format!(
-                    "GET {url} returned HTTP {}",
-                    resp.status()
-                )));
-            }
-            Err(_) if attempt + 1 < attempts => {
-                kernal_api::rt::tokio::time::sleep(retry.delay_for_attempt(attempt)).await;
-            }
-            Err(err) => {
-                return Err(SoldrError::Network(format!("GET {url} failed: {err}")));
-            }
-        }
-    }
-    Err(SoldrError::Network(format!(
-        "GET {url} exhausted {attempts} retry attempts"
-    )))
 }
 
 fn write_bytes_atomic(bytes: &[u8], dest: &Path) -> io::Result<()> {
@@ -677,6 +536,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::time::Duration;
 
     fn fast_retry() -> RetryPolicy {
         RetryPolicy {
@@ -885,6 +745,53 @@ mod tests {
             1,
             "warm local base must skip downloading the remote blob"
         );
+        task.abort();
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn a_digest_mismatch_is_final_on_the_first_download() {
+        let pointer = RemoteSnapshotPointer {
+            schema_version: 1,
+            key_id: "key123".into(),
+            compat_key: "compat-1".into(),
+            repo: "forge-ci/soldr".into(),
+            archive_sha256: "0".repeat(64),
+            archive_bytes: 7,
+            created_unix_ms: 0,
+        };
+        let pointer = serde_json::to_vec(&pointer).unwrap();
+        let archive_reads = Arc::new(AtomicUsize::new(0));
+        let reads = Arc::clone(&archive_reads);
+        let server = Server::bind("127.0.0.1:0".parse().unwrap(), Limits::default())
+            .await
+            .unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let task = kernal_api::rt::tokio::spawn(server.serve(move |req: ServerRequest| {
+            let body = if req.path().starts_with("/latest/") {
+                pointer.clone()
+            } else {
+                reads.fetch_add(1, Ordering::SeqCst);
+                b"changed".to_vec()
+            };
+            async move { ServerResponse::new(200, body).unwrap() }
+        }));
+        let dest = kernal_api::fs::TemporaryDirectory::new().unwrap();
+
+        let error = fetch_latest_snapshot_with_options(
+            &url,
+            "forge-ci/soldr",
+            "compat-1",
+            None,
+            dest.path(),
+            &RemoteAuthConfig::default(),
+            fast_retry(),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains("sha256 mismatch"), "{error}");
+        assert_eq!(archive_reads.load(Ordering::SeqCst), 1);
+        assert!(!dest.path().join("key123.tar.zst").exists());
         task.abort();
     }
 }

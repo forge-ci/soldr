@@ -10,10 +10,10 @@ import unittest
 import urllib.error
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import ClassVar, Self
+from typing import Any
 from unittest import mock
 
-from _script_loader import load_sibling_script
+from _script_loader import load_sibling_script, network_faults
 
 script = load_sibling_script("download_catalogued_asset")
 
@@ -51,11 +51,13 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
             urls=["https://example.test/asset.tar.gz"],
             sha256=script.hashlib.sha256(payload).hexdigest(),
         )
-        response = mock.MagicMock()
-        response.__enter__.return_value = io.BytesIO(payload)
         with (
             tempfile.TemporaryDirectory() as temp,
-            mock.patch.object(script, "open_url", return_value=response),
+            mock.patch.object(
+                script,
+                "HTTP",
+                network_faults.canned_client(network_faults.Reply(payload)),
+            ),
         ):
             output = Path(temp) / metadata.filename
             result = script.download_verified(metadata.to_wire(), output)
@@ -68,11 +70,13 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
             urls=["https://example.test/asset.tar.gz"],
             sha256="0" * 64,
         )
-        response = mock.MagicMock()
-        response.__enter__.return_value = io.BytesIO(b"tampered")
         with (
             tempfile.TemporaryDirectory() as temp,
-            mock.patch.object(script, "open_url", return_value=response),
+            mock.patch.object(
+                script,
+                "HTTP",
+                network_faults.canned_client(network_faults.Reply(b"tampered")),
+            ),
         ):
             with self.assertRaisesRegex(SystemExit, "sha256 mismatch"):
                 script.download_verified(
@@ -105,14 +109,12 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
             ],
             sha256=script.hashlib.sha256(payload).hexdigest(),
         )
-        responses = []
-        for part in payloads:
-            response = mock.MagicMock()
-            response.__enter__.return_value = io.BytesIO(part)
-            responses.append(response)
+        client = network_faults.canned_client(
+            *(network_faults.Reply(part) for part in payloads)
+        )
         with (
             tempfile.TemporaryDirectory() as temp,
-            mock.patch.object(script, "open_url", side_effect=responses),
+            mock.patch.object(script, "HTTP", client),
         ):
             output = Path(temp) / metadata.filename
             result = script.download_verified(metadata.to_wire(), output)
@@ -126,22 +128,18 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
             urls=["https://example.test/asset.tar.gz"],
             sha256=script.hashlib.sha256(payload).hexdigest(),
         )
-        response = mock.MagicMock()
-        response.__enter__.return_value = io.BytesIO(payload)
+        sent: list[Any] = []
+        client = network_faults.canned_client(
+            ConnectionResetError(), network_faults.Reply(payload), sent=sent
+        )
         with (
             tempfile.TemporaryDirectory() as temp,
-            mock.patch.object(
-                script,
-                "open_url",
-                side_effect=[urllib.error.URLError("reset"), response],
-            ) as open_url,
-            mock.patch.object(script.time, "sleep") as sleep,
+            mock.patch.object(script, "HTTP", client),
         ):
             output = Path(temp) / metadata.filename
             script.download_verified(metadata.to_wire(), output)
 
-        self.assertEqual(open_url.call_count, 2)
-        sleep.assert_called_once_with(script.TRANSFER.retry_base_delay_secs)
+        self.assertEqual(len(sent), 2)
 
     def test_failed_signed_url_never_leaks_its_query_token(self) -> None:
         secret = "download-token-must-not-leak"
@@ -155,8 +153,10 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as temp,
             mock.patch.object(
                 script,
-                "open_url",
-                side_effect=urllib.error.URLError(f"transport included {secret}"),
+                "HTTP",
+                network_faults.canned_client(
+                    urllib.error.URLError(f"transport included {secret}")
+                ),
             ),
             mock.patch.object(script, "TRANSFER", replace(script.TRANSFER, attempts=1)),
             contextlib.redirect_stderr(stderr),
@@ -168,65 +168,37 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
         self.assertNotIn(secret, str(raised.exception))
 
     def test_retry_resumes_only_from_a_matching_partial_response(self) -> None:
-        prefix = b"partial "
-        suffix = b"payload"
-        payload = prefix + suffix
-
-        class PartialResponse:
-            def __enter__(self) -> Self:
-                return self
-
-            def __exit__(self, *_args: object) -> None:
-                return None
-
-            def read(self, _size: int) -> bytes:
-                if self.chunk:
-                    result = self.chunk
-                    self.chunk = b""
-                    return result
-                raise urllib.error.URLError("connection reset")
-
-            chunk = prefix
-
-        class ResumeResponse:
-            status = 206
-            headers: ClassVar[dict[str, str]] = {
-                "Content-Range": f"bytes {len(prefix)}-{len(payload) - 1}/{len(payload)}"
-            }
-
-            def __enter__(self) -> Self:
-                return self
-
-            def __exit__(self, *_args: object) -> None:
-                return None
-
-            def read(self, _size: int) -> bytes:
-                result = self.chunk
-                self.chunk = b""
-                return result
-
-            chunk = suffix
-
+        suffix = b" and the rest"
+        payload = network_faults.HALF_BODY + suffix
+        url = "https://example.test/asset.tar.gz"
         metadata = AssetFixture(
             size_bytes=len(payload),
-            urls=["https://example.test/asset.tar.gz"],
+            urls=[url],
             sha256=script.hashlib.sha256(payload).hexdigest(),
         )
-        with (
-            tempfile.TemporaryDirectory() as temp,
-            mock.patch.object(
-                script,
-                "open_url",
-                side_effect=[PartialResponse(), ResumeResponse()],
-            ) as open_url,
-            mock.patch.object(script.time, "sleep"),
-        ):
-            output = Path(temp) / metadata.filename
-            script.download_verified(metadata.to_wire(), output)
-            self.assertEqual(output.read_bytes(), payload)
-
-        resumed_request = open_url.call_args_list[1].args[0]
-        self.assertEqual(resumed_request.get_header("Range"), f"bytes={len(prefix)}-")
+        served = (
+            f"bytes {len(network_faults.HALF_BODY)}-{len(payload) - 1}/{len(payload)}"
+        )
+        resumed = network_faults.Reply(
+            suffix, 206, network_faults.HttpHeaders({"Content-Range": served})
+        )
+        # A server that ignores Range sends the whole file, so start over.
+        for second in (resumed, network_faults.Reply(payload)):
+            with (
+                self.subTest(second=second),
+                tempfile.TemporaryDirectory() as temp,
+                network_faults.FaultServer(
+                    {url: [network_faults.Fault.RESET_MID_BODY, second]}
+                ) as server,
+                mock.patch.object(script, "HTTP", server.client()),
+            ):
+                output = Path(temp) / metadata.filename
+                script.download_verified(metadata.to_wire(), output)
+                self.assertEqual(output.read_bytes(), payload)
+                self.assertIn(
+                    f"range: bytes={len(network_faults.HALF_BODY)}-",
+                    server.request_heads[1].lower(),
+                )
 
     def test_direct_transport_rejects_plaintext_and_credentials(self) -> None:
         for url in (

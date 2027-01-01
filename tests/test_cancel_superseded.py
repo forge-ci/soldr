@@ -11,6 +11,7 @@ from typing import NoReturn
 
 import pytest
 import yaml
+from network_faults import NetworkFailure, canned_failure
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "cancel_superseded.py"
@@ -25,16 +26,18 @@ spec.loader.exec_module(cs)
 REPO = "forge-ci/soldr"
 
 
-def _http_error(code: int, run_id: int, *, secret: str = "") -> urllib.error.HTTPError:
+def _http_error(code: int, run_id: int, *, secret: str = "") -> NetworkFailure:
     headers = email.message.Message()
     if secret:
         headers["Authorization"] = f"Bearer {secret}"
-    return urllib.error.HTTPError(
-        f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/cancel",
-        code,
-        f"HTTP {code} error {secret}".strip(),
-        headers,
-        None,
+    return canned_failure(
+        urllib.error.HTTPError(
+            f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/cancel",
+            code,
+            f"HTTP {code} error {secret}".strip(),
+            headers,
+            None,
+        )
     )
 
 

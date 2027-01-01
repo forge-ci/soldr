@@ -142,7 +142,9 @@ async fn seed_one(
     let client = asset_http_client("rustup pre-seed")?;
     let response = send_asset_request(get_request(&client, url), url, ASSET_HEADER_TIMEOUT)
         .await
-        .map_err(|error| SoldrError::Network(format!("GET {url}: {error}")))?;
+        .map_err(|error| {
+            error.map_network_message(|message| format!("GET {url}: network error: {message}"))
+        })?;
     let downloaded = stream_response_to_temp_file(response, url, ASSET_IDLE_TIMEOUT).await?;
     let actual_sha =
         Sha256Hex::parse_ascii_case_insensitive(downloaded.sha256()).map_err(|_| {

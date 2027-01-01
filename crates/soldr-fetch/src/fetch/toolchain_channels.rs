@@ -328,7 +328,8 @@ async fn fetch_url_once(url: &str) -> Result<FetchedBody, OriginError> {
         .map_err(OriginError::Unavailable)?;
         let status = response.status();
         if !(200..300).contains(&status) {
-            let err = SoldrError::Network(format!("{safe_url} returned HTTP {status}"));
+            let err =
+                SoldrError::network_status(status, format!("{safe_url} returned HTTP {status}"));
             return Err(OriginError::from_status(status, err));
         }
         let body = stream_download::read_control_text(
@@ -343,7 +344,7 @@ async fn fetch_url_once(url: &str) -> Result<FetchedBody, OriginError> {
     kernal_api::rt::tokio::time::timeout(TOOLCHAIN_CHANNELS_FETCH_TIMEOUT, attempt)
         .await
         .map_err(|_| {
-            OriginError::Unavailable(SoldrError::Network(format!(
+            OriginError::Unavailable(SoldrError::network_timeout(format!(
                 "timed out fetching {safe_url}"
             )))
         })?

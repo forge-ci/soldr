@@ -15,6 +15,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import tomllib
 from collections.abc import Awaitable, Callable, Generator, Sequence
 from dataclasses import dataclass
@@ -1324,12 +1325,38 @@ def classify_contributor_trust(
     return ContributorTrust.EXTERNAL
 
 
+@dataclass(frozen=True)
+class _WireBody:
+    """A decoded JSON body of any shape."""
+
+    value: object
+
+
+def parse_wire_body(raw: bytes) -> _WireBody:
+    return _WireBody(cast(object, json.loads(raw.decode("utf-8", "replace"))))
+
+
+_API_FETCH_ATTEMPTS = 3
+_NO_ANSWER_STATUS = 0
+
+
 def github_api_fetch(
     url: str, token: str, *, timeout: float = _API_FETCH_TIMEOUT_SECS
 ) -> object:
-    """Stdlib GitHub REST GET helper matching `ci_lint.github_api.FetchStatusFn`."""
+    """Stdlib GitHub REST GET helper matching `ci_lint.github_api.FetchStatusFn`.
+
+    Returns `(status, body)`. Status 0 means the server gave no usable answer;
+    callers accept only 200, so it can never count as proof.
+
+    This has its own small retry because the verifier runs under `python -I`
+    from a staged copy that has no `network_client.py` beside it (soldr#6006).
+    All attempts together stay within `timeout`.
+    """
+    import http.client
+    import ssl
     import urllib.error
     import urllib.request
+    from urllib.parse import urlsplit
 
     headers = {
         "Accept": "application/vnd.github+json",
@@ -1338,18 +1365,42 @@ def github_api_fetch(
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return (int(resp.status), json.load(resp))
-    except urllib.error.HTTPError as exc:
+    request = urllib.request.Request(url, headers=headers)
+    limit = time.monotonic() + timeout
+    answer: object = (_NO_ANSWER_STATUS, _ClaimWireMap())
+    for attempt in range(1, _API_FETCH_ATTEMPTS + 1):
+        remaining = limit - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            body: object = json.loads(exc.read().decode("utf-8", errors="replace"))
+            with urllib.request.urlopen(request, timeout=remaining) as response:
+                return (int(response.status), parse_wire_body(response.read()).value)
+        except urllib.error.HTTPError as error:
+            try:
+                body: object = parse_wire_body(error.read()).value
+            except (OSError, ValueError, http.client.HTTPException):
+                body = _ClaimWireMap()
+            answer = (int(error.code), body)
+            cause = f"HTTP {error.code}"
+            again = error.code in (408, 429) or error.code >= 500
+        except (OSError, http.client.HTTPException) as error:
+            reason: object = getattr(error, "reason", error)
+            answer = (_NO_ANSWER_STATUS, _ClaimWireMap())
+            cause = type(reason).__name__
+            again = not isinstance(reason, ssl.SSLCertVerificationError)
         except ValueError:
-            body = {}
-        return (int(exc.code), body)
-    except (urllib.error.URLError, OSError, ValueError):
-        return (0, _ClaimWireMap())
+            return (_NO_ANSWER_STATUS, _ClaimWireMap())
+        print(
+            f"network: GET {urlsplit(url).hostname} failed: {cause} "
+            f"attempt={attempt}/{_API_FETCH_ATTEMPTS}",
+            file=sys.stderr,
+        )
+        delay = float(2 ** (attempt - 1))
+        if not again or time.monotonic() + delay >= limit:
+            break
+        if attempt < _API_FETCH_ATTEMPTS:
+            time.sleep(delay)
+    return answer
 
 
 @dataclass(frozen=True)

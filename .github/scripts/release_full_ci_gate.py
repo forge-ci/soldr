@@ -5,13 +5,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
+import math
 import re
 import subprocess
 import sys
-import urllib.request
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple, cast
 
 # Dependency-free typed Git client also works when invoked by absolute path.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +36,13 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     RemoteName,
     Revision,
 )
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpRequest,
+    RetryPolicy,
+    parse_json_body,
+)
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -53,7 +59,15 @@ class GateError(RuntimeError):
     """Release candidate has no acceptable full-CI proof."""
 
 
+class JsonObject(dict[str, Any]):
+    """A GitHub API object (PY-002)."""
+
+
 MAIN_BRANCH = "main"
+HTTP = HttpClient()
+# The run and every page of its jobs share this. The promotion gate runs in the
+# same 5-minute job, so both must fit.
+PROOF_BUDGET_SECS = 120.0
 
 
 def validate(run: dict, jobs: list[dict], *, sha: str, repository: str) -> None:
@@ -136,16 +150,22 @@ def jobs_prove_full_ci(jobs: list[dict]) -> bool:
     return True
 
 
-def get_json(url: str, token: str) -> dict:
-    request = urllib.request.Request(
+def get_json(url: str, token: str, *, deadline: float = math.inf) -> JsonObject:
+    request = HttpRequest(
         url,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-        },
+        headers=HttpHeaders(
+            {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+            }
+        ),
     )
-    with urllib.request.urlopen(request, timeout=20) as response:
-        return json.load(response)
+    policy = RetryPolicy(timeout_secs=20, budget_secs=PROOF_BUDGET_SECS)
+    response = HTTP.fetch(request, policy=policy, deadline=deadline)
+    document = parse_json_body(response.body).value
+    if not isinstance(document, dict):
+        raise GateError("unexpected GitHub API response")
+    return cast(JsonObject, document)
 
 
 async def verify_candidate(sha: str) -> None:
@@ -219,12 +239,15 @@ def main() -> int:
     base = (
         f"https://api.github.com/repos/{args.repository}/actions/runs/{args.ci_run_id}"
     )
-    run = get_json(base, token)
+    deadline = HTTP.monotonic() + PROOF_BUDGET_SECS
+    run = get_json(base, token, deadline=deadline)
     jobs = []
     page = 1
     while True:
         response = get_json(
-            f"{base}/jobs?filter=latest&per_page=100&page={page}", token
+            f"{base}/jobs?filter=latest&per_page=100&page={page}",
+            token,
+            deadline=deadline,
         )
         batch = response["jobs"]
         jobs.extend(batch)

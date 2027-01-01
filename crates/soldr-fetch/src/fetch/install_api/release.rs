@@ -105,7 +105,10 @@ pub async fn find_release_asset(
         return Ok(None);
     }
     if !(200..300).contains(&status) {
-        return Err(SoldrError::Network(format!("{url} failed: HTTP {status}")));
+        return Err(SoldrError::network_status(
+            status,
+            format!("{url} failed: HTTP {status}"),
+        ));
     }
     let text = read_control_text(resp, &url, CONTROL_HEADER_TIMEOUT).await?;
     select_release_asset(&text, triple, binary_names)

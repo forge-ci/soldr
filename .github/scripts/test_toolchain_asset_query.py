@@ -7,12 +7,11 @@ import hashlib
 import json
 import unittest
 import urllib.error
-from email.message import Message
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from _script_loader import load_script_module
+from _script_loader import load_script_module, network_faults
 
 SCRIPT = Path(__file__).with_name("toolchain_asset_query.py")
 taq = load_script_module(SCRIPT, "toolchain_asset_query")
@@ -265,8 +264,10 @@ class ToolchainAssetQueryTests(unittest.TestCase):
         with (
             mock.patch.object(
                 taq,
-                "open_url",
-                side_effect=urllib.error.URLError(f"transport included {secret}"),
+                "HTTP",
+                network_faults.canned_client(
+                    urllib.error.URLError(f"transport included {secret}")
+                ),
             ),
             self.assertRaisesRegex(SystemExit, "network error") as raised,
         ):
@@ -320,12 +321,14 @@ class ToolchainAssetQueryTests(unittest.TestCase):
 
     def test_http_errors_classify_failover(self) -> None:
         for code, failover in ((404, True), (503, True), (403, False)):
-            error = urllib.error.HTTPError(
-                "https://example.test/m", code, "x", Message(), None
-            )
             with (
-                mock.patch.object(taq, "open_url", side_effect=error),
-                mock.patch.object(taq.time, "sleep"),
+                mock.patch.object(
+                    taq,
+                    "HTTP",
+                    network_faults.canned_client(
+                        network_faults.Reply(http_status=code)
+                    ),
+                ),
                 self.assertRaises(taq.NetworkFetchError) as raised,
             ):
                 taq.fetch_bytes("https://example.test/manifest.json")

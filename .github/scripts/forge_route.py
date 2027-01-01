@@ -22,21 +22,29 @@ Outputs written to ``GITHUB_OUTPUT``:
 
 from __future__ import annotations
 
-import http.client
 import json
 import math
 import re
 import sys
-import urllib.error
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import NoReturn, cast
 from urllib.parse import urlencode
-from urllib.request import urlopen
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_SCRIPTS = Path(__file__).resolve().parent
+for _p in (_SCRIPTS, _SCRIPTS.parents[1] / "src"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    NetworkFailure,
+    NetworkFailureKind,
+    RetryPolicy,
+    parse_json_body,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -47,6 +55,11 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
+HTTP = HttpClient()
+STATUS_POLICY = RetryPolicy.once(
+    "routing falls back to hosted runners, which is faster than waiting",
+    timeout_secs=8,
+)
 STATUS_URL = "https://signal.forge-ci.com/v1/pool"
 DRAIN_REASONS = frozenset({"drain", "drained", "draining"})
 DISPATCHER_MAX_AGE_SECONDS = 180
@@ -508,8 +521,8 @@ def pool_unavailable(status: object, org: str, labels: list[str]) -> bool | None
 
 def fetch_pool_status(org: str) -> object:
     query = urlencode({"org": org.casefold()})
-    with urlopen(f"{STATUS_URL}?{query}", timeout=8) as response:
-        return cast(object, json.load(response))
+    response = HTTP.fetch(f"{STATUS_URL}?{query}", policy=STATUS_POLICY)
+    return parse_json_body(response.body).value
 
 
 def _classify_http_error(code: int) -> SignalProbeResult:
@@ -558,6 +571,37 @@ def _classify_http_error(code: int) -> SignalProbeResult:
     )
 
 
+def _classify_no_answer(error: OSError) -> SignalProbeResult:
+    cause = type(error).__name__
+    timed_out = isinstance(error, TimeoutError)
+    if isinstance(error, NetworkFailure):
+        if error.http_status is not None:
+            return _classify_http_error(error.http_status)
+        cause = str(error.kind)
+        timed_out = error.kind is NetworkFailureKind.TIMEOUT
+    if timed_out:
+        return SignalProbeResult(
+            category=SignalProbeCategory.TIMEOUT,
+            http_status=None,
+            summary="timed out querying Signal pool status",
+            owner=SIGNAL_OPERATORS,
+            remediation=(
+                "Check Signal service latency and runner egress connectivity; "
+                "workflows continue on hosted runners until Signal responds."
+            ),
+        )
+    return SignalProbeResult(
+        category=SignalProbeCategory.TRANSPORT_ERROR,
+        http_status=None,
+        summary=f"transport error ({cause}) querying Signal pool status",
+        owner=SIGNAL_OPERATORS,
+        remediation=(
+            "Check Signal ingress, DNS, TLS, and runner network egress; "
+            "workflows continue safely on hosted runners meanwhile."
+        ),
+    )
+
+
 def probe_signal_status(
     org: str,
     labels: list[str],
@@ -579,44 +623,7 @@ def probe_signal_status(
         )
     try:
         payload = fetch_status(org)
-    except urllib.error.HTTPError as exc:
-        code = int(exc.code)
-        return _classify_http_error(code)
-    except TimeoutError:
-        return SignalProbeResult(
-            category=SignalProbeCategory.TIMEOUT,
-            http_status=None,
-            summary="timed out querying Signal pool status",
-            owner=SIGNAL_OPERATORS,
-            remediation=(
-                "Check Signal service latency and runner egress connectivity; "
-                "workflows continue on hosted runners until Signal responds."
-            ),
-        )
-    except urllib.error.URLError as exc:
-        if isinstance(exc.reason, TimeoutError):
-            return SignalProbeResult(
-                category=SignalProbeCategory.TIMEOUT,
-                http_status=None,
-                summary="timed out querying Signal pool status",
-                owner=SIGNAL_OPERATORS,
-                remediation=(
-                    "Check Signal service latency and runner egress connectivity; "
-                    "workflows continue on hosted runners until Signal responds."
-                ),
-            )
-        reason_name = type(exc.reason).__name__
-        return SignalProbeResult(
-            category=SignalProbeCategory.TRANSPORT_ERROR,
-            http_status=None,
-            summary=f"transport error ({reason_name}) querying Signal pool status",
-            owner=SIGNAL_OPERATORS,
-            remediation=(
-                "Check Signal ingress, DNS, TLS, and runner network egress; "
-                "workflows continue safely on hosted runners meanwhile."
-            ),
-        )
-    except (json.JSONDecodeError, ValueError):
+    except ValueError:
         return SignalProbeResult(
             category=SignalProbeCategory.INVALID_JSON,
             http_status=None,
@@ -627,17 +634,8 @@ def probe_signal_status(
                 "workflows continue safely on hosted runners meanwhile."
             ),
         )
-    except (http.client.HTTPException, OSError) as exc:
-        return SignalProbeResult(
-            category=SignalProbeCategory.TRANSPORT_ERROR,
-            http_status=None,
-            summary=f"transport error ({type(exc).__name__}) querying Signal pool status",
-            owner=SIGNAL_OPERATORS,
-            remediation=(
-                "Check Signal ingress, TLS, and runner network stability; "
-                "workflows continue safely on hosted runners meanwhile."
-            ),
-        )
+    except OSError as exc:
+        return _classify_no_answer(exc)
     return diagnose_pool_status(payload, org, labels, quick_labels=quick_labels)
 
 

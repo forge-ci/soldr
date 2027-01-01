@@ -657,6 +657,7 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
 
     for rel in (
         ".github/scripts/env_access_ratchet.py",
+        ".github/scripts/network_access_lint.py",
         ".github/scripts/platform_cfg_boundary_ratchet.py",
         ".github/scripts/check_base_sha_script_compat.py",
         ".github/scripts/loc_ratchet.py",
@@ -666,7 +667,7 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("# stub\n", encoding="utf-8")
 
-    # 1. Ordinary diff runs the 4 fast static guards, NEVER target-run ownership tests.
+    # 1. Ordinary diff runs the 5 fast static guards, NEVER target-run ownership tests.
     ran: list[list[str]] = []
     rc = pf.run_fast_guard_preflight(
         tmp_path,
@@ -679,7 +680,7 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
         else "",
     )
     assert rc == 0
-    assert len(ran) == 4
+    assert len(ran) == 5
     assert all("test_target_run_ownership.py" not in " ".join(cmd) for cmd in ran)
 
     # 2. Diff touching `crates/**/tests/**` adds path-scoped ownership tests.
@@ -695,7 +696,7 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
         else "",
     )
     assert rc_tests == 0
-    assert len(ran_tests) == 5
+    assert len(ran_tests) == 6
     assert any("test_target_run_ownership.py" in " ".join(cmd) for cmd in ran_tests)
 
     # 3. Diff touching `ci/target-run-ownership.json` also adds path-scoped ownership tests.

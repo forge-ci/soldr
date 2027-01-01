@@ -43,7 +43,6 @@ import subprocess
 import sys
 import tomllib
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -52,7 +51,7 @@ from pathlib import Path
 from typing import NamedTuple, Protocol, cast
 
 ROOT = Path(__file__).resolve().parent.parent
-for _p in (ROOT / "src", ROOT / "ci"):
+for _p in (ROOT / ".github" / "scripts", ROOT / "src", ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position
@@ -85,8 +84,14 @@ from _tools import (  # noqa: E402 -- source-relative bootstrap
     async_transport_from_completed_process_runner,
     default_async_transport,
 )
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    parse_json_body,
+)
 
 from soldr._process import run_captured  # noqa: E402 -- source-relative bootstrap
+
+HTTP = HttpClient()
 
 
 class _GateModule(Protocol):
@@ -240,8 +245,7 @@ def fetch_npm_versions(package: str = NPM_PACKAGE) -> frozenset[str]:
     """Return every version published on npm for ``package``."""
     encoded = urllib.parse.quote(package, safe="")
     url = f"https://registry.npmjs.org/{encoded}"
-    with urllib.request.urlopen(url, timeout=30) as response:
-        payload = cast(object, json.loads(response.read().decode("utf-8")))
+    payload = parse_json_body(HTTP.fetch(url).body).value
     if not isinstance(payload, dict):
         raise ValueError(f"npm registry response for {package} is not an object")
     doc = cast(dict[str, object], payload)

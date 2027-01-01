@@ -192,10 +192,10 @@ async fn fetch_text(client: &kernal_api::http::Client, url: &str) -> Result<Stri
     )
     .await?;
     if response.status() != 200 {
-        return Err(SoldrError::Network(format!(
-            "{safe_url}: HTTP {}",
-            response.status()
-        )));
+        return Err(SoldrError::network_status(
+            response.status(),
+            format!("{safe_url}: HTTP {}", response.status()),
+        ));
     }
     stream_download::read_control_text(response, &safe_url, DOWNLOAD_TIMEOUT).await
 }

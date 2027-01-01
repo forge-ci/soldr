@@ -299,7 +299,11 @@ async fn fetch_text(url: &str) -> Result<(String, String), SoldrError> {
     let client = asset_http_client("rustup channel manifest")?;
     let response = send_asset_request(get_request(&client, url), url, ASSET_HEADER_TIMEOUT)
         .await
-        .map_err(|error| SoldrError::Network(format!("rustup plan: GET {url}: {error}")))?;
+        .map_err(|error| {
+            error.map_network_message(|message| {
+                format!("rustup plan: GET {url}: network error: {message}")
+            })
+        })?;
     let downloaded = stream_response_to_temp_file(response, url, ASSET_IDLE_TIMEOUT).await?;
     let text =
         std::fs::read_to_string(downloaded.path()).map_err(|error| SoldrError::Catalogue {

@@ -10,7 +10,8 @@ same way, unnoticed, behind its step's `continue-on-error`.
 This test follows the `soldr` imports of every script listed in a sparse
 checkout and run from it by the same job (and the imports of those modules
 in turn), and requires each imported `src/soldr/*.py` file in the same
-checkout.
+checkout. The same holds for a script's sibling modules in `.github/scripts/`
+and `ci/`, such as the shared `network_client.py` (#6005).
 """
 
 from __future__ import annotations
@@ -28,6 +29,27 @@ SOLDR_SRC = REPO_ROOT / "src" / "soldr"
 IMPORT_RE = re.compile(r"^\s*from soldr(?:\.(\w+))? import \(?([\w, ]+)", re.MULTILINE)
 # `from ._process import run_captured` inside the package.
 RELATIVE_RE = re.compile(r"^\s*from \.(\w+) import", re.MULTILINE)
+
+# `import release_plan`, `from network_client import X`, and the by-path form
+# `Path(__file__).with_name("release_completeness.py")`.
+SIBLING_RE = re.compile(
+    r"^(?:import|from) (\w+)|with_name\(\s*\"(\w+)\.py\"", re.MULTILINE
+)
+SCRIPT_DIRS = (REPO_ROOT / ".github" / "scripts", REPO_ROOT / "ci")
+
+
+def _sibling_scripts(script: Path) -> set[Path]:
+    """Every script module `script` loads at import time, transitively."""
+    found: set[Path] = set()
+    pending = [script]
+    while pending:
+        source = pending.pop().read_text(encoding="utf-8")
+        names = {a or b for a, b in SIBLING_RE.findall(source)}
+        for path in (d / f"{name}.py" for d in SCRIPT_DIRS for name in names):
+            if path.is_file() and path not in found | {script}:
+                found.add(path)
+                pending.append(path)
+    return found
 
 
 def _soldr_modules(source: str) -> set[str]:
@@ -112,8 +134,18 @@ def test_sparse_checkouts_ship_the_soldr_modules_their_scripts_import():
             if not entry.endswith(".py") or not script.is_file():
                 continue
             checked += 1
-            absent = sorted(_required_files(script) - entries)
+            siblings = _sibling_scripts(script)
+            required = {p.relative_to(REPO_ROOT).as_posix() for p in siblings}
+            for source in (script, *siblings):
+                required |= _required_files(source)
+            absent = sorted(required - entries)
             if absent:
                 missing.append(f"{workflow} job {job_id}: {entry} needs {absent}")
     assert checked, "found no sparse-checkout script runs; the parser is broken"
     assert not missing, "\n".join(missing)
+
+
+def test_sibling_scripts_are_followed_through_imports_and_by_path_loads():
+    script = SCRIPT_DIRS[0] / "verify_github_release_assets.py"
+    names = {path.name for path in _sibling_scripts(script)}
+    assert {"release_completeness.py", "network_client.py"} <= names

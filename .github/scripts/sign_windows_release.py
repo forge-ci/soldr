@@ -38,11 +38,9 @@ import argparse
 import asyncio
 import base64
 import hashlib
-import shutil
 import struct
 import sys
 import tempfile
-import urllib.request
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -52,7 +50,7 @@ from typing import NamedTuple, NoReturn
 
 # Ensure source-relative imports resolve under `python -I`.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+for _p in (Path(__file__).resolve().parent, _REPO_ROOT / "src", _REPO_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 
@@ -68,6 +66,11 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     SigningTokenEnvVar,
     TimestampUrl,
 )
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    NetworkFailure,
+    RetryPolicy,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -75,6 +78,8 @@ from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-posi
 JSIGN_VERSION = "7.6"
 JSIGN_URL = f"https://github.com/ebourg/jsign/releases/download/{JSIGN_VERSION}/jsign-{JSIGN_VERSION}.jar"
 JSIGN_SHA256 = "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5"
+JSIGN_POLICY = RetryPolicy(timeout_secs=120, budget_secs=300)
+HTTP = HttpClient()
 DEFAULT_JSIGN_DIR = Path("target/jsign")
 
 TIMESTAMP_URL = "http://timestamp.acs.microsoft.com"
@@ -255,16 +260,17 @@ def fetch_jsign(dest_dir: Path) -> Path:
     if jar.is_file() and sha256_file(jar) == JSIGN_SHA256:
         return jar
     dest_dir.mkdir(parents=True, exist_ok=True)
-    partial = jar.with_suffix(".partial")
-    with urllib.request.urlopen(JSIGN_URL, timeout=120) as response:
-        with partial.open("wb") as out:
-            shutil.copyfileobj(response, out)
-    actual = sha256_file(partial)
+    try:
+        content = HTTP.fetch(JSIGN_URL, policy=JSIGN_POLICY).body
+    except NetworkFailure as exc:
+        raise SigningError(f"cannot download jsign {JSIGN_VERSION}: {exc}") from exc
+    actual = hashlib.sha256(content).hexdigest()
     if actual != JSIGN_SHA256:
-        partial.unlink()
         raise SigningError(
             f"jsign {JSIGN_VERSION} sha256 mismatch: got {actual}, pinned {JSIGN_SHA256}"
         )
+    partial = jar.with_suffix(".partial")
+    partial.write_bytes(content)
     partial.replace(jar)
     print(f"jsign {JSIGN_VERSION}: sha256 verified ({JSIGN_SHA256})")
     return jar

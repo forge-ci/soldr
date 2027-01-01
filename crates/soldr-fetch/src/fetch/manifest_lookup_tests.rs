@@ -1113,21 +1113,21 @@ fn multipart_window_ramps_and_halves_on_retryable_overload() {
     window.congested();
     assert_eq!(window.current, 8);
     assert!(!window.cooldown.is_zero());
-    assert!(congestion_error(&SoldrError::Network(
-        "HTTP 429 Retry-After: 1".into()
-    )));
-    assert!(congestion_error(&SoldrError::Network(
-        "asset download stalled".into()
-    )));
-    assert!(!congestion_error(&SoldrError::Other(
-        "sha256 mismatch".into()
-    )));
+    let busy = |status, seconds| {
+        SoldrError::from(
+            crate::core::NetworkError::from_status(status, "busy")
+                .with_retry_after(Some(Duration::from_secs(seconds))),
+        )
+    };
+    assert!(congestion_error(&busy(429, 1)));
+    assert!(congestion_error(&SoldrError::network_status(503, "busy")));
+    assert!(congestion_error(&SoldrError::network_timeout("stalled")));
+    // The words in a message do not decide.
+    let missing = SoldrError::network_status(404, "part-429 timed out, reset");
+    assert!(!congestion_error(&missing));
+    assert_eq!(retry_after(&busy(503, 7)), Some(Duration::from_secs(7)));
     assert_eq!(
-        retry_after(&SoldrError::Network("HTTP 503 Retry-After: 7".into())),
-        Some(Duration::from_secs(7))
-    );
-    assert_eq!(
-        retry_after(&SoldrError::Network("HTTP 429 Retry-After: 999999".into())),
+        retry_after(&busy(429, 999_999)),
         Some(MAX_MULTIPART_RETRY_AFTER),
         "untrusted Retry-After must be capped"
     );

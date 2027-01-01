@@ -5,11 +5,8 @@
 
 from __future__ import annotations
 
-import http.client
 import json
 import sys
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, TextIO, TypeVar, cast
@@ -22,9 +19,11 @@ for _p in (_SCRIPT_DIR.parents[1] / "src", _SCRIPT_DIR):
 
 # The URL policy lives with the client; it is re-exported for existing callers.
 from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpRequest,
     NetworkFailure,
+    RetryPolicy,
     display_url,
-    open_url,
     validate_https_url,
 )
 
@@ -57,6 +56,7 @@ class RedirectLimits:
 
 
 REDIRECT = RedirectLimits()
+HTTP = HttpClient()
 
 
 T = TypeVar("T")
@@ -82,17 +82,7 @@ def is_failover_error(error: BaseException) -> bool:
     if isinstance(error, NetworkFailure):
         status = error.http_status
         return status is None or status_fails_over(status)
-    if isinstance(error, urllib.error.HTTPError):
-        return status_fails_over(error.code)
-    return isinstance(
-        error,
-        (
-            urllib.error.URLError,
-            TimeoutError,
-            ConnectionError,
-            http.client.IncompleteRead,
-        ),
-    )
+    return isinstance(error, (TimeoutError, ConnectionError))
 
 
 def parse_redirect_manifest(raw: bytes) -> list[str] | None:
@@ -144,14 +134,16 @@ def effective_origins(manifest_origins: list[str]) -> list[str]:
 
 
 def fetch_redirect_origins(url: str) -> list[str] | None:
-    """One bounded attempt at the redirect manifest; never raises."""
+    """Fetch the redirect manifest within a short limit; never raises.
+
+    None means "use the built-in origins". The client logs a network failure.
+    """
+    request = HttpRequest(url, max_body_bytes=REDIRECT.max_body_bytes)
     try:
-        request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
-        with open_url(request, timeout=REDIRECT.timeout_secs) as response:
-            raw: bytes = response.read(REDIRECT.max_body_bytes + 1)
-    except (SystemExit, OSError, ValueError, http.client.HTTPException):
+        response = HTTP.fetch(request, policy=RetryPolicy.within(REDIRECT.timeout_secs))
+    except (SystemExit, OSError, ValueError):
         return None
-    return parse_redirect_manifest(raw)
+    return parse_redirect_manifest(response.body)
 
 
 def toolchain_origins(
@@ -191,7 +183,7 @@ def with_origin_failover(
     for index, origin in enumerate(origins):
         try:
             return action(origin)
-        except (SystemExit, OSError, http.client.HTTPException) as error:
+        except (SystemExit, OSError) as error:
             if index == len(origins) - 1 or not is_failover_error(error):
                 raise
             print(

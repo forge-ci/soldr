@@ -77,8 +77,19 @@ Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`
 | `PY-002` | Use dataclasses / typed records, never heterogeneous tuples or non-boundary raw dicts | `ci-lint py lint` (via `ci/local_gate.py`) |
 | `PY-003` | No capture-then-wait `subprocess.run(..., capture_output=True)`; use `soldr._process` / `running-process` | `ci-lint py lint` (via `ci/local_gate.py`) |
 | `ENV-002` / Typed env | Read/write process env exclusively via `src/soldr/_env.py` + generated `EnvKey` (`src/soldr/_env_keys.py` from `docs/env.json`) | `.github/scripts/env_access_ratchet.py` |
+| `NET-001` / Network calls | Make HTTP and TCP client calls through `.github/scripts/network_client.py`, which retries reads, types failures and logs them | `.github/scripts/network_access_lint.py` (zero tolerance; see below) |
 | Canonical env flags | Parse boolean env flags via `soldr._env.flag` / `is_off_value` / `foreign_flag`, never hand-rolled truthy sets | `.github/scripts/env_flag_boundary.py` (zero tolerance) |
 | Static typing & style (`GEN-004` / `GATE-020` / `PY-004`) | `pyrighter` (default; strict on new planners/scripts), `ruff check` (`I`, `C901 <= 10`, `RUF100`), `ruff format` (auto-fixed locally with `--isort`/`--sort` + `--black`; verify-only under `--check` / `CI`) | `soldr lint` / `./lint` |
+
+#### Raw network calls (`NET-001`, #6007)
+
+- **Banned outside the client:** `urllib.request.urlopen`, `urlretrieve` and `build_opener`; `http.client` connections; `socket.create_connection`; `requests`; `httpx`; and the client's own `open_url`, `open_lan_url` and `SAFE_URL_OPENER`. Aliases, `from` imports and names bound to these functions are followed.
+- **Scope:** every tracked Python file except `_vender/` and tests (`tests/` directories, `test_*.py`, `conftest.py`).
+- **Exceptions:** `ALLOWED` in the lint names a file, a function, an exact count and a reason. One call more or less fails.
+- **One attempt only:** `RetryPolicy` refuses a single attempt without a reason, so use `RetryPolicy.once("why")`.
+- **Known gaps, not rules:** `socket.socket`, `asyncio.open_connection`, `aiohttp`, `urllib3`, lookups through `getattr` or `importlib`, a hand-built `OpenerDirector`, and `curl` or `wget` in a subprocess.
+
+See [`docs/knowledge/single-attempt-network-calls.md`](knowledge/single-attempt-network-calls.md).
 
 ### 3.3 Rust (`TargetTriple`, closed-set enums, `EnvKey`, `SoldrError` ratchet, Dylint)
 
@@ -89,6 +100,7 @@ Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`
 | `env_flag` (#2740) | Canonical boolean env parsing lives only in `crates/soldr-core/src/core/env_flag.rs` | `.github/scripts/env_flag_boundary.py` |
 | `SoldrError::Other` ratchet (#5136, #5549) | Use structured `SoldrError` variants; bidirectional per-crate ratchet fails on both growth and stale ceilings (`soldr-core`, `soldr-cli-build`, `soldr-daemon`, `soldr-cache`, `soldr-platform`, `soldr-agent`, `soldr-cli-diagnostics`, `soldr-cli-remote`, `soldr-nextest-wrapper`, `soldr-ui` are pinned at `0`) | `crates/soldr-cli/tests/guards/soldr_error_other_ratchet.rs` |
 | Dylint architectural bans | `ban_raw_command_new`, `ban_raw_process_creation`, `ban_raw_pid_signal`, `ban_raw_ipc_transport`, `ban_raw_local_socket_name`, `ban_raw_network_access`, `ban_raw_sync_primitive`, `ban_raw_std_env_consts_cmp`, `ban_raw_target_triple_string_ops`, `ban_stringly_closed_set_struct_field`, `ban_sqlite_open_in_loop`, `ban_swallowed_child_stdio`, `ban_direct_rustc_wrapper_env_mutation`, `ban_direct_state_db_open_in_cli` | `dylints/soldr_dylints/src/` via `soldr test` / `soldr lint` |
+| Network boundary (#6008) | HTTP client calls in any crate's production code go through `soldr-fetch`; failures carry a `NetworkFailureKind`, and retry decisions never read a message ([FETCH_NETWORK.md](FETCH_NETWORK.md)) | `ban_raw_network_access` + review |
 | Platform cfg boundary | Host `cfg(target_os)` selection stays inside `crates/soldr-platform/src/platform_{win,linux,macos}/`; raw IPC stays inside `.../ipc/` | `.github/scripts/platform_cfg_boundary_ratchet.py` + `ban_raw_ipc_transport` |
 | Protobuf schema parity (#2753) | Binary transports and persisted metadata use `prost` matching `.proto` files; `bincode` is denied by Clippy | `.github/scripts/check_proto_drift.py` + `clippy.toml` |
 | Per-file LOC & complexity (`RUST-018`) | 1,500-line shrink-only file ratchet; clippy `too_many_lines` (100) and `cognitive_complexity` (25) | `.github/scripts/loc_ratchet.py` + Clippy |
@@ -224,6 +236,7 @@ uv run --no-project --python 3.13 python ci/local_gate.py --lane guards
 # Individual zero-stringly & boundary guards
 uv run --no-project python .github/scripts/lint_stringly.py
 uv run --no-project python .github/scripts/env_access_ratchet.py
+uv run --no-project python .github/scripts/network_access_lint.py
 uv run --no-project python .github/scripts/env_flag_boundary.py
 uv run --no-project python .github/scripts/check_proto_drift.py
 uv run --no-project python .github/scripts/platform_cfg_boundary_ratchet.py

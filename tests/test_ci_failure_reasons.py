@@ -6,6 +6,7 @@ Fixtures are trimmed from real soldr Linux x64 job logs of PRs #4571-#4584.
 from pathlib import Path
 
 from conftest import load_script_module
+from network_faults import canned_failure
 
 ROOT = Path(__file__).parents[1]
 REASONS = load_script_module(
@@ -277,14 +278,15 @@ def test_explain_degrades_explicitly_on_403_and_timeout_without_leaking_token():
 
     def fault_fetch(_repo: str, job_id: int, _token: str, *, timeout: float) -> str:
         if job_id == 501:
-            raise urllib.error.HTTPError(
+            error = urllib.error.HTTPError(
                 url="https://api.github.com/jobs/501/logs",
                 code=403,
                 msg=f"Forbidden Bearer {secret}",
                 hdrs={},  # type: ignore[arg-type]
                 fp=io.BytesIO(b""),
             )
-        raise TimeoutError("timed out")
+            raise canned_failure(error)
+        raise canned_failure(TimeoutError("timed out"))
 
     explanations = REASONS.explain(
         jobs,

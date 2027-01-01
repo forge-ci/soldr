@@ -55,6 +55,7 @@ jobs:
           sparse-checkout: |
             .github/scripts/forge_route.py
             .github/scripts/sign_pr_attestation.py
+            .github/scripts/network_client.py
             ci/_tools
             src/soldr/__init__.py
             src/soldr/_env.py
@@ -100,6 +101,7 @@ jobs:
             local-gate.toml
             ci.toml
             .github/scripts/sign_pr_attestation.py
+            .github/scripts/network_client.py
             ci/_tools
             src/soldr/__init__.py
             src/soldr/_env.py

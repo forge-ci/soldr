@@ -49,6 +49,7 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # pyright: ignore[reportSysPathMutation]
+import _network  # noqa: E402  # pylint: disable=wrong-import-position
 from _bootstrap_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
     TarZstdMode,
 )
@@ -200,23 +201,48 @@ class S3Object:
     last_modified: datetime
 
 
+TRANSFER_TIMEOUT_SECS = 300
+
+
+def _error_response(err: urllib.error.HTTPError) -> HttpResponse:
+    err_headers = HeaderMap(err.headers.items()) if err.headers else HeaderMap()
+    return HttpResponse(int(err.code), err_headers, bytes(err.read() or b""))
+
+
 def urllib_transport(
     method: str,
     url: str,
     headers: HeaderMap,
     body: RequestBody,
 ) -> HttpResponse:
+    """Send one request; an HTTP error status is returned, not raised.
+
+    Reads are repeated after a network failure. Writes are sent once.
+    """
     request = urllib.request.Request(url, data=body, method=method, headers=headers)
+    is_read = method in ("GET", "HEAD")
+
+    def attempt_once() -> HttpResponse:
+        try:
+            with urllib.request.urlopen(request, timeout=TRANSFER_TIMEOUT_SECS) as resp:
+                return HttpResponse(
+                    int(resp.status),
+                    HeaderMap(resp.headers.items()),
+                    bytes(resp.read()),
+                )
+        except urllib.error.HTTPError as err:
+            if is_read and _network.is_repeatable(err):
+                raise
+            return _error_response(err)
+
+    if not is_read:
+        return attempt_once()
     try:
-        with urllib.request.urlopen(request, timeout=300) as response:
-            return HttpResponse(
-                int(response.status),
-                HeaderMap(response.headers.items()),
-                bytes(response.read()),
-            )
-    except urllib.error.HTTPError as err:
-        err_headers = HeaderMap(err.headers.items()) if err.headers else HeaderMap()
-        return HttpResponse(int(err.code), err_headers, bytes(err.read() or b""))
+        return _network.read(url, attempt_once, window_secs=TRANSFER_TIMEOUT_SECS)
+    except _network.NetworkError as failure:
+        if isinstance(failure.cause, urllib.error.HTTPError):
+            return _error_response(failure.cause)
+        raise
 
 
 class S3Error(RuntimeError):

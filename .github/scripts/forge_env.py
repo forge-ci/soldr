@@ -44,19 +44,15 @@ from __future__ import annotations
 import argparse
 import errno
 import hashlib
-import http.client
 import json
 import os
 import re
 import shutil
-import socket
 import stat
 import sys
 import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -77,6 +73,13 @@ from forge_mounts import (  # noqa: E402
     mount_sharing,
     read_mountinfo,
     runner_slot_root,
+)
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpMethod,
+    HttpRequest,
+    NetworkFailure,
+    RetryPolicy,
+    lan_client,
 )
 
 STDLIB_PYTHON_FLOOR = (3, 10)
@@ -1692,6 +1695,8 @@ def _probe_impl(
 
 
 MIRROR_PROBE_TIMEOUT_SECONDS = 2.0
+# The mirror is plain HTTP on the runner's network.
+MIRROR_HTTP = lan_client()
 _MIRROR_URL_RE = re.compile(r"(?:sparse\+)?(https?://[^\s\"'#,}]+)")
 
 
@@ -1706,31 +1711,22 @@ def _extract_mirror_url(config_path: Path) -> str | None:
 def _probe_mirror_url(
     url: str, *, timeout: float = MIRROR_PROBE_TIMEOUT_SECONDS
 ) -> bool:
-    """Fast TCP + HTTP HEAD health check for a local Cargo mirror (soldr#5403).
+    """One fast HTTP HEAD health check for a local Cargo mirror (soldr#5403).
 
     Returns True for any HTTP response < 500 (including 404/405, which proves
     the mirror daemon is reachable and answering HTTP); returns False on TCP
     refusal, timeout, transport error, or 5xx.
     """
-    parsed = urllib.parse.urlparse(url)
-    host = parsed.hostname
-    if not host:
+    if not urllib.parse.urlparse(url).hostname:
         return False
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    policy = RetryPolicy.once(
+        "a mirror that is slow to answer is not worth using", timeout_secs=timeout
+    )
     try:
-        with socket.create_connection((host, port), timeout=timeout):
-            pass
-    except OSError:
-        return False
-    req = urllib.request.Request(url, method="HEAD")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status = getattr(resp, "status", 200)
-            return isinstance(status, int) and status < 500
-    except urllib.error.HTTPError as exc:
-        return exc.code < 500
-    except (OSError, http.client.HTTPException, urllib.error.URLError):
-        return False
+        MIRROR_HTTP.fetch(HttpRequest(url, method=HttpMethod.HEAD), policy=policy)
+    except NetworkFailure as failure:
+        return failure.http_status is not None and failure.http_status < 500
+    return True
 
 
 def check_cargo_mirror_health(

@@ -16,13 +16,24 @@ import argparse
 import json
 import re
 import sys
-import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_SCRIPTS = Path(__file__).resolve().parent
+for _p in (_SCRIPTS, _SCRIPTS.parents[1] / "src"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpRequest,
+    NetworkFailure,
+    RetryPolicy,
+    parse_json_body,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -33,6 +44,9 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
+HTTP = HttpClient()
+# Two reads, after the full-CI gate's 120 s in the same 5-minute job.
+GITHUB_POLICY = RetryPolicy(budget_secs=60)
 WORKFLOW_PATH = ".github/workflows/auto-release.yml"
 SMOKE_PREFIX = "Smoke "
 # Only the release-artifact smokes: post-publish checks such as "Smoke
@@ -142,15 +156,16 @@ def validate(
 
 
 def get_json(url: str, token: str) -> object:
-    request = urllib.request.Request(
+    request = HttpRequest(
         url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-        },
+        headers=HttpHeaders(
+            {
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+            }
+        ),
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read().decode("utf-8"))
+    return parse_json_body(HTTP.fetch(request, policy=GITHUB_POLICY).body).value
 
 
 class CliArgs(NamedTuple):
@@ -185,8 +200,12 @@ def main() -> int:
     args = parse_cli()
     token = _env.get(EnvKey.GH_TOKEN) or _env.get(EnvKey.GITHUB_TOKEN) or ""
     api = f"https://api.github.com/repos/{args.repository}/actions/runs/{args.run_id}"
-    raw_run = get_json(api, token)
-    raw_jobs = get_json(f"{api}/jobs?per_page=100", token)
+    try:
+        raw_run = get_json(api, token)
+        raw_jobs = get_json(f"{api}/jobs?per_page=100", token)
+    except NetworkFailure as error:
+        print(f"::error::cannot read the source run: {error}", file=sys.stderr)
+        return 1
     if not isinstance(raw_run, dict) or not isinstance(raw_jobs, dict):
         raise SystemExit("unexpected GitHub API response")
     run = SourceRun(

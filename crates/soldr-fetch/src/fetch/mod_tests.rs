@@ -62,8 +62,9 @@ fn transient_fetch_predicate_only_retries_network_and_not_found() {
     assert!(is_transient_fetch_error(&SoldrError::ToolNotFound(
         "no release found for yfedoseev/crgx".into(),
     )));
-    assert!(is_transient_fetch_error(&SoldrError::Network(
-        "github api unavailable".into(),
+    assert!(is_transient_fetch_error(&SoldrError::network_status(
+        503,
+        "github api unavailable",
     )));
     assert!(!is_transient_fetch_error(&SoldrError::Archive(
         "corrupt archive".into(),

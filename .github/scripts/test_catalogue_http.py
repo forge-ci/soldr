@@ -10,12 +10,10 @@ from __future__ import annotations
 import io
 import json
 import unittest
-import urllib.error
-from email.message import Message
 from pathlib import Path
 from unittest import mock
 
-from _script_loader import load_script_module
+from _script_loader import load_script_module, network_faults
 
 ch = load_script_module(Path(__file__).with_name("catalogue_http.py"), "catalogue_http")
 
@@ -113,9 +111,8 @@ class ToolchainOriginsTest(unittest.TestCase):
         fetch.assert_called_once_with(ch.DEFAULT_TOOLCHAIN_REDIRECT_URL)
 
     def test_fetch_redirect_origins_never_raises(self) -> None:
-        with mock.patch.object(
-            ch, "open_url", side_effect=urllib.error.URLError("offline")
-        ):
+        offline = network_faults.canned_client(ConnectionResetError())
+        with mock.patch.object(ch, "HTTP", offline):
             self.assertIsNone(
                 ch.fetch_redirect_origins(ch.DEFAULT_TOOLCHAIN_REDIRECT_URL)
             )
@@ -124,13 +121,14 @@ class ToolchainOriginsTest(unittest.TestCase):
 
 class FailoverTest(unittest.TestCase):
     def test_failover_classification(self) -> None:
-        def http_error(code: int) -> urllib.error.HTTPError:
-            return urllib.error.HTTPError("https://x", code, "msg", Message(), None)
-
-        self.assertTrue(ch.is_failover_error(http_error(404)))
-        self.assertTrue(ch.is_failover_error(http_error(503)))
-        self.assertFalse(ch.is_failover_error(http_error(403)))
-        self.assertTrue(ch.is_failover_error(urllib.error.URLError("down")))
+        for result, failover in (
+            (network_faults.Reply(http_status=404), True),
+            (network_faults.Reply(http_status=503), True),
+            (network_faults.Reply(http_status=403), False),
+            (ConnectionResetError(), True),
+        ):
+            failure = network_faults.canned_failure(result)
+            self.assertIs(ch.is_failover_error(failure), failover, str(failure))
         self.assertTrue(ch.is_failover_error(TimeoutError()))
         self.assertFalse(ch.is_failover_error(SystemExit("sha256 mismatch")))
         self.assertTrue(ch.is_failover_error(ch.OriginFetchError("x", failover=True)))
@@ -142,7 +140,9 @@ class FailoverTest(unittest.TestCase):
         def action(origin: str) -> str:
             calls.append(origin)
             if origin == "https://a.example":
-                raise urllib.error.HTTPError(origin, 404, "gone", Message(), None)
+                raise network_faults.canned_failure(
+                    network_faults.Reply(http_status=404)
+                )
             return origin
 
         stderr = io.StringIO()

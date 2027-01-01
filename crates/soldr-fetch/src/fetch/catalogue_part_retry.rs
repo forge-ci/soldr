@@ -73,7 +73,7 @@ pub(super) fn pause(
     floor: Duration,
     paused: Duration,
 ) -> Option<Duration> {
-    if failed >= retry::FETCH_ATTEMPTS || !retry::is_transient(error) || permanent_status(error) {
+    if failed >= retry::FETCH_ATTEMPTS || !retry::is_transient(error) {
         return None;
     }
     let base = retry::backoff_after(retry::FETCH_INITIAL_BACKOFF, failed);
@@ -91,24 +91,15 @@ pub(super) fn pause(
     )
 }
 
-/// A client error that the same request will meet again.
-fn permanent_status(error: &SoldrError) -> bool {
-    error
-        .to_string()
-        .split_once("failed: HTTP ")
-        .and_then(|(_, rest)| rest.split_whitespace().next()?.parse::<u16>().ok())
-        .is_some_and(|status| (400..500).contains(&status) && !matches!(status, 408 | 425 | 429))
-}
-
 /// Say how long a part was tried for before the build fails.
 pub(super) fn gave_up(error: SoldrError, attempts: u32, elapsed: Duration) -> SoldrError {
-    if let SoldrError::Network(message) = &error {
-        if attempts > 1 {
-            return SoldrError::Network(format!(
-                "{message} (gave up after {attempts} attempts in {}s)",
-                elapsed.as_secs()
-            ));
-        }
+    if attempts <= 1 {
+        return error;
     }
-    error
+    error.map_network_message(|message| {
+        format!(
+            "{message} (gave up after {attempts} attempts in {}s)",
+            elapsed.as_secs()
+        )
+    })
 }

@@ -4,7 +4,7 @@
 //! retry-and-cache wrappers around these helpers live in the parent
 //! module.
 
-use crate::core::{Arch, Env, Os, SoldrError, TargetTriple};
+use crate::core::{Arch, Env, NetworkError, Os, SoldrError, TargetTriple};
 
 use super::stream_download::{
     control_http_client, get_request, read_control_text, send_control_request,
@@ -309,8 +309,11 @@ fn github_status_error(
     body: &str,
 ) -> SoldrError {
     let message = github_status_message(repo, stage, url, status, body);
-    if status == 403 || status == 429 || (500..600).contains(&status) {
-        SoldrError::Network(message)
+    if status == 403 {
+        // GitHub reports a spent quota as 403, so this one is worth a retry.
+        NetworkError::rate_limited(status, message).into()
+    } else if status == 429 || (500..600).contains(&status) {
+        SoldrError::network_status(status, message)
     } else if status == 404 {
         SoldrError::ReleaseNotFound(message)
     } else {

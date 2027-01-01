@@ -76,10 +76,13 @@ pub async fn try_resolve(
         return Ok(None);
     }
     if !(200..300).contains(&status) {
-        return Err(SoldrError::Network(format!(
-            "quickinstall: HTTP {status} probing {crate_name} v{version} for {}",
-            target.triple()
-        )));
+        return Err(SoldrError::network_status(
+            status,
+            format!(
+                "quickinstall: HTTP {status} probing {crate_name} v{version} for {}",
+                target.triple()
+            ),
+        ));
     }
     eprintln!(
         "soldr: {crate_name}: resolving v{version} from QuickInstall ({})",
