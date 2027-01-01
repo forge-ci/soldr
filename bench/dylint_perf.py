@@ -2,7 +2,7 @@
 """Measure cold vs warm `soldr cargo dylint` wall time (soldr#1788 Phase 1).
 
 Drives `bench/dylint_fixture/` — a small, self-contained cargo workspace
-with a real custom Dylint 6.0.1 lint (`lints/ban_forbidden_fn`) — through
+with a real custom Dylint 6.6.0 lint (`lints/ban_forbidden_fn`) — through
 cold and warm `soldr cargo dylint --all --workspace` runs and reports wall
 time for each scenario.
 
