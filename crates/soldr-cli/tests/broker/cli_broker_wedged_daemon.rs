@@ -152,19 +152,14 @@ fn daemon_stop_is_bounded_while_a_compile_is_in_flight() {
     std::fs::create_dir_all(&fake).expect("fake toolchain directory");
     let started = fixture.home.join("compile-started");
     let rustc = fake.join("rustc");
-    let real = Path::new(
-        &soldr_cli::core::EnvKey::Cargo
-            .get_os()
-            .expect("cargo sets CARGO for its tests"),
-    )
-    .with_file_name("rustc");
+    let real = common::rustup_which("rustc");
     std::fs::write(
         &rustc,
         format!(
             "#!/bin/sh\ncase \"$*\" in\n  *soldr_slow_crate*) : > '{}'; exec sleep 60 ;;\nesac\n\
              exec '{}' \"$@\"\n",
             started.display(),
-            real.display()
+            real
         ),
     )
     .expect("write fake rustc");

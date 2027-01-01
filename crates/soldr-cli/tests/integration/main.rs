@@ -18,6 +18,8 @@ mod broker_identity_pipe;
 mod broker_identity_unix;
 #[path = "../broker/cli_broker_accept_fault.rs"]
 mod cli_broker_accept_fault;
+#[path = "../broker/cli_broker_handle_leak.rs"]
+mod cli_broker_handle_leak;
 #[path = "../broker/cli_broker_open_file_limit.rs"]
 mod cli_broker_open_file_limit;
 #[path = "../broker/cli_broker_purge.rs"]

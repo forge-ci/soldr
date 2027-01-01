@@ -13,7 +13,9 @@ pub use crate::platform_imp::process::open_files::{
 /// descriptor number apart from the same socket seen again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HungUpSocket {
+    /// The descriptor number, which the process may reuse once it is closed.
     pub descriptor: i32,
+    /// The socket itself, so a reused number is not mistaken for the same one.
     pub inode: u64,
 }
 

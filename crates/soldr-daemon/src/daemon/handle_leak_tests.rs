@@ -56,9 +56,12 @@ fn leaked_sockets_are_logged_repeatedly_then_exit_the_process() {
     ) {
         let stderr = String::from_utf8_lossy(&child.stderr);
         assert_eq!(child.exit_code, HANDLE_LEAK_EXIT_CODE, "{stderr}");
-        let repeats = stderr.matches("HANDLE LEAK: 4 sockets").count();
+        let repeats = stderr.matches("HANDLE LEAK DETECTED!!! 4 sockets").count();
         assert!(repeats >= 2, "reported {repeats} times: {stderr}");
-        assert!(stderr.contains("HANDLE LEAK, exiting: "), "{stderr}");
+        assert!(
+            stderr.contains("HANDLE LEAK DETECTED!!! Exiting: "),
+            "{stderr}"
+        );
         return;
     }
     set_open_file_soft_limit(200).expect("lower the soft limit");

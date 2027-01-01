@@ -71,13 +71,13 @@ async fn sweep_every(who: &'static str, interval: Duration) {
         match check.sweep(sockets, soft_limit) {
             Verdict::Clean => {}
             Verdict::Leaking(leaked) => report(&format!(
-                "{who}: HANDLE LEAK: {leaked} sockets still open {}s after the peer closed \
+                "{who}: HANDLE LEAK DETECTED!!! {leaked} sockets still open {}s after the peer closed \
                  (limit {soft_limit}); this is a soldr bug",
                 interval.as_secs()
             )),
             Verdict::Fatal(leaked) => {
                 report(&format!(
-                    "{who}: HANDLE LEAK, exiting: {leaked} leaked sockets hold a quarter of the \
+                    "{who}: HANDLE LEAK DETECTED!!! Exiting: {leaked} leaked sockets hold a quarter of the \
                      open-file limit {soft_limit}; this is a soldr bug"
                 ));
                 std::process::exit(HANDLE_LEAK_EXIT_CODE)
