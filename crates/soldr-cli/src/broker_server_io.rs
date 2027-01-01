@@ -342,7 +342,7 @@ async fn relay_after_handoff_fallback(
     service_name: &str,
     negotiated: &running_process::broker::protocol::Negotiated,
 ) -> io::Result<()> {
-    let mut backend = match dial_backend_with_busy_retry(&negotiated.backend_pipe).await {
+    let backend = match dial_backend_with_busy_retry(&negotiated.backend_pipe).await {
         Ok(backend) => backend,
         Err(error) => {
             eprintln!(
@@ -364,8 +364,7 @@ async fn relay_after_handoff_fallback(
 
     // Portable fallback: no reconnect. The exact accepted stream that carried
     // Hello now carries SessionStart and the complete compile exchange.
-    tokio::io::copy_bidirectional(&mut stream, &mut backend).await?;
-    Ok(())
+    crate::platform::ipc::relay::relay(stream, backend).await
 }
 
 /// Connected daemon backend stream proof token (soldr#4988 / soldr#5136).

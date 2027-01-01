@@ -31,6 +31,16 @@
       "reason": "These modules launch real processes but assert portable CLI schema, argument routing, and prefetch policy already covered by canonical Linux validation."
     },
     {
+      "id": "broker-handle-leak-linux-once",
+      "package": "soldr-cli",
+      "binary": "integration",
+      "modules": [
+        "cli_broker_handle_leak"
+      ],
+      "disposition": "native-linux-once",
+      "reason": "Counts broker and daemon sockets through Linux /proc. The relay itself is replayed on every target by the platform ipc relay tests."
+    },
+    {
       "id": "broker-target-replay",
       "package": "soldr-cli",
       "binary": "integration",

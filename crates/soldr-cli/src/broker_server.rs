@@ -492,6 +492,7 @@ async fn serve_loop(
             crate::daemon::rss_ceiling::ProcessRole::Broker,
         ))
     });
+    let leak_watchdog = tokio::spawn(crate::daemon::handle_leak::run_watchdog("soldr broker"));
     let mut connections = tokio::task::JoinSet::new();
     let mut accepts = AcceptGate::default();
     loop {
@@ -537,6 +538,7 @@ async fn serve_loop(
     // may be mid-sleep, and a retiring broker must not wait out a sweep.
     reaper.abort();
     home_watch.abort();
+    leak_watchdog.abort();
     // Same reasoning as the reaper: a retiring broker must not wait out an
     // RSS_SAMPLE_INTERVAL sleep to finish shutting down.
     for handle in [rss_watchdog, idle_standdown].into_iter().flatten() {
@@ -835,9 +837,7 @@ async fn handle_daemon_control_tunnel(
     let Some(backend) = backend else {
         return Ok(());
     };
-    let mut backend = backend.into_inner();
-    tokio::io::copy_bidirectional(&mut stream, &mut backend).await?;
-    Ok(())
+    crate::platform::ipc::relay::relay(stream, backend.into_inner()).await
 }
 
 fn retryable_route_refusal(reply: &HelloReply) -> Option<(String, u64)> {
