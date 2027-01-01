@@ -80,11 +80,8 @@
     "getattr": 12
   },
   "src/soldr/__init__.py": {
-    "getattr": 5,
+    "getattr": 2,
     "hasattr": 2
-  },
-  "src/soldr/_async_process.py": {
-    "getattr": 6
   },
   "tests/conftest.py": {
     "getattr": 4,
@@ -193,14 +190,11 @@
     "monkeypatch.setattr": 2
   },
   "tests/test_pep517_bundle_bins.py": {
-    "getattr": 2,
-    "mock.patch": 13
-  },
-  "tests/test_pep517_error_propagation.py": {
-    "monkeypatch.setattr": 9
+    "getattr": 1,
+    "mock.patch": 6
   },
   "tests/test_pep517_pyo3_policy.py": {
-    "mock.patch": 44
+    "mock.patch": 25
   },
   "tests/test_pep517_terminated_exit.py": {
     "hasattr": 1,

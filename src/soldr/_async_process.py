@@ -256,6 +256,26 @@ def _resolve_stdio(stack: contextlib.ExitStack, opts: _SpawnOpts) -> _StdioHandl
     return _StdioHandles(stdin=stdin_arg, stdout=stdout_arg, stderr=stderr_arg)
 
 
+# stringly: edge
+def _has_process_groups() -> bool:
+    """POSIX only: ``os.killpg`` and process groups do not exist on Windows."""
+    return sys.platform != "win32"
+
+
+# stringly: edge
+def _sigkill_number() -> int:
+    """SIGKILL, or the POSIX number where Windows has no such signal (kept as before)."""
+    return 9 if sys.platform == "win32" else signal.SIGKILL
+
+
+# stringly: edge
+def _windows_creation_flags(isolated: bool) -> int:
+    """Creation flags for a Windows child: its own group, and no console window."""
+    if not isolated or sys.platform != "win32":
+        return 0
+    return subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+
+
 async def _spawn_isolated(
     argv: Sequence[str], policy: AsyncCommandPolicy, opts: _SpawnOpts
 ) -> asyncio.subprocess.Process:
@@ -271,14 +291,7 @@ async def _spawn_isolated(
     with contextlib.ExitStack() as stack:
         io = _resolve_stdio(stack, opts)
         if _HOST_OS is _HostOs.WINDOWS:
-            flags = (
-                (
-                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                    | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                )
-                if isolated
-                else 0
-            )
+            flags = _windows_creation_flags(isolated)
             return await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=cwd_str,
@@ -318,11 +331,11 @@ async def _write_stdin_async(writer: asyncio.StreamWriter | None, data: bytes) -
 
 
 def _kill_process_group_posix(pid: int, sig: int) -> bool:
-    killpg = getattr(os, "killpg", None) if pid > 0 else None
-    if killpg is None:
+    # os.killpg does not exist on Windows.
+    if not _has_process_groups() or pid <= 0:
         return False
     try:
-        killpg(pid, sig)
+        os.killpg(pid, sig)
         return True
     except ProcessLookupError:
         return True
@@ -332,12 +345,11 @@ def _kill_process_group_posix(pid: int, sig: int) -> bool:
 
 async def _group_exited(pid: int, deadline: float) -> bool:
     """Allow the OS to reap descendants before reporting verified cleanup."""
-    killpg = getattr(os, "killpg", None)
-    if killpg is None:
+    if not _has_process_groups():
         return False
     while True:
         try:
-            killpg(pid, 0)
+            os.killpg(pid, 0)
         except ProcessLookupError:
             return True
         except PermissionError:
@@ -363,7 +375,8 @@ async def _terminate_tree_async(
     if _HOST_OS is _HostOs.WINDOWS:
         return await _terminate_tree_windows(proc, pid, started, cleanup_budget_secs)
 
-    sigterm, sigkill = getattr(signal, "SIGTERM", 15), getattr(signal, "SIGKILL", 9)
+    sigterm = signal.SIGTERM
+    sigkill = _sigkill_number()
     if isolated_group:
         _kill_process_group_posix(pid, sigterm)
     else:
