@@ -46,7 +46,7 @@ fn one_stuck_path_does_not_keep_the_rest() {
     else {
         panic!("{removal:?}");
     };
-    assert_eq!(blocked, target.join("stuck/held"));
+    assert_eq!(blocked.as_path(), target.join("stuck/held"));
     assert!(freed_bytes >= 8192, "{freed_bytes}");
     assert!(target.join("stuck/held").exists());
     assert!(!target.join("other").exists());

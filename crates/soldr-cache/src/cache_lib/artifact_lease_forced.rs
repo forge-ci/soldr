@@ -4,9 +4,10 @@
 
 use super::{remove_dir_all_with_lease, try_acquire_exclusive, DeletionLeaseProof};
 use crate::cache_lib::target_registry::directory_size;
+use crate::core::NormalizedPath;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// What [`remove_dir_all_unblocking_exclusive`] managed to remove.
 #[derive(Debug)]
@@ -14,7 +15,7 @@ pub enum TreeRemoval {
     Removed,
     /// `blocked` is the first path that could not be removed.
     Partial {
-        blocked: PathBuf,
+        blocked: NormalizedPath,
         error: io::Error,
         freed_bytes: u64,
     },
@@ -78,7 +79,8 @@ fn unlock_directories(path: &Path, unlock: Unlock<'_>) {
     };
     for entry in entries.flatten() {
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            unlock_directories(&entry.path(), unlock);
+            let child = NormalizedPath::new(path).join(entry.file_name());
+            unlock_directories(child.as_path(), unlock);
         }
     }
 }
@@ -86,14 +88,14 @@ fn unlock_directories(path: &Path, unlock: Unlock<'_>) {
 fn remove_what_can_be(
     path: &Path,
     proof: &DeletionLeaseProof<'_>,
-    blocked: &mut Option<(PathBuf, io::Error)>,
+    blocked: &mut Option<(NormalizedPath, io::Error)>,
 ) {
     if remove_dir_all_with_lease(path, proof).is_ok() {
         return;
     }
     let mut note = |path: &Path, result: io::Result<()>| match result {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            blocked.get_or_insert((path.to_path_buf(), error));
+            blocked.get_or_insert((NormalizedPath::new(path), error));
         }
         _ => {}
     };
@@ -101,27 +103,28 @@ fn remove_what_can_be(
         Ok(entries) => {
             let mut directories = Vec::new();
             for entry in entries.flatten() {
-                let child = entry.path();
+                let child = NormalizedPath::new(path).join(entry.file_name());
                 if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     directories.push(child);
                 } else {
                     // A Windows directory link needs `remove_dir`.
+                    let child = child.as_path();
                     note(
-                        &child,
-                        fs::remove_file(&child)
-                            .or_else(|error| fs::remove_dir(&child).map_err(|_| error)),
+                        child,
+                        fs::remove_file(child)
+                            .or_else(|error| fs::remove_dir(child).map_err(|_| error)),
                     );
                 }
             }
             for child in directories {
-                remove_what_can_be(&child, proof, blocked);
+                remove_what_can_be(child.as_path(), proof, blocked);
             }
         }
         Err(error) => note(path, Err(error)),
     }
     if let Err(error) = fs::remove_dir(path) {
         if error.kind() != io::ErrorKind::NotFound {
-            blocked.get_or_insert((path.to_path_buf(), error));
+            blocked.get_or_insert((NormalizedPath::new(path), error));
         }
     }
 }

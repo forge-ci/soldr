@@ -499,7 +499,7 @@ fn reclaim_one_pressure_entry(
                 &format!(
                     "auto-gc target-gc tier=pressure action=removed_partial path={} bytes={freed_bytes} blocked={} error={error}",
                     entry.path.display(),
-                    blocked.display(),
+                    blocked.as_path().display(),
                 ),
             );
         }
