@@ -29,6 +29,17 @@ pub(super) fn step(_name: &str) {
     observe::step_reached(_name);
 }
 
+/// Remove a reclaimed target, getting past read-only directories inside it.
+/// `known_bytes` is its size if known, else 0.
+pub(super) fn remove_reclaimed_target(
+    path: &Path,
+    known_bytes: u64,
+) -> std::io::Result<crate::cache_lib::artifact_lease::TreeRemoval> {
+    #[cfg(test)]
+    observe::touching(path);
+    crate::cache_lib::artifact_lease::remove_dir_all_unblocking_exclusive(path, known_bytes)
+}
+
 pub(super) fn remove_reclaimed_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     observe::touching(path);

@@ -17,6 +17,7 @@
 //!   passes.
 
 use super::purge::GcAllowlist;
+use crate::cache_lib::artifact_lease::TreeRemoval;
 use crate::cache_lib::auto_gc::{
     clamp_age_to_floor, effective_headroom_bytes, free_space_thresholds, DiskFreeProbe,
     VolumeProbe, GIB,
@@ -467,11 +468,12 @@ fn reclaim_one_pressure_entry(
         return;
     }
 
-    let remove_result = super::reclaim_remove::remove_reclaimed_dir(&entry.path);
+    let remove_result =
+        super::reclaim_remove::remove_reclaimed_target(&entry.path, entry.allocated_bytes);
     drop(lock_guard);
 
     match remove_result {
-        Ok(()) => {
+        Ok(TreeRemoval::Removed) => {
             let _ = inventory.remove_entry(&entry.path);
             let idle_secs = options.now_unix.saturating_sub(entry.last_build_unix);
             report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(entry.allocated_bytes);
@@ -482,6 +484,22 @@ fn reclaim_one_pressure_entry(
                     "auto-gc target-gc tier=pressure action=removed path={} bytes={} idle_secs={idle_secs}",
                     entry.path.display(),
                     entry.allocated_bytes,
+                ),
+            );
+        }
+        // The row stays: the directory is still there.
+        Ok(TreeRemoval::Partial {
+            blocked,
+            error,
+            freed_bytes,
+        }) => {
+            report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(freed_bytes);
+            log_line(
+                log_path,
+                &format!(
+                    "auto-gc target-gc tier=pressure action=removed_partial path={} bytes={freed_bytes} blocked={} error={error}",
+                    entry.path.display(),
+                    blocked.as_path().display(),
                 ),
             );
         }
@@ -756,3 +774,7 @@ mod tests;
 #[cfg(test)]
 #[path = "pressure_allowlist_tests.rs"]
 mod allowlist_tests;
+
+#[cfg(test)]
+#[path = "pressure_readonly_tests.rs"]
+mod readonly_tests;

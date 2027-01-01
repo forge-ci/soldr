@@ -305,6 +305,7 @@ fn reclaim_one_stale_target(
     log_path: &std::path::Path,
     report: &mut StaleTargetsReport,
 ) {
+    use crate::cache_lib::artifact_lease::TreeRemoval;
     use crate::cache_lib::cargo_lock::{self, CargoLockProbe};
     use crate::cache_lib::path_safety::is_link_or_reparse;
     use crate::cache_lib::target_inventory::is_pinned_target;
@@ -369,11 +370,30 @@ fn reclaim_one_stale_target(
     } else {
         directory_size(&entry.path)
     };
-    let removed = super::reclaim_remove::remove_reclaimed_dir(&entry.path);
+    let removed = super::reclaim_remove::remove_reclaimed_target(&entry.path, bytes);
     drop(lock_guard);
 
     match removed {
-        Ok(()) => {
+        Ok(TreeRemoval::Partial {
+            blocked,
+            error,
+            freed_bytes,
+        }) => {
+            // The row stays: the directory is still there.
+            report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(freed_bytes);
+            report
+                .skipped_targets
+                .push((entry.path.clone(), "removed_partial".to_string()));
+            let _ = append_auto_gc_log_line(
+                log_path,
+                &format!(
+                    "auto-gc target-gc tier=stale action=removed_partial path={} bytes={freed_bytes} blocked={} error={error}",
+                    entry.path.display(),
+                    blocked.as_path().display(),
+                ),
+            );
+        }
+        Ok(TreeRemoval::Removed) => {
             let _ = inventory.remove_entry(&entry.path);
             report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes);
             report.removed_targets.push(entry.path.clone());
@@ -658,3 +678,7 @@ pub(super) fn collect_workspace_targets(
     targets.extend(discovered.iter().map(|row| row.path.clone()));
     (targets, discovered)
 }
+
+#[cfg(test)]
+#[path = "stale_targets_readonly_tests.rs"]
+mod readonly_tests;
