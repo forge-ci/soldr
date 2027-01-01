@@ -37,11 +37,13 @@
       "modules": [
         "broker_identity_pipe",
         "broker_identity_unix",
+        "cli_broker_accept_fault",
         "cli_broker_open_file_limit",
         "cli_broker_resurrection",
         "cli_broker_purge",
         "cli_broker_single_instance",
         "cli_broker_stop",
+        "cli_broker_wedged_daemon",
         "cli_kill_matrix",
         "isolated_daemon_shared_copy"
       ],
@@ -543,6 +545,24 @@
         "broker"
       ],
       "reason": "Prove native already-bound refusal and the Soldr-owned CLI diagnostic on each target."
+    },
+    {
+      "id": "broker-accept-fault",
+      "source_id": "broker-target-replay",
+      "test_name": "cli_broker_accept_fault::the_broker_keeps_serving_after_accept_fails",
+      "domains": [
+        "broker"
+      ],
+      "reason": "Prove the broker outlives a failed native accept."
+    },
+    {
+      "id": "broker-wedged-daemon",
+      "source_id": "broker-target-replay",
+      "test_name": "cli_broker_wedged_daemon::daemon_stop_reaches_a_wedged_root_owner",
+      "domains": [
+        "broker"
+      ],
+      "reason": "Prove native discovery and verified stop of the root lock holder."
     },
     {
       "id": "broker-open-file-limit",

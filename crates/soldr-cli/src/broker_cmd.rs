@@ -334,6 +334,14 @@ enum VerifiedBrokerStop {
     },
 }
 
+/// Whether the process verified as the broker is still running. Identity only:
+/// a successor rewrites the stable image, after which the old broker's
+/// executable path reads `(deleted)` and fails the path check while it lives.
+fn generation_alive(pid: u32, identity: ProcessIdentity) -> bool {
+    !crate::platform::process::inspect::is_zombie(pid)
+        && matches!(process::capture_identity(pid), ProcessIdentityCapture::Found(current) if current == identity)
+}
+
 /// The complete, PID-verified broker teardown shared by explicit removal and
 /// the soldr#2920 known-bad exception. An expected instance re-probes STATUS
 /// immediately before signaling, so a winner can never retire a broker that
@@ -396,7 +404,7 @@ fn stop_verified_broker(
     }
     for (kind, pid) in &terminate {
         maintain_retirement_lease(retirement_lease)?;
-        if verified_broker_generation(*pid) != Some(broker_start_token) {
+        if !generation_alive(*pid, broker_start_token) {
             continue;
         }
         if let Err(err) = signal_terminate(*pid) {
@@ -416,7 +424,7 @@ fn stop_verified_broker(
         let alive: Vec<(&str, u32, ProcessIdentity)> = watch
             .iter()
             .copied()
-            .filter(|(_, pid, token)| verified_broker_generation(*pid) == Some(*token))
+            .filter(|(_, pid, token)| generation_alive(*pid, *token))
             .collect();
         if alive.is_empty() {
             break;
@@ -431,7 +439,7 @@ fn stop_verified_broker(
                          force-killing"
                     );
                 }
-                if verified_broker_generation(*pid) == Some(*token) {
+                if generation_alive(*pid, *token) {
                     force_kill_pid(*pid).map_err(|error| {
                         SoldrError::Other(format!(
                             "soldr broker: could not force-kill verified {kind} pid {pid}: {error}"
@@ -444,7 +452,7 @@ fn stop_verified_broker(
                 maintain_retirement_lease(retirement_lease)?;
                 if watch
                     .iter()
-                    .all(|(_, pid, token)| verified_broker_generation(*pid) != Some(*token))
+                    .all(|(_, pid, token)| !generation_alive(*pid, *token))
                 {
                     return Ok(VerifiedBrokerStop::Stopped {
                         broker_pid,

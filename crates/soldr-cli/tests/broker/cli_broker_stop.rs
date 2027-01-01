@@ -205,3 +205,67 @@ fn broker_stop_drains_cooperatively_without_hitting_the_deadline() {
          after:\n{stop_out}"
     );
 }
+
+/// A replacement broker rewrites the stable image while the old broker is still
+/// draining. The old PID's executable path then reads `(deleted)`; `stop` used
+/// to take that for an exit and print "stopped" over a live broker.
+#[test]
+fn broker_stop_does_not_report_a_broker_stopped_while_it_lives() {
+    use soldr_platform::ipc::connect::connect_unix;
+
+    let home = common::unique_temp_dir("bs-image");
+    let broker_dir = home.join(".soldr").join("broker");
+    std::fs::create_dir_all(&broker_dir).expect("create broker directory");
+    let image = broker_dir.join("soldr-broker");
+    let socket = broker_dir.join("soldr-broker.sock");
+    let budget = Duration::from_secs(2);
+    if matches!(
+        connect_unix(&socket, budget, budget),
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported
+    ) {
+        return;
+    }
+    std::fs::copy(common::soldr_bin(), &image).expect("stage broker image");
+    let mut command = std::process::Command::new(&image);
+    common::scrub_outer_soldr_env(&mut command);
+    command
+        .args(["broker", "serve"])
+        .env_key(soldr_cli::core::EnvKey::Home, &home)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrBrokerFirstResponseMs,
+            "120000",
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrRouteAcquireCeilingMs,
+            "130000",
+        )
+        .stdin(Stdio::null());
+    let mut broker = common::tracked_child::spawn_tracked(&mut command).expect("spawn broker");
+    assert!(broker.wait_for_stdout("stable endpoint bound at", Instant::now() + READY_TIMEOUT));
+    // A client that says nothing holds the cooperative drain open.
+    let _held = connect_unix(&socket, budget, budget).expect("hold one broker connection");
+
+    let mut command = common::isolated_soldr_command();
+    command
+        .args(["broker", "stop"])
+        .env_key(soldr_cli::core::EnvKey::Home, &home)
+        .env_key(soldr_cli::core::EnvKey::SoldrBrokerDrainDeadlineMs, "4000")
+        .stdin(Stdio::null());
+    let mut stop = common::tracked_child::spawn_tracked(&mut command).expect("spawn broker stop");
+    assert!(
+        stop.wait_for_stderr(
+            "requested cooperative shutdown",
+            Instant::now() + READY_TIMEOUT
+        ),
+        "stop never asked the broker to drain"
+    );
+    std::fs::remove_file(&image).expect("retire the broker image");
+    let stop = stop.wait_bounded(STOP_EXIT_BUDGET);
+    let exit = broker.wait_bounded(Duration::from_secs(5));
+    assert!(
+        !exit.timed_out,
+        "`broker stop` returned while the broker was still alive:\n{}{}",
+        stop.stdout_lossy(),
+        stop.stderr_lossy()
+    );
+}
