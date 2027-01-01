@@ -46,8 +46,8 @@ fn json_and_human_output_include_required_fields() {
     assert_eq!(doc["stable"], "1.100.1");
     assert_eq!(doc["resolved_rust_channel"], "1.100.1");
     assert_eq!(doc["nightly"], "nightly-2026-11-13");
-    assert_eq!(doc["dylint_version"], "6.6.0");
-    assert_eq!(doc["resolved_dylint_bundle"], "6.6.0-nightly-2026-11-13");
+    assert_eq!(doc["dylint_version"], "6.8.0");
+    assert_eq!(doc["resolved_dylint_bundle"], "6.8.0-nightly-2026-11-13");
     assert_eq!(
         doc["resolution_source"],
         ResolutionSource::EmbeddedDefault.as_str()
@@ -65,7 +65,7 @@ fn json_and_human_output_include_required_fields() {
     );
     assert!(human.contains("stable: 1.100.1"), "{human}");
     assert!(human.contains("nightly: nightly-2026-11-13"), "{human}");
-    assert!(human.contains("dylint_version: 6.6.0"), "{human}");
+    assert!(human.contains("dylint_version: 6.8.0"), "{human}");
     assert!(
         human.contains("resolution_source: embedded-default"),
         "{human}"

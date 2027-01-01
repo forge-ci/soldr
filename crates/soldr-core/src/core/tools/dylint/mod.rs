@@ -315,7 +315,7 @@ mod tests {
             let ok = crate::core::tool_output::write_fake_tool(
                 dir.path(),
                 "fake-dylint-driver",
-                "dylint-driver 6.6.0",
+                "dylint-driver 6.8.0",
                 "",
                 0,
             );
@@ -330,7 +330,7 @@ mod tests {
             .probe_version()
             .await
             .unwrap();
-            assert_eq!(banner.version_line, "dylint-driver 6.6.0");
+            assert_eq!(banner.version_line, "dylint-driver 6.8.0");
 
             let fail = crate::core::tool_output::write_fake_tool(
                 dir.path(),
@@ -372,7 +372,7 @@ mod tests {
             let echo_env = dir.path().join("fake-dylint-env");
             std::fs::write(
                 &echo_env,
-                "#!/bin/sh\necho \"dylint-driver 6.6.0 $LD_LIBRARY_PATH\"\n",
+                "#!/bin/sh\necho \"dylint-driver 6.8.0 $LD_LIBRARY_PATH\"\n",
             )
             .unwrap();
             crate::platform::fs::permissions::make_executable(&echo_env).unwrap();

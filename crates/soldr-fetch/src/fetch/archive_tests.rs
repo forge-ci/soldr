@@ -91,7 +91,7 @@ fn republished_dylint_driver_replaces_stale_cached_binary() {
     let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(root.path().to_path_buf());
     let target = TargetTriple::host().unwrap();
-    let version = "6.6.0-nightly-2026-11-13";
+    let version = "6.8.0-nightly-2026-11-13";
     let tool_dir = paths.bin.join(format!("dylint-driver-{version}"));
     let bin_name = desired_binary_names(&["dylint-driver"], &target)[0].clone();
 

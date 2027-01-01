@@ -9,22 +9,22 @@ fn embedded_manifest_is_valid_and_contains_floating_canary_and_multi_bundles() {
     let floating = manifest.channel("floating").expect("floating channel");
     assert_eq!(floating.rust.channel, "1.100.1");
     assert_eq!(floating.rust.msrv_train, "1.100");
-    assert_eq!(floating.dylint_bundle.as_str(), "6.6.0-nightly-2026-11-13");
+    assert_eq!(floating.dylint_bundle.as_str(), "6.8.0-nightly-2026-11-13");
 
     let canary = manifest.channel("canary").expect("canary channel");
     assert_eq!(canary.rust.channel, "1.101.0");
     assert_eq!(canary.rust.msrv_train, "1.101");
-    assert_eq!(canary.dylint_bundle.as_str(), "6.6.0-nightly-2026-11-13");
+    assert_eq!(canary.dylint_bundle.as_str(), "6.8.0-nightly-2026-11-13");
 
     // "latest" aliases default_channel when not explicitly defined.
     assert_eq!(manifest.channel("latest"), Some(floating));
 
-    // Coexisting 6.6.0 and 6.2.0 bundles.
+    // Coexisting 6.8.0 and 6.2.0 bundles.
     let (name_66, spec_66) = manifest
         .bundle_for_nightly("nightly-2026-11-13-x86_64-unknown-linux-gnu")
-        .expect("6.6.0 bundle");
-    assert_eq!(name_66.as_str(), "6.6.0-nightly-2026-11-13");
-    assert_eq!(spec_66.cargo_dylint_version, "6.6.0");
+        .expect("6.8.0 bundle");
+    assert_eq!(name_66.as_str(), "6.8.0-nightly-2026-11-13");
+    assert_eq!(spec_66.cargo_dylint_version, "6.8.0");
 
     let (name_62, spec_62) = manifest
         .bundle_for_nightly("nightly-2026-08-15")
@@ -164,4 +164,38 @@ fn max_semver_channel_never_downgrades_below_floor() {
         max_semver_channel("nightly-2026-11-13", "1.101.0"),
         "nightly-2026-11-13"
     );
+}
+
+/// A newer Dylint for a nightly in use is published below `active` first, so
+/// a soldr that pins the older release is not moved to a driver it does not
+/// expect.
+#[test]
+fn a_lower_ranked_bundle_never_displaces_the_active_one_of_its_nightly() {
+    let nightly = "nightly-2026-11-13-x86_64-unknown-linux-gnu";
+    let mut doc: serde_json::Value =
+        serde_json::from_str(embedded_toolchain_channels_json()).unwrap();
+    let mut newer = doc["dylint_bundles"]["6.8.0-nightly-2026-11-13"].clone();
+    for field in [
+        "cargo_dylint_version",
+        "dylint_link_version",
+        "dylint_linting_version",
+        "dylint_testing_version",
+    ] {
+        newer[field] = "6.99.0".into();
+    }
+    newer["status"] = "legacy".into();
+    doc["dylint_bundles"]["6.99.0-nightly-2026-11-13"] = newer;
+    let manifest =
+        ToolchainChannelsManifest::parse_and_validate(doc.to_string().as_bytes()).unwrap();
+
+    let (_, chosen) = manifest.bundle_for_nightly(nightly).unwrap();
+    assert_eq!(chosen.cargo_dylint_version, "6.8.0");
+    let pinned = |version| {
+        manifest
+            .bundle_for_nightly_and_version(nightly, version)
+            .map(|spec| spec.cargo_dylint_version.as_str())
+    };
+    assert_eq!(pinned("6.99.0"), Some("6.99.0"));
+    assert_eq!(pinned("6.8.0"), Some("6.8.0"));
+    assert_eq!(pinned("6.2.0"), None);
 }

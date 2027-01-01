@@ -5,7 +5,7 @@
 //! It carries no version. Two soldr builds that pin different cargo-dylint versions
 //! but share a home (a remote-gate home, a developer's `~/.soldr` across an upgrade)
 //! used to write the same directory. Each one then found the other's driver, rejected
-//! it with "driver version is Some(\"6.6.0\"), expected \"6.2.0\"", and fell into a
+//! it with "driver version is Some(\"6.8.0\"), expected \"6.2.0\"", and fell into a
 //! minutes-long source build (gh-runner remote gate on dell-jw22zc3, 2026-12-19).
 //!
 //! Soldr now hands cargo-dylint a version-scoped root,
@@ -45,7 +45,7 @@ impl DylintDriverVersion {
         }
     }
 
-    /// Parse `6.6.0` or `v6.6.0`. Anything else (pre-release suffixes,
+    /// Parse `6.8.0` or `v6.8.0`. Anything else (pre-release suffixes,
     /// missing components, a driver banner) is an error, not a guess.
     pub fn parse(text: &str) -> Result<Self, SoldrError> {
         let trimmed = text.trim();
@@ -78,7 +78,7 @@ impl DylintDriverVersion {
     }
 
     /// The version a `dylint-driver -V` banner reports (its last word, for
-    /// example `dylint-driver 6.6.0`), or `None` when it names none.
+    /// example `dylint-driver 6.8.0`), or `None` when it names none.
     pub fn from_driver_banner(stdout: &str) -> Option<Self> {
         stdout
             .split_whitespace()
@@ -102,7 +102,7 @@ impl DylintDriverVersion {
         nightly_date(channel).is_some_and(|date| date < Self::CLIPPY_CLONE_SINCE)
     }
 
-    /// The directory name that scopes this version's drivers: `v6.6.0`.
+    /// The directory name that scopes this version's drivers: `v6.8.0`.
     pub fn directory_name(self) -> String {
         format!("v{self}")
     }
@@ -183,8 +183,8 @@ mod tests {
     #[test]
     fn parses_plain_and_v_prefixed_versions() {
         assert_eq!(
-            DylintDriverVersion::parse("6.6.0").unwrap(),
-            DylintDriverVersion::new(6, 6, 0)
+            DylintDriverVersion::parse("6.8.0").unwrap(),
+            DylintDriverVersion::new(6, 8, 0)
         );
         assert_eq!(
             DylintDriverVersion::parse(" v6.2.0\n").unwrap(),
@@ -198,8 +198,8 @@ mod tests {
             "",
             "6",
             "6.6",
-            "6.6.0.1",
-            "6.6.0-rc1",
+            "6.8.0.1",
+            "6.8.0-rc1",
             "6..0",
             "x.y.z",
             "dylint-driver",
@@ -211,8 +211,8 @@ mod tests {
     #[test]
     fn driver_banner_yields_its_version() {
         assert_eq!(
-            DylintDriverVersion::from_driver_banner("dylint-driver 6.6.0\n"),
-            Some(DylintDriverVersion::new(6, 6, 0))
+            DylintDriverVersion::from_driver_banner("dylint-driver 6.8.0\n"),
+            Some(DylintDriverVersion::new(6, 8, 0))
         );
         assert_eq!(DylintDriverVersion::from_driver_banner(""), None);
         assert_eq!(DylintDriverVersion::from_driver_banner("garbage"), None);
@@ -222,20 +222,20 @@ mod tests {
     fn soldr_owned_roots_differ_per_version() {
         let base = Path::new("/home/u/.soldr");
         let old = DylintDriverRoot::soldr_owned(base, DylintDriverVersion::new(6, 2, 0));
-        let new = DylintDriverRoot::soldr_owned(base, DylintDriverVersion::new(6, 6, 0));
+        let new = DylintDriverRoot::soldr_owned(base, DylintDriverVersion::new(6, 8, 0));
         assert_eq!(
             old.path(),
             Path::new("/home/u/.soldr/dylint/drivers/v6.2.0")
         );
         assert_eq!(
             new.path(),
-            Path::new("/home/u/.soldr/dylint/drivers/v6.6.0")
+            Path::new("/home/u/.soldr/dylint/drivers/v6.8.0")
         );
         assert_ne!(
             old.toolchain_dir("nightly-2026-11-13-x86_64-unknown-linux-gnu"),
             new.toolchain_dir("nightly-2026-11-13-x86_64-unknown-linux-gnu")
         );
-        assert_eq!(new.version(), Some(DylintDriverVersion::new(6, 6, 0)));
+        assert_eq!(new.version(), Some(DylintDriverVersion::new(6, 8, 0)));
     }
 
     #[test]
@@ -256,7 +256,7 @@ mod tests {
         assert!(old.source_buildable_for("nightly-2024-12-01-aarch64-apple-darwin"));
         for new in [
             DylintDriverVersion::new(6, 3, 2),
-            DylintDriverVersion::new(6, 6, 0),
+            DylintDriverVersion::new(6, 8, 0),
         ] {
             assert!(new.source_buildable_for("nightly-2026-11-13"), "{new}");
             assert!(new.source_buildable_for("nightly"), "{new}");

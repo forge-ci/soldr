@@ -10,13 +10,13 @@ use super::ToolchainChannelsManifest;
 /// Compiled-in offline fallback manifest so airgapped/offline hosts resolve
 /// cleanly without network access.
 ///
-/// Kept aligned with `known_tools` (`cargo-dylint`/`dylint-link` 6.6.0,
+/// Kept aligned with `known_tools` (`cargo-dylint`/`dylint-link` 6.8.0,
 /// `DYLINT_DRIVER_NIGHTLY = nightly-2026-11-13`, `cargo-nextest` 0.9.140,
-/// `cargo-chef` 0.1.73) and includes the legacy `6.2.0-nightly-2026-08-15`
-/// bundle so multi-bundle workspaces resolve cleanly offline too.
+/// `cargo-chef` 0.1.73) and includes the legacy 6.6.0 and
+/// `6.2.0-nightly-2026-08-15` bundles so multi-bundle workspaces resolve cleanly offline too.
 const EMBEDDED_TOOLCHAIN_CHANNELS_JSON: &str = r#"{
   "schema_version": 1,
-  "revision": "embedded-2026-12-26",
+  "revision": "embedded-2027-01-01",
   "default_channel": "floating",
   "channels": {
     "floating": {
@@ -24,7 +24,7 @@ const EMBEDDED_TOOLCHAIN_CHANNELS_JSON: &str = r#"{
         "channel": "1.100.1",
         "msrv_train": "1.100"
       },
-      "dylint_bundle": "6.6.0-nightly-2026-11-13",
+      "dylint_bundle": "6.8.0-nightly-2026-11-13",
       "tools": {
         "cargo_nextest": "0.9.140",
         "cargo_chef": "0.1.73"
@@ -35,7 +35,7 @@ const EMBEDDED_TOOLCHAIN_CHANNELS_JSON: &str = r#"{
         "channel": "1.101.0",
         "msrv_train": "1.101"
       },
-      "dylint_bundle": "6.6.0-nightly-2026-11-13",
+      "dylint_bundle": "6.8.0-nightly-2026-11-13",
       "tools": {
         "cargo_nextest": "0.9.140",
         "cargo_chef": "0.1.73"
@@ -43,6 +43,18 @@ const EMBEDDED_TOOLCHAIN_CHANNELS_JSON: &str = r#"{
     }
   },
   "dylint_bundles": {
+    "6.8.0-nightly-2026-11-13": {
+      "cargo_dylint_version": "6.8.0",
+      "dylint_link_version": "6.8.0",
+      "dylint_linting_version": "6.8.0",
+      "dylint_testing_version": "6.8.0",
+      "nightly": "nightly-2026-11-13",
+      "rustc_release": "1.102.0-nightly",
+      "min_supported_rust_train": "1.98",
+      "max_supported_rust_train": "1.102",
+      "status": "active",
+      "driver_assets": {}
+    },
     "6.6.0-nightly-2026-11-13": {
       "cargo_dylint_version": "6.6.0",
       "dylint_link_version": "6.6.0",
@@ -52,7 +64,7 @@ const EMBEDDED_TOOLCHAIN_CHANNELS_JSON: &str = r#"{
       "rustc_release": "1.102.0-nightly",
       "min_supported_rust_train": "1.98",
       "max_supported_rust_train": "1.102",
-      "status": "active",
+      "status": "legacy",
       "driver_assets": {}
     },
     "6.2.0-nightly-2026-08-15": {

@@ -185,7 +185,7 @@ fn precedence_cli_beats_rustup_beats_soldr_env_beats_policy_beats_floor() {
         ResolutionSource::ManifestFetched
     );
     assert_eq!(floating.nightly, "nightly-2026-11-13");
-    assert_eq!(floating.dylint_version, "6.6.0");
+    assert_eq!(floating.dylint_version, "6.8.0");
     assert!(floating.unblessed_warning.is_none());
 
     // Tier 3: SOLDR_TOOLCHAIN_CHANNEL=canary beats policy floating.
@@ -321,7 +321,7 @@ fn local_dylint_library_pin_resolves_matching_bundle_and_emits_advisory() {
     let advisory = resolved
         .dylint_advisory
         .expect("must emit upgrade advisory");
-    assert!(advisory.contains("6.6.0-nightly-2026-11-13"), "{advisory}");
+    assert!(advisory.contains("6.8.0-nightly-2026-11-13"), "{advisory}");
     assert!(advisory.contains("soldr toolchain sync"), "{advisory}");
     assert!(
         resolved.unblessed_warning.is_some(),

@@ -815,7 +815,7 @@ pub(crate) fn driver_source_build_warning(
 /// point). A fixed path means warm runs reuse the already-built
 /// driver and CI caches have something deterministic to restore.
 ///
-/// Exports `DYLINT_HOME` (cargo-dylint 6.6.0's non-deprecated contract,
+/// Exports `DYLINT_HOME` (cargo-dylint 6.8.0's non-deprecated contract,
 /// storing drivers at `$DYLINT_HOME/drivers/<nightly>-<host>/dylint-driver`)
 /// by linking `<soldr_root>/dylint/homes/<slot>/drivers` to the resolved
 /// driver directory and stripping `DYLINT_DRIVER_PATH` from the child

@@ -144,7 +144,7 @@ fn driver_build_workspace_prefers_canonical_work_root_and_falls_back_determinist
         &paths,
         Some(&canonical),
         "nightly-2026-11-13-x86_64-unknown-linux-gnu",
-        "6.6.0",
+        "6.8.0",
     )
     .expect("canonical workspace");
     assert_eq!(
@@ -155,14 +155,14 @@ fn driver_build_workspace_prefers_canonical_work_root_and_falls_back_determinist
         canonical_ws.root,
         canonical
             .join("soldr-dylint-driver-build")
-            .join("v6.6.0-nightly-2026-11-13-x86_64-unknown-linux-gnu")
+            .join("v6.8.0-nightly-2026-11-13-x86_64-unknown-linux-gnu")
     );
 
     let managed_ws = resolve_driver_build_workspace(
         &paths,
         Some(&temp.path().join("missing-canonical-root")),
         "nightly-2026-11-13-x86_64-unknown-linux-gnu",
-        "6.6.0",
+        "6.8.0",
     )
     .expect("managed workspace fallback");
     assert_eq!(managed_ws.kind, DriverBuildWorkspaceKind::SoldrManaged);
@@ -172,14 +172,14 @@ fn driver_build_workspace_prefers_canonical_work_root_and_falls_back_determinist
             .root
             .join("dylint")
             .join("driver-build")
-            .join("v6.6.0-nightly-2026-11-13-x86_64-unknown-linux-gnu")
+            .join("v6.8.0-nightly-2026-11-13-x86_64-unknown-linux-gnu")
     );
     // Repeated resolution produces the exact same deterministic path (no random tempdir).
     let repeat_ws = resolve_driver_build_workspace(
         &paths,
         None,
         "nightly-2026-11-13-x86_64-unknown-linux-gnu",
-        "6.6.0",
+        "6.8.0",
     )
     .expect("deterministic repeat");
     assert_eq!(managed_ws, repeat_ws);
@@ -189,7 +189,7 @@ fn driver_build_workspace_prefers_canonical_work_root_and_falls_back_determinist
 fn driver_build_workspace_rejects_traversal_segments() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
-    assert!(resolve_driver_build_workspace(&paths, None, "../escape", "6.6.0").is_err());
+    assert!(resolve_driver_build_workspace(&paths, None, "../escape", "6.8.0").is_err());
     assert!(resolve_driver_build_workspace(&paths, None, "nightly-2026-11-13", "6.6/0").is_err());
 }
 
@@ -203,7 +203,7 @@ fn shared_driver_cache_hits_on_matching_sha256_and_rejects_corruption() {
         "1.97.0-nightly".into(),
         "deadbeef1234".into(),
     );
-    let marker = local_driver_build_marker(&plan, "6.6.0", "x86_64-unknown-linux-gnu");
+    let marker = local_driver_build_marker(&plan, "6.8.0", "x86_64-unknown-linux-gnu");
     let key = driver_cache_key(&marker);
     assert_eq!(
         key.len(),
@@ -263,7 +263,7 @@ fn adv5_08_concurrent_shared_driver_cache_publish_and_probe_never_tear() {
         "1.97.0-nightly".into(),
         "feedface1234".into(),
     );
-    let marker = local_driver_build_marker(&plan, "6.6.0", "x86_64-unknown-linux-gnu");
+    let marker = local_driver_build_marker(&plan, "6.8.0", "x86_64-unknown-linux-gnu");
     let bin_a = temp.path().join("bin-a");
     let bin_b = temp.path().join("bin-b");
     std::fs::write(&bin_a, vec![0xAAu8; 64 * 1024]).unwrap();
