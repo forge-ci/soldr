@@ -100,9 +100,9 @@ dependencies = [
 
 [[package]]
 name = "dylint_internal"
-version = "6.6.0"
+version = "6.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90467ae6b800f0de387561d408b1efd8f5bc823164bc44837f6667fb839172bd"
+checksum = "76fd2a921339035befb400e7047e99b56d74372a1aee7a9a59773bde5c3fa817"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -120,13 +120,13 @@ dependencies = [
 
 [[package]]
 name = "dylint_linting"
-version = "6.6.0"
+version = "6.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3c817ce1d630511f40ed52982013fd28feb9b5ec20700a5d1e10dbeb4225172"
+checksum = "1d1ce0c54006317d31ffe3f206d76ed13cef54a8f5cd592aed61987187a65a38"
 dependencies = [
  "cargo_metadata",
  "dylint_internal",
- "paste",
+ "pastey",
  "rustversion",
  "serde",
  "thiserror",
@@ -174,14 +174,13 @@ dependencies = [
 
 [[package]]
 name = "git2"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddddbf932745a6be37109b6112d3ee09696106f848449069d3a57bba937ab82e"
+checksum = "c497be5cd0f0d090cea6eb2dfc4a241900a884379509ab78d7cca2a30f5b8150"
 dependencies = [
  "bitflags",
  "libc",
  "libgit2-sys",
- "log",
 ]
 
 [[package]]
@@ -224,9 +223,9 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libgit2-sys"
-version = "0.18.9+1.9.8"
+version = "0.19.0+2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4315c5691563638d32059b225706b6c84ebff27805b2cdab83887371c4e5db3"
+checksum = "0124c60fca92c1c21f68e342143c8f40e8731af94856c6bfde41ef0ee2de0750"
 dependencies = [
  "cc",
  "libc",
@@ -277,12 +276,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "paste"
-version = "1.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "pastey"

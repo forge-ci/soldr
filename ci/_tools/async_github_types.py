@@ -294,11 +294,37 @@ class PrSelector:
 
 
 @dataclass(frozen=True)
+class UploadDeadline:
+    """Time limit for one call that uploads files, from their total size.
+
+    Release run 53209297544 sent 1 GB under the 30 s limit of a short API call.
+    """
+
+    floor_secs: float = 300.0
+    cap_secs: float = 1200.0
+    slowest_bytes_per_sec: int = 1024 * 1024
+
+    def __post_init__(self) -> None:
+        if not 0 < self.floor_secs <= self.cap_secs:
+            raise ValueError(
+                f"need 0 < floor_secs <= cap_secs, got {self.floor_secs!r} "
+                f"and {self.cap_secs!r}"
+            )
+        if self.slowest_bytes_per_sec <= 0:
+            raise ValueError("slowest_bytes_per_sec must be positive")
+
+    def for_bytes(self, total: int) -> float:
+        needed = total / self.slowest_bytes_per_sec
+        return min(self.cap_secs, max(self.floor_secs, needed))
+
+
+@dataclass(frozen=True)
 class AsyncGhOptions:
     """Immutable options for async GitHub CLI clients (repo optional for PR ops)."""
 
     repo: RepoSlug | None = None
     deadline_secs: float = 30.0
+    upload_deadline: UploadDeadline = field(default_factory=UploadDeadline)
     program: str = "gh"
     output_limits: OutputLimits = field(default_factory=OutputLimits)
     cancellation: CancellationToken | None = None

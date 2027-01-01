@@ -264,7 +264,9 @@ def test_longest_checks_queue_first(monkeypatch):
         (runner.LintTool.DYLINT, HOST),
         (runner.LintTool.CLIPPY, "x86_64-pc-windows-msvc"),
     ]
-    ranks = [runner.check_cost_rank(check, HOST) for check in plan.checks]
+    from push_rust_lint_checks import check_cost_rank
+
+    ranks = [check_cost_rank(check, HOST) for check in plan.checks]
     assert ranks == sorted(ranks)
     first_platform = next(
         index
@@ -304,12 +306,14 @@ def test_cargo_scope_cannot_emit_duplicate_flags_and_ranks_exhaustively(
     assert ws_args.count("--workspace") == 1
     assert "-p" not in ws_args
 
+    from push_rust_lint_checks import TargetSelection, check_cost_rank
+
     # Exhaustive LintTool x TargetSelection coverage in check_cost_rank.
     for tool in runner.LintTool:
-        for selection in runner.TargetSelection:
+        for selection in TargetSelection:
             scope = runner.CargoScope(packages=(), selection=selection)
             check = runner.RustLintCheck(
                 tool, "aarch64-apple-darwin", ("soldr", "cargo"), scope=scope
             )
-            rank = runner.check_cost_rank(check, HOST)
+            rank = check_cost_rank(check, HOST)
             assert isinstance(rank, int) and rank >= 1

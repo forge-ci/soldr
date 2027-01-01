@@ -1334,3 +1334,99 @@ fn lint_suite_policy_rejects_unpaired_spellings() {
         assert!(normalize_suite(&strings(&[flag])).is_err(), "{flag}");
     }
 }
+
+/// The steps `soldr lint <args>` runs in a repository set up like soldr's own.
+async fn combined_repo_steps(args: &[&str]) -> Vec<(String, String)> {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\
+         [workspace.metadata.soldr.lint]\n\
+         clippy_in_dylint = true\ndylint_targets = ['lib', 'bins']\n\
+         [workspace.metadata.soldr.cargo]\npackages = 'workspace'\n\
+         dev-targets = true\ntarget = 'explicit-host'\nclippy-args = ['-D', 'warnings']\n",
+    )
+    .unwrap();
+    let plan = LintPlan::parse(&strings(args)).unwrap();
+    let targets = plan.resolve_cross_targets().unwrap();
+    plan.rust_plan_from(dir.path(), false, &targets)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|step| {
+            let PlannedStep::Cargo { label, args } = step else {
+                panic!("unexpected step {step:?}");
+            };
+            (label, args.join(" "))
+        })
+        .collect()
+}
+
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn only_and_skip_choose_passes_before_they_are_combined() {
+    let labels = |steps: Vec<(String, String)>| -> Vec<String> {
+        steps.into_iter().map(|(label, _)| label).collect()
+    };
+    for (args, expected) in [
+        (&["rust", "--check"][..], &["fmt", "clippy+dylint"][..]),
+        (&["rust", "--check", "--only", "dylint"], &["dylint"]),
+        (&["rust", "--check", "--only", "clippy"], &["clippy"]),
+        (
+            &["rust", "--check", "--only", "clippy", "--only", "dylint"],
+            &["clippy+dylint"],
+        ),
+        (&["rust", "--check", "--skip", "clippy"], &["fmt", "dylint"]),
+        (&["rust", "--check", "--skip", "dylint"], &["fmt", "clippy"]),
+    ] {
+        let args = [args, &["--host-only"]].concat();
+        assert_eq!(
+            labels(combined_repo_steps(&args).await),
+            expected,
+            "{args:?}"
+        );
+    }
+}
+
+/// `ci/push_rust_lint_combined.py` relies on these selections folding.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn a_combined_push_check_is_one_step_per_target() {
+    let cross = if crate::pyo3_detect::host_triple() == "aarch64-apple-darwin" {
+        "x86_64-pc-windows-msvc"
+    } else {
+        "aarch64-apple-darwin"
+    };
+    let (clippy, dylint) = (
+        format!("clippy --target {cross}"),
+        format!("dylint --target {cross}"),
+    );
+    for (selection, flag, kinds) in [
+        (
+            &["--workspace"][..],
+            "--with-clippy=lib,bins ",
+            "--all-targets",
+        ),
+        (
+            &["--workspace", "--lib", "--bins"],
+            "--with-clippy ",
+            "--lib --bins",
+        ),
+        (
+            &["-p", "soldr-platform", "--lib"],
+            "--with-clippy ",
+            "--lib",
+        ),
+    ] {
+        let mut args = vec!["rust", "--check"];
+        args.extend(selection);
+        args.extend(["--cross-dylint", "--target", cross]);
+        args.extend(["--only", &clippy, "--only", &dylint]);
+        let steps = combined_repo_steps(&args).await;
+        let [(label, argv)] = steps.as_slice() else {
+            panic!("{selection:?} did not fold: {steps:?}");
+        };
+        assert_eq!(label, &format!("clippy+dylint --target {cross}"));
+        assert!(argv.contains(flag), "{argv}");
+        assert!(argv.contains(kinds), "{argv}");
+        assert!(argv.contains(&format!("--target {cross}")), "{argv}");
+    }
+}

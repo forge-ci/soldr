@@ -89,6 +89,7 @@ pub struct SoldrMetadata {
 /// [workspace.metadata.soldr.lint]
 /// steps = ["fmt", "clippy", "dylint"]   # built-ins, in order
 /// dylint_targets = ["lib", "bins"]       # optional Cargo target scope for Dylint only
+/// clippy_in_dylint = true                # run Clippy inside the Dylint pass
 /// extra = [["ruff", "check", "."]]       # repo commands, run in the workspace root
 /// ```
 #[derive(Debug, Deserialize, Default, Clone, PartialEq, Eq)]
@@ -104,6 +105,10 @@ pub struct LintMetadata {
     /// `examples`, `benches`, `all-targets`; soldr#4537).
     #[serde(default)]
     pub dylint_targets: Option<Vec<String>>,
+    /// Check Clippy and the Dylint libraries in one compiler pass where both
+    /// cover the same packages and platform. Default false: two passes.
+    #[serde(default)]
+    pub clippy_in_dylint: bool,
     #[serde(default)]
     pub python: PythonLintSetting,
     #[serde(default)]
@@ -390,6 +395,7 @@ pub struct LintConfig {
     pub steps: Vec<LintStep>,
     pub extra: Vec<Vec<String>>,
     pub dylint_targets: Option<Vec<DylintTarget>>,
+    pub clippy_in_dylint: bool,
     pub python: PythonLintSetting,
     pub shell: ShellLintSetting,
     pub checks: Vec<LintCheckConfig>,
@@ -402,6 +408,7 @@ impl Default for LintConfig {
             steps: LintStep::ALL.to_vec(),
             extra: Vec::new(),
             dylint_targets: None,
+            clippy_in_dylint: false,
             python: PythonLintSetting::default(),
             shell: ShellLintSetting::default(),
             checks: Vec::new(),
@@ -543,6 +550,7 @@ impl LintMetadata {
             steps,
             extra: self.extra.clone(),
             dylint_targets,
+            clippy_in_dylint: self.clippy_in_dylint,
             python: self.python.clone(),
             shell: self.shell.clone(),
             checks,

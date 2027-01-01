@@ -204,7 +204,7 @@ impl DylintToolchainPlan {
             crate::core::EnvKey::SoldrDylintPreparedIdentity,
             self.cache_identity(),
         );
-        crate::dylint_driver::apply_dylint_driver_path_for_channel(command, Some(&self.channel));
+        crate::dylint_driver::apply_dylint_driver_path_for_plan(command, self);
         disable_parallel_frontend_in_cache(command);
         build_flags::apply_build_rustflags(command);
         // soldr#3991: with DYLINT_LINK_ENABLE_COPY_LIBRARY set, cargo-dylint
@@ -585,6 +585,24 @@ fn install_and_observe_explicit_nightly(channel: &str) -> Result<DylintToolchain
                 ))
             })
         },
+    )
+}
+
+/// The driver release the prepared Dylint command will load.
+pub(crate) fn command_driver_version(
+    command: &std::process::Command,
+) -> Result<crate::fetch::DylintDriverVersion, SoldrError> {
+    let channel = crate::toolchain_dir_name::effective_command_env(
+        command,
+        crate::core::EnvKey::SoldrDylintToolchain,
+    )
+    .and_then(|channel| channel.into_string().ok())
+    .ok_or_else(|| SoldrError::InvalidConfiguration {
+        message: "the Dylint command names no toolchain".into(),
+    })?;
+    crate::toolchain_floating::driver_version_for_channel(
+        &channel,
+        &crate::core::SoldrPaths::new()?,
     )
 }
 

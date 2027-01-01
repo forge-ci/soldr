@@ -251,6 +251,18 @@ pub(crate) fn resolve_frontend_jobs_env(
     (jobs >= 2).then_some(jobs)
 }
 
+/// Give `cargo` the frontend width a Clippy run on this host would get.
+pub(crate) fn apply_clippy_frontend_jobs(cargo: &mut std::process::Command) {
+    use crate::core::{CommandEnvExt as _, EnvKey};
+    let user = EnvKey::ZccacheFrontendJobs.var().ok();
+    let seeded =
+        resolve_frontend_jobs_env(user.as_deref(), crate::core::cpu_topology::physical_cores());
+    match seeded.map(|jobs| jobs.to_string()).or(user) {
+        Some(jobs) => cargo.env_key(EnvKey::ZccacheFrontendJobs, jobs),
+        None => cargo.env_remove_key(EnvKey::ZccacheFrontendJobs),
+    };
+}
+
 /// Highest frontend width soldr seeds; matches the embedded service's clamp.
 pub(crate) const MAX_SEEDED_FRONTEND_JOBS: usize = 8;
 

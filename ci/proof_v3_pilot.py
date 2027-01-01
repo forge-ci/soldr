@@ -110,6 +110,8 @@ _SOLDR_RUST_EXTRA_INPUTS: tuple[str, ...] = (
     "ci/audit-policy-cases.json",
     "ci/local_gate.py",
     "ci/push_rust_lint.py",
+    "ci/push_rust_lint_checks.py",
+    "ci/push_rust_lint_combined.py",
     "ci/rust_attestation.py",
 )
 _SOLDR_RUST_PLATFORM_INPUTS: tuple[str, ...] = (

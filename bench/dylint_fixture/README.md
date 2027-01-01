@@ -13,7 +13,7 @@ Phase 1.
 - `dep_user/` — lib crate pulling in `anyhow` + `serde_json` (moderate,
   non-trivial dependency compilation) and defining `forbidden_marker_fn`,
   the function the custom lint forbids calling.
-- `lints/ban_forbidden_fn/` — a real Dylint 6.6.0 library (late lint pass)
+- `lints/ban_forbidden_fn/` — a real Dylint 6.8.0 library (late lint pass)
   that denies any call to `dep_user::forbidden_marker_fn`. Modeled on
   zccache's `dylints/ban_tmp_literal`.
 

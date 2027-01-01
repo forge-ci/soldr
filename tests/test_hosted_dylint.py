@@ -164,7 +164,7 @@ def test_consumer_writes_stay_private(
         monkeypatch.setenv(key, value)
 
     def resolve(_: Path) -> subject.dylint_toolchain_channel.DylintToolchain:
-        return subject.dylint_toolchain_channel.DylintToolchain(CHANNEL, "6.6.0")
+        return subject.dylint_toolchain_channel.DylintToolchain(CHANNEL, "6.8.0")
 
     root = tmp_path / "target/dylint/target"
     if node:

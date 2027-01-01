@@ -6,7 +6,7 @@
 # Both cases use default lint parallelism and real cargo-dylint and
 # dylint-link downloads:
 #   cached:   zccache must accept the `lib<name>@<toolchain>` copy that
-#             dylint-link 6.6.0 writes next to the library.
+#             dylint-link 6.8.0 writes next to the library.
 #   uncached: Dylint must start while Clippy holds its build lock in the same
 #             target root. Releases after 0.9.70 ignore SOLDR_CACHE_ENABLED=0
 #             outside a test harness, so SOLDR_RUSTC_WRAPPER=none turns the

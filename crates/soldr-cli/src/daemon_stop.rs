@@ -86,7 +86,10 @@ struct RootOwner {
 /// whether or not a broker still knows it.
 // Every path here comes straight from, and goes straight back to, an OS or
 // daemon API that takes `std::path` types.
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_std_pathbuf))]
+#[cfg_attr(
+    dylint_lib = "soldr_dylints",
+    expect(ban_std_pathbuf, reason = "reviewed soldr_dylints exception")
+)]
 fn root_owner(paths: &SoldrPaths) -> Option<RootOwner> {
     use crate::daemon::lifecycle::{RootLockStatus, RootOwnershipGuard};
     if RootOwnershipGuard::lock_status(paths) != RootLockStatus::Held {

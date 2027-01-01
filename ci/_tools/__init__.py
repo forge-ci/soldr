@@ -289,6 +289,7 @@ from .async_github_manifest import (
 from .async_github_parsers import (
     parse_run_conclusion,
     parse_run_status,
+    parse_tag_ref_commit,
 )
 from .async_github_types import (
     ActionRunRecord,
@@ -312,6 +313,7 @@ from .async_github_types import (
     RunId,
     RunStatus,
     TagRefProbe,
+    UploadDeadline,
     WorkflowEventFilter,
     WorkflowFile,
     WorkflowInput,
@@ -1006,6 +1008,7 @@ __all__ = [
     "TimestampMode",
     "TimestampUrl",
     "TreeEntry",
+    "UploadDeadline",
     "UvCommandResult",
     "UvPipInstallRequest",
     "UvPythonInstallRequest",
@@ -1061,6 +1064,7 @@ __all__ = [
     "parse_soldr_shims_json",
     "parse_soldr_version_banner",
     "parse_soldr_version_json",
+    "parse_tag_ref_commit",
     "parse_target_triple",
     "parse_uv_version",
     "read_rust_toolchain_channel",

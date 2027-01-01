@@ -575,7 +575,10 @@ pub(crate) fn spawn_session_endpoint_servers(
 /// never completed the connection". Only an opened SESSION payload is
 /// scheduled onto `compile_runtime`.
 // Thread-lifetime runtime: runs until stop is signalled (soldr#3836).
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+#[cfg_attr(
+    dylint_lib = "soldr_dylints",
+    expect(ban_raw_sync_primitive, reason = "reviewed soldr_dylints exception")
+)]
 pub(crate) fn spawn_session_control_plane(
     session: SessionControlListener,
     readiness: CompileServiceReadiness,
@@ -657,7 +660,10 @@ pub(crate) async fn serve_session_endpoint_on_control_plane(
 /// synchronously.
 // Thread-lifetime runtime: the handoff control plane runs until stop is
 // signalled (soldr#3836).
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+#[cfg_attr(
+    dylint_lib = "soldr_dylints",
+    expect(ban_raw_sync_primitive, reason = "reviewed soldr_dylints exception")
+)]
 pub(crate) fn spawn_handoff_control_plane(
     handoff_endpoint: String,
     service: CompileServiceReadiness,

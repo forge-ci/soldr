@@ -95,6 +95,10 @@ async fn run_cargo_front_door_ungated(
     if canonical_unify {
         command.env_key(crate::core::EnvKey::CargoResolverFeatureUnification, "workspace");
     }
+    if let Some(scope) = &normalized.with_clippy {
+        let driver = crate::dylint_toolchain::command_driver_version(&command)?;
+        crate::clippy_in_dylint::apply_to_command(&mut command, scope, driver)?;
+    }
     // soldr#4211: prebuild `soldr-nextest-wrapper` outside test timeout budgets
     // before launching `cargo nextest run`.
     nextest_wrapper_prebuild::ensure_prebuilt_if_needed(&prepared, &mut command)?;
@@ -210,6 +214,7 @@ struct NormalizedArgs {
     args: Vec<String>,
     explicit_toolchain: Option<String>,
     dylint_dependency_cook: bool,
+    with_clippy: Option<crate::clippy_in_dylint::LibraryScope>,
     trampoline_plan: Option<Box<FellThroughPlan>>,
 }
 
@@ -223,7 +228,9 @@ fn normalize_front_door_args(args: &[String]) -> Result<FrontDoorArgs, SoldrErro
     // Retain the old target-GC flags as stripped compatibility no-ops.
     let (args_without_dylint_cook_flag, dylint_dependency_cook) =
         strip_dylint_dependency_cook_flag(args);
-    let args_owned = strip_no_gc_target_flags(&args_without_dylint_cook_flag);
+    let (args_without_clippy_flag, with_clippy) =
+        crate::clippy_in_dylint::strip_flag(&args_without_dylint_cook_flag)?;
+    let args_owned = strip_no_gc_target_flags(&args_without_clippy_flag);
     let (args_owned, explicit_toolchain) = subcommand::strip_cargo_toolchain_directive(&args_owned);
 
     // `cargo run` trampoline (issue #344). When the binary is already
@@ -262,6 +269,7 @@ fn normalize_front_door_args(args: &[String]) -> Result<FrontDoorArgs, SoldrErro
         args,
         explicit_toolchain,
         dylint_dependency_cook,
+        with_clippy,
         trampoline_plan,
     }))
 }

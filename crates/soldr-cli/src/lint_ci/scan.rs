@@ -615,7 +615,13 @@ pub enum TargetKind {
 }
 
 /// Classify a `--target` value or a bare token from arbitrary CI workflow YAML.
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_target_triple_string_ops))]
+#[cfg_attr(
+    dylint_lib = "soldr_dylints",
+    expect(
+        ban_raw_target_triple_string_ops,
+        reason = "reviewed soldr_dylints exception"
+    )
+)]
 pub fn classify_triple(value: &str) -> TargetKind {
     let v = value.trim_matches(|c| c == '"' || c == '\'' || c == '=');
     if v.contains("${{") || v.contains('$') || v.contains("{{") {

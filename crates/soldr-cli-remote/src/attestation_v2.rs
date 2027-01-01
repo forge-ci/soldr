@@ -10,7 +10,7 @@
 //! Signing credentials live outside the build workload and are scrubbed from
 //! every child environment before compilation begins.
 
-use soldr_core::cargo_args::{BuiltinCargoVerb, CargoInvocation, CargoSubcommand};
+use soldr_core::cargo_args::{CargoInvocation, CargoSubcommand};
 use soldr_core::core::CommandEnvExt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 
 use super::snapshot::relative_path;
 use super::wire::Source;
+
+mod clippy_gate;
 
 pub const ATTESTATION_V2_SCHEMA: u32 = 2;
 pub const ATTESTATION_V2_DOMAIN: &str = "soldr-remote-attestation-v2";
@@ -514,15 +516,7 @@ pub fn step_matches_push_scope(
     let tier = orthogonal_tier(target, host_triple);
     match tool {
         "clippy" => {
-            let passthrough = outer.passthrough_args(&step.args);
-            let has_deny_warnings =
-                passthrough.len() >= 2 && passthrough[0] == "-D" && passthrough[1] == "warnings";
-            if !matches!(
-                outer.subcommand,
-                Some(CargoSubcommand::Builtin(BuiltinCargoVerb::Clippy))
-            ) || step.args.first().map(String::as_str) != Some("clippy")
-                || !has_deny_warnings
-            {
+            if !clippy_gate::denies_clippy_warnings(&outer, &step.args) {
                 return false;
             }
             match tier {
@@ -589,9 +583,15 @@ pub fn step_evidences_from_cargo(
     if targets.is_empty() {
         targets.push(host_triple.to_owned());
     }
+    // A combined pass proves both of its gates.
+    let mut tools = vec![tool];
+    if soldr_core::cargo_args::dylint_runs_clippy(args) {
+        tools.push("clippy".to_owned());
+    }
     targets
-        .into_iter()
-        .map(|target| {
+        .iter()
+        .flat_map(|target| tools.iter().map(move |tool| (target.clone(), tool.clone())))
+        .map(|(target, tool)| {
             let gate = match tool.as_str() {
                 "clippy" | "dylint" => Some(format!("rust/{target}/{tool}")),
                 _ => None,

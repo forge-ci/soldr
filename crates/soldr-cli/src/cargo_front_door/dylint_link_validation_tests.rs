@@ -201,12 +201,12 @@ mod subcommand_bootstrap_dylint_probe_tests {
         }
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let log_file = dir.path().join("invocations.log");
-        let shim = write_real_shaped_cargo_dylint(dir.path(), "6.6.0", &log_file);
+        let shim = write_real_shaped_cargo_dylint(dir.path(), "6.8.0", &log_file);
 
         let mut stderr = Vec::new();
         assert!(path_dylint_matches_pin_with_stderr(
             &shim,
-            "6.6.0",
+            "6.8.0",
             &mut stderr
         ));
         assert!(
@@ -222,7 +222,7 @@ mod subcommand_bootstrap_dylint_probe_tests {
 
         std::fs::remove_file(&log_file).unwrap();
         stderr.clear();
-        validate_dylint_path_binary_with_stderr(&shim, "cargo-dylint", "6.6.0", &mut stderr)
+        validate_dylint_path_binary_with_stderr(&shim, "cargo-dylint", "6.8.0", &mut stderr)
             .expect("validate_dylint_path_binary must accept real-shaped cargo-dylint");
         assert!(
             stderr.is_empty(),
@@ -295,12 +295,12 @@ mod subcommand_bootstrap_dylint_probe_tests {
         }
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let log_file = dir.path().join("invocations.log");
-        let shim = write_bare_version_only_cargo_dylint(dir.path(), "6.6.0", &log_file);
+        let shim = write_bare_version_only_cargo_dylint(dir.path(), "6.8.0", &log_file);
 
         let mut stderr = Vec::new();
         assert!(path_dylint_matches_pin_with_stderr(
             &shim,
-            "6.6.0",
+            "6.8.0",
             &mut stderr
         ));
         assert!(
@@ -310,7 +310,7 @@ mod subcommand_bootstrap_dylint_probe_tests {
         );
 
         stderr.clear();
-        validate_dylint_path_binary_with_stderr(&shim, "cargo-dylint", "6.6.0", &mut stderr)
+        validate_dylint_path_binary_with_stderr(&shim, "cargo-dylint", "6.8.0", &mut stderr)
             .expect("bare --version fallback must still validate");
         assert!(
             stderr.is_empty(),
@@ -333,7 +333,7 @@ mod subcommand_bootstrap_dylint_probe_tests {
         let mut stderr = Vec::new();
         assert!(!path_dylint_matches_pin_with_stderr(
             &shim,
-            "6.6.0",
+            "6.8.0",
             &mut stderr
         ));
         let forwarded = String::from_utf8_lossy(&stderr);
@@ -344,7 +344,7 @@ mod subcommand_bootstrap_dylint_probe_tests {
 
         stderr.clear();
         let error =
-            validate_dylint_path_binary_with_stderr(&shim, "cargo-dylint", "6.6.0", &mut stderr)
+            validate_dylint_path_binary_with_stderr(&shim, "cargo-dylint", "6.8.0", &mut stderr)
                 .expect_err("broken binary must fail validation")
                 .to_string();
         let forwarded = String::from_utf8_lossy(&stderr);

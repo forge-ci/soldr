@@ -937,6 +937,34 @@ validated before any step starts: an unknown or repeated step name, an unknown
 key, or an `extra` tool that cannot be found (the error names it) is a hard
 error. Applies to the `rust` and `all` suites. The first failing step stops the run.
 
+**Clippy inside Dylint.** Clippy and Dylint each compile the workspace. soldr's
+prebuilt Dylint driver (6.8.0 and newer) contains Clippy, so one pass can do both:
+
+```toml
+[workspace.metadata.soldr.lint]
+clippy_in_dylint = true # default false: two passes
+```
+
+`soldr lint` then replaces a Clippy step and a Dylint step with one
+`clippy+dylint` step wherever both cover the same packages, features and
+platform, and Clippy covers at least the targets Dylint does. `dylint_targets`
+still limits the repository's lint libraries; Clippy checks every target it did
+before. Steps that do not match stay separate. The step proves both the Clippy
+and the Dylint gate. `SOLDR_LINT_SEPARATE_CLIPPY=1` restores two passes for one
+run, and removing the key restores them for the repository.
+
+`--only` and `--skip` still name the two passes: `--only dylint` runs Dylint
+alone, and only passes that are both selected are combined. `soldr test` follows
+the same option: its `dylint-workspace` stage then runs Clippy too, there is no
+`clippy` stage, and Nextest compilation waits for `dylint-workspace`.
+
+Two differences from separate passes: `-D warnings` also applies to the
+repository's own lints, and Clippy sees `cfg(dylint_lib = "...")`, so an
+`allow` hidden behind it is subject to `clippy::allow_attributes`; write
+`expect(lint, reason = "...")`. A driver without Clippy is an error, never a
+skipped check. The direct form is `soldr cargo dylint --with-clippy[=lib,bins]
+--all -- <cargo check args>`, where the list limits the lint libraries.
+
 **Python lint (soldr#4486).** Any repository containing Python sources
 (`*.py`, `*.pyi`, `*.ipynb`) or a root `pyproject.toml` enables Python lint
 by default at the Git worktree root. Outside Git, Soldr uses the Cargo
@@ -1345,7 +1373,7 @@ what it compares. Package-manager and Docker layer caches are independent.
 In Soldr itself, the orchestration experiment compares explicit counts with
 an automatic row. The workspace timeout retry selects only the timed-out
 test names, and private test roots preserve operator settings (#4210).
-The Dylint 6.6.0 compiler crash workaround (#4967) stays in the Dylint
+The Dylint compiler crash workaround (#4967) stays in the Dylint
 toolchain code. It must not become a workspace Rust flag.
 
 #### Rule: `cross-compile-surface`
@@ -3686,7 +3714,7 @@ distribution server participates only when it is the designated public
 Assets under `/gh/forge-ci/soldr/releases/download/<tag>/` use the published `soldr-<tag>-SHA256SUMS.txt` for that release. Apt sources can use `/apt/ubuntu/`, `/apt/ubuntu-security/`, `/apt/ubuntu-ports/`, `/apt/debian/`, or `/apt/debian-security/` under the proxy base URL. The proxy learns package hashes from the repository's `Packages` indexes (plain, gzip, xz, or SHA256 by-hash URLs). A `.deb` is cacheable once the proxy has seen an index that lists its path and SHA256 on the same archive. Apt continues to authenticate repository metadata with its configured keys.
 | `SOLDR_TOOLCHAIN_REDIRECT_URL` | URL of the toolchain redirect manifest (`{"schema_version": 1, "toolchain": {"origins": ["https://..."]}}`). The manifest's origins are tried first, then the built-ins `https://forge-ci.github.io/soldr-toolchain` and `https://zackees.github.io/soldr-toolchain` (de-duplicated). The fetch has a 5 s budget; an unreachable or invalid manifest falls back to the last good copy cached at `<soldr root>/cache/toolchain-redirect.v1.json`, then to the built-ins, and never fails a build. A catalogue fetch moves to the next origin only on a network error, timeout, HTTP 404 or 5xx; content and integrity errors stay fatal. Not fetched when `SOLDR_MANIFEST_DISABLE` is on. | `https://forge-ci.github.io/soldr-redirect.v1.json` |
 | `SOLDR_TOOLCHAIN_REDIRECT` | `0` / `false` / `no` / `off` skips the redirect manifest fetch and uses only the built-in origin list. | unset (on) |
-| `DYLINT_DRIVER_PATH` | Soldr sets this on the dylint child process tree to `<soldr root>/dylint/drivers/v<cargo-dylint version>` (a stable soldr-owned home for cargo-dylint's per-toolchain driver builds, scoped by the typed `DylintDriverVersion` so soldr builds pinning different cargo-dylint versions never share, reject or overwrite each other's drivers) **only when the caller has not already set it** — an explicit caller value always wins. A fixed path means warm runs reuse the already-built driver and CI caches have a deterministic path to restore. | soldr-injected |
+| `DYLINT_DRIVER_PATH`, `DYLINT_HOME` | A caller can name a directory of Dylint drivers with either one (`DYLINT_DRIVER_PATH` wins; `DYLINT_HOME` means `$DYLINT_HOME/drivers`). Soldr **reads it and never writes to it** (soldr#6026). When it holds a driver of the wanted version for the toolchain, soldr uses that driver. Otherwise soldr prints one line and uses its own directory, `<soldr root>/dylint/drivers/v<cargo-dylint version>`, which is scoped by version so soldr builds that pin different cargo-dylint versions never share or overwrite drivers. The dylint child process gets a soldr-owned `DYLINT_HOME` that links to the chosen driver, and no `DYLINT_DRIVER_PATH`, because cargo-dylint warns about that one (soldr#5437). | caller, soldr-injected |
 | `SOLDR_LINKER` | Pick the linker injected for `soldr cargo ...` builds (issue #285). Accepted values: `default` (no injection — keep the rust-toolchain default), `ld` (system linker — also no injection on every supported platform), `mold` (Linux only; hard error elsewhere), `rust-lld` (Windows MSVC and Linux/MinGW via `clang -fuse-ld=lld`; **no-op on macOS** — see below), `reld` (the polylinker, on every platform: driven through `clang --ld-path=reld` on Linux, direct on Windows/macOS), `fast` (reld — the fastest available; same as `reld`). **Unset defaults to `fast`, i.e. reld** (soldr#3262). The choice resolves to `CARGO_TARGET_<TRIPLE>_LINKER` injected into the spawned cargo process; Linux clang driver arguments are carried by a content-addressed generated linker shim instead of `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, so a project's `[build] rustflags` remain active (soldr#3277). The active target is the same one Cargo would pick (`--target` flag, `CARGO_BUILD_TARGET`, or the host triple). soldr skips the injection when a `CARGO_TARGET_<TRIPLE>_LINKER` / `_RUSTFLAGS` env var already carries a non-empty value, and — when the choice is the *automatic* default, i.e. neither `SOLDR_LINKER` nor `~/.soldr/config.toml` `linker =` is set — also when the project's own `.cargo/config.toml` declares `[target.<triple>] linker` or `rustflags` (soldr#3277: Cargo gives the env vars precedence over the config file, so the default would otherwise silently replace a linker the project declared for itself). Only exact-triple sections are detected; cfg-spec sections such as `[target.'cfg(all())']` are not. An explicit `SOLDR_LINKER=` request is a user decision and still overrides project config. A `linker = "..."` field in `~/.soldr/config.toml` is honored when the env var is unset. On macOS targets `rust-lld` falls back silently to the platform default linker (issue #509): Apple clang only accepts `-fuse-ld=lld` when the toolchain wires up an `ld64.lld` shim, and stock macOS toolchains do not — injecting it would break even `cc-rs` build-script compilations. `reld`/`fast` are unaffected and inject reld on macOS. **Selection precedence** (highest wins): `SOLDR_LINKER` env var > project or `$CARGO_HOME` `.cargo/config.toml` `[target.<triple>] linker`/`rustflags` > `Cargo.toml` `[workspace.metadata.soldr]`/`[package.metadata.soldr]` `linker` > `~/.soldr/config.toml` `linker =` > the automatic default (`fast`, i.e. reld). **On-demand `reld` fetch** (soldr#3276): when the resolved choice is an explicit `reld` request — `SOLDR_LINKER=reld`, `~/.soldr/config.toml` `linker = "reld"`, `[workspace|package.metadata.soldr] linker = "reld"`, or a bare `linker = "reld"` in a `.cargo/config.toml` `[target.<triple>]` section — soldr downloads a pinned, sha256-verified `reld` v0.1.0 on demand from `github.com/zackees/reld/releases` into `~/.soldr/bin/reld-0.1.0/` before cargo starts (Linux x64 hosts use the static musl asset), injects its absolute path, and fails hard with no fallback if the fetch fails. A bare `linker = "reld"` in cargo config is satisfied the same way by the managed binary; `--ld-path=reld` / `-C linker=reld` supplied via `rustflags` instead gets the managed reld directory prepended to `PATH` so the bare name resolves; an already-absolute path to a linker in cargo config is left alone (no fetch, no rewrite). The automatic default (`fast`/unset) never triggers a network fetch — it only uses a `reld` already discoverable on `PATH`. `SOLDR_RELD_BIN` (see below) overrides the managed install for reld development. | unset (resolves to reld) |
 | `SOLDR_RELD_BIN` | Absolute path to a `reld` executable that overrides the managed on-demand install described under `SOLDR_LINKER`. Intended for reld development — build reld locally and point soldr at it instead of fetching the pinned release. | unset (managed install) |
 | `SOLDR_OPTIMIZE_HELPER_OUTPUT` | Internal: set by the parent soldr process when it re-launches itself elevated via `--as-elevated-helper`. The elevated child writes its JSON status to this path so the parent can read and propagate it. | unset |

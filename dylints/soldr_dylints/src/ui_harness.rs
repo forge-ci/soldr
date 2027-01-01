@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
 const DRIVER_FILENAMES: &[&str] = &["dylint-driver", "dylint-driver.exe", "dylint-driver.cmd"];
-const PINNED_DRIVER_VERSION_DIR: &str = "v6.6.0";
+const PINNED_DRIVER_VERSION_DIR: &str = "v6.8.0";
 const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
 /// Eagerly parsed environment inputs for the UI test harness.
@@ -402,7 +402,7 @@ mod tests {
             "/dylint-home/drivers/nightly-2026-11-13/dylint-driver"
         )));
         assert!(candidates.contains(&PathBuf::from(
-            "/home/tester/.soldr/dylint/drivers/v6.6.0/nightly-2026-11-13-x86_64-unknown-linux-gnu/dylint-driver"
+            "/home/tester/.soldr/dylint/drivers/v6.8.0/nightly-2026-11-13-x86_64-unknown-linux-gnu/dylint-driver"
         )));
     }
 

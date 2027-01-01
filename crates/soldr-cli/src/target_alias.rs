@@ -507,7 +507,13 @@ pub fn glibc_floor_is_supported(base: &str, floor: &str) -> bool {
 /// "did you mean" path instead.
 ///
 /// Returns slices of `raw`, so the caller keeps the original casing.
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_target_triple_string_ops))]
+#[cfg_attr(
+    dylint_lib = "soldr_dylints",
+    expect(
+        ban_raw_target_triple_string_ops,
+        reason = "reviewed soldr_dylints exception"
+    )
+)]
 pub fn split_glibc_floor(raw: &str) -> Option<(&str, &str)> {
     let trimmed = raw.trim();
     let (base, version) = trimmed.split_once('.')?;

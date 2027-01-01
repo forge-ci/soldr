@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 # Matches the cargo-dylint version soldr manages
 # (crates/soldr-fetch/src/fetch/known_tools.rs); the two move together.
-dylint_linting = "=6.6.0"
+dylint_linting = "=6.8.0"
 
 [package.metadata.rust-analyzer]
 rustc_private = true

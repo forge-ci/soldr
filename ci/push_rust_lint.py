@@ -22,7 +22,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple, assert_never, cast
+from typing import NamedTuple, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[1]
 for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -53,6 +53,18 @@ from cross_dylint import (  # noqa: E402  # pylint: disable=wrong-import-positio
 )
 from lint_bootstrap_retention import (  # noqa: E402  # pylint: disable=wrong-import-position
     use_bootstrap_root,
+)
+from push_rust_lint_checks import (  # noqa: E402  # pylint: disable=wrong-import-position
+    ALL_TARGETS_SCOPE,
+    LIB_BINS_SCOPE,
+    PLATFORM_SCOPE,
+    CargoScope,
+    ClippyPass,
+    RustLintCheck,
+    longest_first,
+)
+from push_rust_lint_combined import (  # noqa: E402  # pylint: disable=wrong-import-position
+    combine_checks,
 )
 from push_rust_lint_deps import (  # noqa: E402  # pylint: disable=wrong-import-position
     ChangedPaths,
@@ -88,6 +100,8 @@ class SoldrVersion:
 
 # Target-scoped batch Clippy preparation shipped in soldr 0.9.67 (soldr#4577).
 MIN_BATCH_PREP_VERSION = SoldrVersion(0, 9, 67)
+# The first release that knows `clippy_in_dylint` (soldr#6015).
+MIN_COMBINED_LINT_VERSION = SoldrVersion(0, 9, 72)
 _SOLDR_VERSION_RE = re.compile(r"\bsoldr\s+(\d+)\.(\d+)\.(\d+)(?![0-9])")
 
 
@@ -110,85 +124,8 @@ def parse_rust_lint_scope(raw: str) -> RustLintScope | None:
     raise ValueError(f"unknown rust lint scope: {raw!r}")
 
 
-class TargetSelection(Enum):
-    """Cargo target selector for a Clippy or Dylint pass."""
-
-    ALL_TARGETS = "all-targets"
-    LIB_BINS = "lib-bins"
-    LIB_ONLY = "lib"
-
-
 def canonical_host_target_mode(root: Path = ROOT) -> CanonicalHostTarget:
     return _canonical_host_target_mode(root)
-
-
-@dataclass(frozen=True)
-class CargoScope:
-    """Structured Cargo package + target scope (soldr#5131).
-
-    Makes soldr#5118-style duplicate `--lib`, `--workspace`, or `-p` flags
-    unrepresentable by construction.
-    """
-
-    packages: tuple[str, ...]
-    selection: TargetSelection
-
-    def with_packages(self, *extra: str) -> CargoScope:
-        """Return a scope including `extra` packages without duplicating flags."""
-        merged = tuple(dict.fromkeys((*self.packages, *extra)))
-        return CargoScope(packages=merged, selection=self.selection)
-
-    def is_workspace(self) -> bool:
-        return not self.packages
-
-    # stringly: edge
-    def to_cargo_args(self) -> tuple[str, ...]:
-        pkg_args: tuple[str, ...] = (
-            ("--workspace",)
-            if not self.packages
-            else tuple(arg for pkg in self.packages for arg in ("-p", pkg))
-        )
-        match self.selection:
-            case TargetSelection.ALL_TARGETS:
-                target_args: tuple[str, ...] = ("--all-targets",)
-            case TargetSelection.LIB_BINS:
-                target_args = ("--lib", "--bins")
-            case TargetSelection.LIB_ONLY:
-                target_args = ("--lib",)
-            case _:
-                assert_never(self.selection)
-        return (*pkg_args, *target_args)
-
-    # stringly: edge
-    def batch_name(self) -> str:
-        if not self.is_workspace():
-            return "linux-batch-platform"
-        match self.selection:
-            case TargetSelection.ALL_TARGETS:
-                return "linux-batch"
-            case TargetSelection.LIB_BINS:
-                return "linux-batch-lib-bins"
-            case TargetSelection.LIB_ONLY:
-                return "linux-batch-lib"
-            case _:
-                assert_never(self.selection)
-
-
-ALL_TARGETS_SCOPE = CargoScope(packages=(), selection=TargetSelection.ALL_TARGETS)
-LIB_BINS_SCOPE = CargoScope(packages=(), selection=TargetSelection.LIB_BINS)
-PLATFORM_SCOPE = CargoScope(
-    packages=("soldr-platform",), selection=TargetSelection.LIB_ONLY
-)
-PLATFORM_AND_KERNAL_API_SCOPE = PLATFORM_SCOPE.with_packages("kernal-api")
-
-
-@dataclass(frozen=True)
-class RustLintCheck:
-    tool: LintTool
-    target: str
-    command: tuple[str, ...]
-    batch_targets: tuple[str, ...] = ()
-    scope: CargoScope = ALL_TARGETS_SCOPE
 
 
 @dataclass(frozen=True)
@@ -380,46 +317,6 @@ def rust_lint_commands(
         {t: dylint_scope(t, host, full, changed, workspace) for t in cross},
         linux,
     )
-
-
-def check_cost_rank(check: RustLintCheck, host: str) -> int:
-    """Lower runs earlier: the longest checks must not start last (soldr#4779).
-
-    Before, every Clippy check queued ahead of every Dylint check, so the
-    host Dylint (one of the two longest passes) began only after the cheap
-    `-p soldr-platform` Clippy passes had taken the workers.
-    """
-    if check.target == host:
-        return 0  # host --all-targets Clippy and the host Dylint
-    match check.tool:
-        case LintTool.DYLINT:
-            match check.scope.selection:
-                case (
-                    TargetSelection.ALL_TARGETS
-                    | TargetSelection.LIB_BINS
-                    | TargetSelection.LIB_ONLY
-                ):
-                    return 2 if check.scope.is_workspace() else 4
-                case _:
-                    assert_never(check.scope.selection)
-        case LintTool.CLIPPY:
-            match check.scope.selection:
-                case TargetSelection.ALL_TARGETS:
-                    return 1  # e.g. x86_64-pc-windows-msvc, full workspace + tests
-                case TargetSelection.LIB_BINS:
-                    return 3  # --lib --bins full-workspace passes
-                case TargetSelection.LIB_ONLY:
-                    return 3 if check.scope.is_workspace() else 4
-                case _:
-                    assert_never(check.scope.selection)
-        case _:
-            assert_never(check.tool)
-
-
-def longest_first(
-    checks: tuple[RustLintCheck, ...], host: str
-) -> tuple[RustLintCheck, ...]:
-    return tuple(sorted(checks, key=lambda check: check_cost_rank(check, host)))
 
 
 def _without_cross_dylint(
@@ -852,7 +749,7 @@ def _execute_check(
 ) -> RustLintResult:
     if cancel.is_set():
         return RustLintResult(check, 0, 0.0, "")
-    tool_name = tool_wire(check.tool)
+    tool_name = check.label()
     with print_lock:
         print(f"{tool_name} {check.target}: starting", flush=True)
     start = time.monotonic()
@@ -1003,7 +900,7 @@ def _drain_ready_checks(
             first_failure = first_failure or failed_status
             with print_lock:
                 print(
-                    f"{tool_wire(item.check.tool)} {item.check.target}: SDK preparation failed",
+                    f"{item.check.label()} {item.check.target}: SDK preparation failed",
                     flush=True,
                 )
         elif not cancel.is_set():
@@ -1142,6 +1039,10 @@ async def needs_source_soldr(
     changed: list[str] | None,
 ) -> bool:
     """Whether lint checks must bootstrap a source-built `soldr` binary."""
+    if any(check.clippy_pass is ClippyPass.IN_DYLINT for check in checks):
+        installed = await installed_soldr_version()
+        if installed is None or installed < MIN_COMBINED_LINT_VERSION:
+            return True
     has_batched = any(check.batch_targets for check in checks)
     if not has_batched:
         return False
@@ -1382,7 +1283,8 @@ async def run_rust_lint_async(
         )
     if not plan.checks:
         return 0
-    checks = plan.checks
+    # Last, so a skipped Dylint pass cannot take its Clippy pass with it.
+    checks = combine_checks(plan.checks, host, ROOT)
     base_target_dir = Path(
         _env.get(EnvKey.CARGO_TARGET_DIR, "").strip() or "target"
     ).resolve()
