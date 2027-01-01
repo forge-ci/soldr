@@ -24,8 +24,6 @@ mod cli_broker_open_file_limit;
 mod cli_broker_purge;
 #[path = "../broker/cli_broker_resurrection.rs"]
 mod cli_broker_resurrection;
-#[path = "../broker/cli_broker_wedged_daemon.rs"]
-mod cli_broker_wedged_daemon;
 #[path = "../broker/cli_broker_routes.rs"]
 mod cli_broker_routes;
 #[path = "../broker/cli_broker_single_instance.rs"]
@@ -34,6 +32,8 @@ mod cli_broker_single_instance;
 mod cli_broker_status;
 #[path = "../broker/cli_broker_stop.rs"]
 mod cli_broker_stop;
+#[path = "../broker/cli_broker_wedged_daemon.rs"]
+mod cli_broker_wedged_daemon;
 #[path = "../broker/cli_build_alias_parity.rs"]
 mod cli_build_alias_parity;
 #[path = "../broker/cli_build_fetch_overlap.rs"]

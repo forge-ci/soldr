@@ -166,10 +166,10 @@ fn terminate(pid: u32, identity: Option<ProcessIdentity>) -> bool {
 }
 
 fn identity_of(pid: u32) -> Option<ProcessIdentity> {
-    match capture_identity(pid) {
-        ProcessIdentityCapture::Found(identity) => Some(identity),
-        _ => None,
-    }
+    let ProcessIdentityCapture::Found(identity) = capture_identity(pid) else {
+        return None;
+    };
+    Some(identity)
 }
 
 /// Whether the process `identity` named is gone. A recycled PID is gone.

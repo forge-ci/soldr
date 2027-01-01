@@ -143,7 +143,6 @@ pub(crate) mod broker_idle;
 pub(crate) mod broker_image_watch;
 pub(crate) mod broker_inventory;
 mod broker_launcher;
-mod daemon_stop;
 pub(crate) mod broker_lease;
 pub(crate) mod broker_policy;
 pub(crate) mod broker_purge;
@@ -158,6 +157,7 @@ pub mod broker_spawn;
 pub(crate) mod build_cache_session;
 pub mod build_from_source_cmd;
 pub(crate) mod cli_runtime;
+mod daemon_stop;
 /// soldr#1790 — always-on hierarchical per-build XML log
 /// (`<soldr root>/logs/builds/<timestamp>-<cwd-slug>.xml`). See the
 /// module doc for the schema and the derived-link / cpu_ms caveats.

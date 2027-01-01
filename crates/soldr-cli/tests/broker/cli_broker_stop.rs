@@ -231,8 +231,14 @@ fn broker_stop_does_not_report_a_broker_stopped_while_it_lives() {
     command
         .args(["broker", "serve"])
         .env_key(soldr_cli::core::EnvKey::Home, &home)
-        .env_key(soldr_cli::core::EnvKey::SoldrBrokerFirstResponseMs, "120000")
-        .env_key(soldr_cli::core::EnvKey::SoldrRouteAcquireCeilingMs, "130000")
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrBrokerFirstResponseMs,
+            "120000",
+        )
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrRouteAcquireCeilingMs,
+            "130000",
+        )
         .stdin(Stdio::null());
     let mut broker = common::tracked_child::spawn_tracked(&mut command).expect("spawn broker");
     assert!(broker.wait_for_stdout("stable endpoint bound at", Instant::now() + READY_TIMEOUT));
@@ -247,7 +253,10 @@ fn broker_stop_does_not_report_a_broker_stopped_while_it_lives() {
         .stdin(Stdio::null());
     let mut stop = common::tracked_child::spawn_tracked(&mut command).expect("spawn broker stop");
     assert!(
-        stop.wait_for_stderr("requested cooperative shutdown", Instant::now() + READY_TIMEOUT),
+        stop.wait_for_stderr(
+            "requested cooperative shutdown",
+            Instant::now() + READY_TIMEOUT
+        ),
         "stop never asked the broker to drain"
     );
     std::fs::remove_file(&image).expect("retire the broker image");

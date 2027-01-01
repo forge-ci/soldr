@@ -80,7 +80,6 @@ impl Fixture {
         }
         pid
     }
-
 }
 
 fn text(output: &Output) -> String {
