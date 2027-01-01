@@ -4,8 +4,51 @@ use kernal_api::platform::process::{self, ProcessLiveness};
 use std::path::PathBuf;
 
 pub use crate::platform_imp::process::metadata::{
-    arguments_and_environment, snapshot, start_time_unix,
+    arguments_and_environment, mapped_paths, snapshot, start_time_unix,
 };
+
+/// For each needle, whether a live process mentions it in its image path,
+/// working directory, arguments, environment or mapped files. `None` when the
+/// process table cannot be read, so the caller must assume every one is in
+/// use. Another user's environment and maps are not readable.
+pub fn mentioned_by_processes(needles: &[String]) -> Option<Vec<bool>> {
+    let processes = snapshot();
+    let this = std::process::id();
+    if !processes.iter().any(|process| process.pid == this) {
+        return None;
+    }
+    let mut mentioned = vec![false; needles.len()];
+    // This process's image counts even if its table entry cannot be read.
+    if let Ok(own) = std::env::current_exe() {
+        let own = own.to_string_lossy();
+        for (needle, found) in needles.iter().zip(&mut mentioned) {
+            *found |= own.contains(needle.as_str());
+        }
+    }
+    for process in processes {
+        let (arguments, environment) = arguments_and_environment(process.pid);
+        let paths = [
+            executable_path(process.pid),
+            crate::process::inspect::working_directory(process.pid),
+        ];
+        let texts = arguments
+            .into_iter()
+            .chain(environment)
+            .chain(
+                paths
+                    .into_iter()
+                    .flatten()
+                    .map(|path| path.to_string_lossy().into_owned()),
+            )
+            .chain(mapped_paths(process.pid));
+        for text in texts {
+            for (needle, found) in needles.iter().zip(&mut mentioned) {
+                *found |= text.contains(needle.as_str());
+            }
+        }
+    }
+    Some(mentioned)
+}
 
 /// Resolve the running process image through a retained liveness reference.
 pub fn executable_path(pid: u32) -> Option<PathBuf> {
@@ -26,7 +69,19 @@ pub struct ProcessEntry {
 
 #[cfg(test)]
 mod tests {
-    use super::snapshot;
+    use super::{mentioned_by_processes, snapshot};
+
+    #[test]
+    fn a_running_image_is_mentioned_and_an_absent_name_is_not() {
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_string_lossy().into_owned();
+        // Assembled here, so the text is in no argument or environment.
+        let absent = format!("absent-{}-{}", std::process::id(), "needle");
+        assert_eq!(
+            mentioned_by_processes(&[name, absent]),
+            Some(vec![true, false])
+        );
+    }
 
     #[test]
     fn snapshot_includes_current_process_and_excludes_pid_zero() {

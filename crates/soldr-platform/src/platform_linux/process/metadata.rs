@@ -59,6 +59,13 @@ pub fn arguments_and_environment(pid: u32) -> (Vec<String>, Vec<String>) {
     (read("cmdline"), read("environ"))
 }
 
+/// The files mapped into the process, as the text of `/proc/<pid>/maps`.
+pub fn mapped_paths(pid: u32) -> Option<String> {
+    std::fs::read(format!("/proc/{pid}/maps"))
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn nul_strings(bytes: &[u8]) -> impl Iterator<Item = String> + '_ {
     bytes.split_inclusive(|byte| *byte == 0).map(|value| {
         String::from_utf8_lossy(value.strip_suffix(&[0]).unwrap_or(value)).into_owned()

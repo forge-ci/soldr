@@ -106,6 +106,11 @@ fn windows_arguments(pid: u32) -> Option<Vec<String>> {
     Some(args)
 }
 
+/// Mapped files are not enumerated here; the image path covers a running shim.
+pub fn mapped_paths(_pid: u32) -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::image_name_from_entry;

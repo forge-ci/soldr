@@ -32,6 +32,7 @@ pub mod prune_target;
 pub mod reflink_tree;
 pub mod retired_versions_gc;
 pub mod save;
+pub mod shim_images_gc;
 pub mod snapshot_store;
 pub mod sqlite_open;
 pub mod state_db;

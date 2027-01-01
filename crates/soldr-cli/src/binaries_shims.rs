@@ -144,7 +144,15 @@ pub(super) fn zccache_soldr_shim_binary_at(
 ) -> Result<std::path::PathBuf, SoldrError> {
     let file = crate::platform::executable::name::native("zccache-soldr");
     let source = crate::shim_materialize::soldr_binary_source()?;
-    let target = zccache_soldr_shim_target(paths, &source)?.join(file);
+    let image = zccache_soldr_shim_target(paths, &source)?;
+    let target = image.join(file);
+    // Held while resolving, so pruning cannot take the image from under us;
+    // the fresh stamp keeps it afterwards. A failure costs only that
+    // protection, as materializing restores a missing image.
+    let _use = crate::cache_lib::artifact_lease::acquire_use(&image).ok();
+    if let Err(error) = crate::cache_lib::shim_images_gc::stamp_use(&image) {
+        kernal_api::log::tracing::warn!(%error, "could not stamp the shim image");
+    }
     crate::shim_materialize::materialize_multicall_shim(&source, &target)?;
     // Every Cargo run resolves its wrapper here: keep this version's dir
     // visibly in use for the stale-version GC (another soldr version
