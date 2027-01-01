@@ -150,7 +150,16 @@ fn require_clippy_in_drivers(command: &std::process::Command) -> Result<(), Sold
     if known {
         return Ok(());
     }
-    let place = drivers.map_or_else(|| "(none)".to_owned(), |dir| dir.to_string());
+    // Soldr's links would hide which directory to fix.
+    let place = drivers.map_or_else(
+        || "(none)".to_owned(),
+        |dir| {
+            let used = dir.join(channel.to_string_lossy().as_ref());
+            NormalizedPath::try_canonicalize(used)
+                .unwrap_or(dir)
+                .to_string()
+        },
+    );
     Err(SoldrError::InvalidConfiguration {
         message: format!(
             "{DYLINT_WITH_CLIPPY}: the Dylint driver in {place} does not contain Clippy; \

@@ -148,24 +148,28 @@ pub(super) async fn try_binary(
 /// Catalogue archives use the native Windows `.exe` filename, but
 /// cargo-dylint's cross-platform cache contract is deliberately extensionless:
 /// `$DYLINT_DRIVER_PATH/<nightly>-<host>/dylint-driver`. `driver_root` is
-/// that `$DYLINT_DRIVER_PATH`; soldr's own root is scoped to
+/// that `$DYLINT_DRIVER_PATH`. It must be soldr's own root, scoped to
 /// `dylint_version` (see [`DylintDriverRoot`]), so this never overwrites a
-/// driver another cargo-dylint version staged.
+/// driver another cargo-dylint version staged or one the caller supplied
+/// (soldr#6026).
 pub async fn ensure_dylint_driver(
     paths: &SoldrPaths,
     dylint_version: DylintDriverVersion,
     channel: &str,
     driver_root: &DylintDriverRoot,
 ) -> Result<Option<PathBuf>, SoldrError> {
-    if let Some(scoped) = driver_root.version() {
-        if scoped != dylint_version {
-            return Err(SoldrError::InvalidConfiguration {
-                message: format!(
-                    "Dylint driver root {} is scoped to v{scoped}, refusing to stage a v{dylint_version} driver there",
-                    driver_root.path().display()
-                ),
-            });
-        }
+    let refused = match driver_root.version() {
+        Some(scoped) if scoped == dylint_version => None,
+        Some(scoped) => Some(format!("is scoped to v{scoped}")),
+        None => Some("belongs to the caller".to_owned()),
+    };
+    if let Some(reason) = refused {
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "Dylint driver root {} {reason}, refusing to stage a v{dylint_version} driver there",
+                driver_root.path().display()
+            ),
+        });
     }
     let driver_root = driver_root.path();
     let target = TargetTriple::host()?;
@@ -830,6 +834,25 @@ mod tests {
         .to_string();
         assert!(error.contains("scoped to v6.2.0"), "{error}");
         assert!(!scoped.path().exists(), "nothing may be staged: {error}");
+    }
+
+    /// soldr#6026: staging over a caller's driver damaged a shared one.
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn a_callers_root_is_never_staged_into() {
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(root.path().join("soldr"));
+        let caller = root.path().join("caller");
+        let error = ensure_dylint_driver(
+            &paths,
+            DylintDriverVersion::new(6, 8, 0),
+            "nightly-2026-11-13",
+            &DylintDriverRoot::caller_override(&caller),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("belongs to the caller"), "{error}");
+        assert!(!caller.exists());
     }
 
     #[test]

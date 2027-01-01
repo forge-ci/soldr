@@ -152,10 +152,11 @@ impl DylintDriverRoot {
         }
     }
 
-    /// A `DYLINT_DRIVER_PATH` the caller chose. Soldr never rewrites it.
-    pub fn caller_override(path: PathBuf) -> Self {
+    /// A directory the caller chose. Soldr reads it and never writes there:
+    /// [`ensure_dylint_driver`](super::ensure_dylint_driver) refuses it.
+    pub fn caller_override(path: impl AsRef<Path>) -> Self {
         Self {
-            path,
+            path: path.as_ref().to_path_buf(),
             version: None,
         }
     }
@@ -240,7 +241,7 @@ mod tests {
 
     #[test]
     fn caller_override_is_unscoped_and_verbatim() {
-        let root = DylintDriverRoot::caller_override(PathBuf::from("/opt/drivers"));
+        let root = DylintDriverRoot::caller_override("/opt/drivers");
         assert_eq!(root.path(), Path::new("/opt/drivers"));
         assert_eq!(root.version(), None);
     }

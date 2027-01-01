@@ -12,8 +12,9 @@
 //!   cargo-dylint + host; `SOLDR_DYLINT_DRIVER_FALLBACK=off` restores strict
 //!   prebuilt-only behaviour. Tier 3 (`wrapper::ALLOW_DYLINT_DRIVER_BUILD_ENV_VAR`)
 //!   is the inline cargo-dylint escape hatch shared with `wrapper.rs`.
-//! * **`DYLINT_DRIVER_PATH` belongs to the caller:** consulted first and never
-//!   clobbered when set.
+//! * **`DYLINT_DRIVER_PATH` and `DYLINT_HOME` belong to the caller:** consulted
+//!   first and never written to. A driver there that does not match makes soldr
+//!   use its own version-scoped directory (soldr#6026, `caller.rs`).
 //! * **Strict trust refuses local builds:** local driver outputs have
 //!   `unverified` trust (no pinned sha256) and are refused under
 //!   `SOLDR_TRUST_MODE=strict` ([`refuse_local_build_under_strict_trust`]).
@@ -160,17 +161,53 @@ pub(crate) fn require_prebuilt_driver(
 
 /// [`require_prebuilt_driver`] plus the [`DriverProbeVerdict`] its callers
 /// need to decide whether escalating to a fetch or a build can help.
+///
+/// Returns the driver a command will really run: the caller's when that one
+/// matches, otherwise soldr's own.
 pub(crate) fn probe_prebuilt_driver(
     plan: &DylintToolchainPlan,
     paths: &SoldrPaths,
 ) -> Result<PathBuf, (DriverProbeVerdict, SoldrError)> {
+    let expected = expected_driver_version(plan, paths)?;
+    if let Some(caller) = CallerDrivers::from_env(paths, expected) {
+        match probe_driver_in(plan, paths, caller.root(), expected) {
+            Err((DriverProbeVerdict::NoUsableDriver, _)) => {}
+            settled => return settled,
+        }
+    }
+    probe_driver_in(plan, paths, &driver_root(paths, expected), expected)
+}
+
+/// Probe only the driver in soldr's own directory, which is what the fetch and
+/// build tiers below write to.
+fn probe_owned_driver(
+    plan: &DylintToolchainPlan,
+    paths: &SoldrPaths,
+) -> Result<PathBuf, (DriverProbeVerdict, SoldrError)> {
+    let expected = expected_driver_version(plan, paths)?;
+    probe_driver_in(plan, paths, &driver_root(paths, expected), expected)
+}
+
+fn expected_driver_version(
+    plan: &DylintToolchainPlan,
+    paths: &SoldrPaths,
+) -> Result<DylintDriverVersion, (DriverProbeVerdict, SoldrError)> {
+    crate::toolchain_floating::driver_version_for_channel(&plan.channel, paths)
+        .map_err(|error| (DriverProbeVerdict::ToolchainEnvironmentUnavailable, error))
+}
+
+/// Probe the driver for `plan` under `root`. Writes nothing there unless soldr
+/// owns it.
+fn probe_driver_in(
+    plan: &DylintToolchainPlan,
+    paths: &SoldrPaths,
+    root: &DylintDriverRoot,
+    expected: DylintDriverVersion,
+) -> Result<PathBuf, (DriverProbeVerdict, SoldrError)> {
     let unusable = |error: SoldrError| (DriverProbeVerdict::NoUsableDriver, error);
     let env_unavailable =
         |error: SoldrError| (DriverProbeVerdict::ToolchainEnvironmentUnavailable, error);
-    let expected = crate::toolchain_floating::driver_version_for_channel(&plan.channel, paths)
-        .map_err(env_unavailable)?;
-    let driver_dir = driver_root(paths, expected)
-        .toolchain_dir(&qualified_driver_channel(plan).map_err(env_unavailable)?);
+    let driver_dir = root.toolchain_dir(&qualified_driver_channel(plan).map_err(env_unavailable)?);
     let driver = ["dylint-driver", "dylint-driver.exe", "dylint-driver.cmd"]
         .into_iter()
         .map(|name| driver_dir.join(name))
@@ -184,7 +221,8 @@ pub(crate) fn probe_prebuilt_driver(
         })?;
 
     let runtime_env = driver_runtime_env(plan).map_err(env_unavailable)?;
-    if cached_driver_probe_matches(&driver_dir, &driver, plan, expected) {
+    let probe_cache = caller::probe_cache_file(paths, root, &driver_dir);
+    if cached_driver_probe_matches(probe_cache.as_path(), &driver, plan, expected) {
         return Ok(driver);
     }
     let banner = run_version_probe(&driver, &runtime_env, plan, &driver_dir)?;
@@ -197,7 +235,7 @@ pub(crate) fn probe_prebuilt_driver(
             &format!("driver version is {actual}, expected {expected}"),
         )));
     }
-    write_cached_driver_probe(&driver_dir, &driver, plan, expected);
+    write_cached_driver_probe(probe_cache.as_path(), &driver, plan, expected);
     Ok(driver)
 }
 
@@ -224,8 +262,8 @@ struct DriverBinaryPair {
 }
 
 impl DriverBinaryPair {
-    fn resolve(driver_dir: &Path, launcher: &Path) -> Self {
-        let sibling_real = driver_dir.join("dylint-driver-real");
+    fn resolve(launcher: &Path) -> Self {
+        let sibling_real = launcher.with_file_name("dylint-driver-real");
         let is_shell_wrapper = launcher.file_name() == Some(std::ffi::OsStr::new("dylint-driver"))
             && std::fs::File::open(launcher)
                 .and_then(|mut f| {
@@ -275,12 +313,11 @@ struct DriverProbeCache {
 }
 
 fn driver_probe_stamp(
-    driver_dir: &Path,
     driver: &Path,
     plan: &DylintToolchainPlan,
     version: DylintDriverVersion,
 ) -> Option<DriverProbeCache> {
-    let pair = DriverBinaryPair::resolve(driver_dir, driver);
+    let pair = DriverBinaryPair::resolve(driver);
     let launcher = file_stamp(&pair.launcher)?;
     let payload = match pair.payload {
         Some(path) => Some(file_stamp(&path)?),
@@ -295,37 +332,43 @@ fn driver_probe_stamp(
 }
 
 fn cached_driver_probe_matches(
-    driver_dir: &Path,
+    cache_file: &Path,
     driver: &Path,
     plan: &DylintToolchainPlan,
     expected_version: DylintDriverVersion,
 ) -> bool {
-    let Some(expected) = driver_probe_stamp(driver_dir, driver, plan, expected_version) else {
+    let Some(expected) = driver_probe_stamp(driver, plan, expected_version) else {
         return false;
     };
-    let Ok(bytes) = std::fs::read(driver_dir.join(DRIVER_PROBE_CACHE_NAME)) else {
+    let Ok(bytes) = std::fs::read(cache_file) else {
         return false;
     };
     serde_json::from_slice::<DriverProbeCache>(&bytes).is_ok_and(|cached| cached == expected)
 }
 
 fn write_cached_driver_probe(
-    driver_dir: &Path,
+    cache_file: &Path,
     driver: &Path,
     plan: &DylintToolchainPlan,
     version: DylintDriverVersion,
 ) {
-    let Some(stamp) = driver_probe_stamp(driver_dir, driver, plan, version) else {
+    let Some(stamp) = driver_probe_stamp(driver, plan, version) else {
         return;
     };
     let Ok(bytes) = serde_json::to_vec(&stamp) else {
         return;
     };
+    let Some(cache_dir) = cache_file.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(cache_dir).is_err() {
+        return;
+    }
     // ADV5-08: write `.probe-v1.json` atomically via unique temp file + rename
     // so concurrent readers never observe truncated JSON.
-    if let Ok(mut staged) = kernal_api::fs::TemporaryFile::new_in(driver_dir) {
+    if let Ok(mut staged) = kernal_api::fs::TemporaryFile::new_in(cache_dir) {
         if std::io::Write::write_all(&mut staged, &bytes).is_ok() {
-            let _ = staged.persist(driver_dir.join(DRIVER_PROBE_CACHE_NAME));
+            let _ = staged.persist(cache_file);
         }
     }
 }
@@ -438,26 +481,12 @@ fn run_version_probe(
     }
 }
 
-/// Where cargo-dylint keeps its per-toolchain drivers. An explicit
-/// `DYLINT_DRIVER_PATH` always wins (matching cargo-dylint's own precedence),
-/// followed by an explicit `DYLINT_HOME` (`$DYLINT_HOME/drivers`); otherwise
-/// soldr owns the location, and scopes it to `version`
-/// (`<root>/dylint/drivers/v<version>`), so a soldr pinning another
-/// cargo-dylint never finds, rejects or overwrites this one's drivers
-/// (gh-runner remote gate, 2026-12-19).
+/// Soldr's own driver directory for `version`
+/// (`<root>/dylint/drivers/v<version>`), the only one it ever writes to. A
+/// soldr pinning another cargo-dylint never finds, rejects or overwrites this
+/// one's drivers (gh-runner remote gate, 2026-12-19). A directory the caller
+/// named is a separate type, [`caller::CallerDrivers`] (soldr#6026).
 pub(crate) fn driver_root(paths: &SoldrPaths, version: DylintDriverVersion) -> DylintDriverRoot {
-    if let Some(value) = crate::core::EnvKey::DylintDriverPath
-        .get_os()
-        .filter(|value| !value.is_empty())
-    {
-        return DylintDriverRoot::caller_override(PathBuf::from(value));
-    }
-    if let Some(home) = crate::core::EnvKey::DylintHome
-        .get_os()
-        .filter(|value| !value.is_empty())
-    {
-        return DylintDriverRoot::caller_override(PathBuf::from(home).join("drivers"));
-    }
     DylintDriverRoot::soldr_owned(&paths.root, version)
 }
 
@@ -570,6 +599,17 @@ pub(crate) async fn ensure_prebuilt_driver_in(
     let version = crate::toolchain_floating::driver_version_for_channel(&plan.channel, paths)?;
     let warned = check_blessed_driver_conformance(plan, version, workspace_root, paths)?;
 
+    let root = driver_root(paths, version);
+    if let Some(caller) = CallerDrivers::from_env(paths, version) {
+        match probe_driver_in(plan, paths, caller.root(), version) {
+            Ok(_) => return Ok(()),
+            Err((DriverProbeVerdict::NoUsableDriver, _)) => {
+                eprintln!("{}", caller.not_used_notice(plan, version, &root));
+            }
+            Err((_, error)) => return Err(error),
+        }
+    }
+
     // soldr#2436 vs. soldr#2349: classify the entry probe, because the two failure
     // verdicts want opposite responses. A driver that is missing (or
     // answers with the wrong identity) is what the fetch + build tiers
@@ -581,18 +621,17 @@ pub(crate) async fn ensure_prebuilt_driver_in(
     // a `rustup component add` of `rustc-dev` plus a full `rustc_private`
     // compile. So a timed-out probe is terminal, and the caller sees the
     // hung-probe diagnostic instead of waiting minutes for the same verdict.
-    let (verdict, probe_error) = match probe_prebuilt_driver(plan, paths) {
+    let (verdict, probe_error) = match probe_owned_driver(plan, paths) {
         Ok(_) => return Ok(()),
         Err(failure) => failure,
     };
     if !local_build_fallback_applies(verdict) {
         return Err(probe_error);
     }
-    let root = driver_root(paths, version);
     let (installed_from_catalogue, catalogue_outcome) =
         match crate::fetch::ensure_dylint_driver(paths, version, &plan.channel, &root).await {
-            Ok(Some(_)) => (true, probe_prebuilt_driver(plan, paths).map(|_| ())),
-            Ok(None) => (false, probe_prebuilt_driver(plan, paths).map(|_| ())),
+            Ok(Some(_)) => (true, probe_owned_driver(plan, paths).map(|_| ())),
+            Ok(None) => (false, probe_owned_driver(plan, paths).map(|_| ())),
             // A catalogue/transport failure is just as much "no driver" as a
             // catalogue miss, and both fall through to the local-build fallback
             // below the same way they used to fall straight through to the
@@ -609,7 +648,7 @@ pub(crate) async fn ensure_prebuilt_driver_in(
                     match crate::fetch::ensure_dylint_driver(paths, version, &plan.channel, &root)
                         .await
                     {
-                        Ok(_) => probe_prebuilt_driver(plan, paths).map(|_| ()),
+                        Ok(_) => probe_owned_driver(plan, paths).map(|_| ()),
                         Err(retry_error) => Err((DriverProbeVerdict::NoUsableDriver, retry_error)),
                     };
                 match retry_outcome {
@@ -809,66 +848,48 @@ pub(crate) fn driver_source_build_warning(
     )
 }
 
-/// Give the dylint driver cargo-dylint builds a stable soldr-owned
-/// home instead of the tool's own unmanaged default (normally
-/// `~/.dylint_drivers` or wherever `$DYLINT_HOME/drivers` happens to
-/// point). A fixed path means warm runs reuse the already-built
-/// driver and CI caches have something deterministic to restore.
+/// Point cargo-dylint at the driver [`ensure_prebuilt_driver`] settled on,
+/// through a soldr-owned `DYLINT_HOME`.
 ///
-/// Exports `DYLINT_HOME` (cargo-dylint 6.8.0's non-deprecated contract,
-/// storing drivers at `$DYLINT_HOME/drivers/<nightly>-<host>/dylint-driver`)
-/// by linking `<soldr_root>/dylint/homes/<slot>/drivers` to the resolved
-/// driver directory and stripping `DYLINT_DRIVER_PATH` from the child
-/// environment so `cargo-dylint` never emits the deprecated-variable warning
-/// (`soldr#5437`).
+/// `DYLINT_HOME` is cargo-dylint 6.8.0's contract: it reads
+/// `$DYLINT_HOME/drivers/<nightly>-<host>/dylint-driver`. Soldr links
+/// `<soldr_root>/dylint/homes/<slot>/drivers` to the driver and removes
+/// `DYLINT_DRIVER_PATH`, so cargo-dylint never prints its deprecated-variable
+/// warning (`soldr#5437`).
 ///
-/// When the caller sets `DYLINT_DRIVER_PATH` (for example CI runner images
-/// exporting `/opt/forge-cache/dylint`), Soldr preserves that exact target
-/// directory through a `DYLINT_HOME` symlink bridge instead of passing the
-/// deprecated variable through verbatim. Falls back to `DYLINT_DRIVER_PATH`
-/// only if the symlink cannot be created. Respects an explicit caller-set
-/// `DYLINT_HOME` unchanged.
-pub(crate) fn apply_dylint_driver_path_for_channel(
+/// A caller's `DYLINT_DRIVER_PATH` or `DYLINT_HOME` is used only when its
+/// driver passes the version probe. cargo-dylint builds over a driver it
+/// rejects, so it must not see a directory that could make it do that
+/// (soldr#6026).
+pub(crate) fn apply_dylint_driver_path_for_plan(
     command: &mut std::process::Command,
-    channel: Option<&str>,
+    plan: &DylintToolchainPlan,
 ) {
-    if let Some(caller_driver_path) = crate::core::EnvKey::DylintDriverPath.get_os() {
-        if !caller_driver_path.is_empty() {
-            if let Ok(paths) = crate::core::SoldrPaths::new() {
-                let caller_dir = PathBuf::from(&caller_driver_path);
-                let abs_dir = if caller_dir.is_absolute() {
-                    caller_dir
-                } else {
-                    std::env::current_dir()
-                        .map(|cwd| cwd.join(&caller_dir))
-                        .unwrap_or(caller_dir)
-                };
-                let mut hasher = kernal_api::hash::Sha256Hasher::new();
-                hasher.update(abs_dir.to_string_lossy().as_bytes());
-                let digest = hasher.finalize().to_hex();
-                let slot = format!("override-{}", &digest[..16]);
-                let _ = apply_dylint_home_bridge_for_driver_dir(command, &paths, &slot, &abs_dir);
-            }
-            return;
-        }
-        command.env_remove_key(crate::core::EnvKey::DylintDriverPath);
-    }
-    if crate::core::EnvKey::DylintHome
-        .get_os()
-        .is_some_and(|value| !value.is_empty())
-    {
-        return;
-    }
     let Ok(paths) = crate::core::SoldrPaths::new() else {
         return;
     };
-    let version = match channel {
-        Some(ch) => crate::toolchain_floating::driver_version_for_channel(ch, &paths),
-        None => DylintDriverVersion::pinned(),
-    };
-    let Ok(version) = version else {
+    let Ok(version) = crate::toolchain_floating::driver_version_for_channel(&plan.channel, &paths)
+    else {
         return;
     };
+    if let Some(caller) = CallerDrivers::from_env(&paths, version) {
+        if probe_driver_in(plan, &paths, caller.root(), version).is_ok() {
+            if !caller.link_into(command, plan, &paths) {
+                // No links on this host. Name the directory directly: it holds
+                // the verified driver, so cargo-dylint has nothing to build.
+                command.env_key(crate::core::EnvKey::DylintDriverPath, caller.root().path());
+            }
+            return;
+        }
+        // Until soldr's own home is in place below, never fall back to the
+        // caller's directory.
+        command.env_key(
+            crate::core::EnvKey::DylintDriverPath,
+            driver_root(&paths, version).path(),
+        );
+    } else {
+        command.env_remove_key(crate::core::EnvKey::DylintDriverPath);
+    }
     apply_dylint_home_for_paths(command, &paths, version);
 }
 
@@ -916,6 +937,8 @@ pub(crate) fn apply_dylint_home_for_paths(
     command.env_key(crate::core::EnvKey::DylintDriverPath, driver_dir);
 }
 
+mod caller;
+use caller::CallerDrivers;
 mod local_build;
 use local_build::*;
 

@@ -204,7 +204,7 @@ impl DylintToolchainPlan {
             crate::core::EnvKey::SoldrDylintPreparedIdentity,
             self.cache_identity(),
         );
-        crate::dylint_driver::apply_dylint_driver_path_for_channel(command, Some(&self.channel));
+        crate::dylint_driver::apply_dylint_driver_path_for_plan(command, self);
         disable_parallel_frontend_in_cache(command);
         build_flags::apply_build_rustflags(command);
         // soldr#3991: with DYLINT_LINK_ENABLE_COPY_LIBRARY set, cargo-dylint

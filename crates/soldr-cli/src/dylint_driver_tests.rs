@@ -128,7 +128,7 @@ fn marker_mismatches_on_schema_version_change() {
 // ---------------------------------------------------------------------
 
 /// `driver_build_satisfied` takes an explicit `driver_dir`, but its second
-/// half (`require_prebuilt_driver`) independently re-derives its own driver
+/// half (`probe_owned_driver`) independently re-derives its own driver
 /// directory from `(paths, plan)`. In production the two always agree
 /// because `ensure_local_driver_build` computes `driver_dir` with this exact
 /// same formula; tests must do the same or the probe silently looks in an
@@ -161,32 +161,6 @@ fn soldr_owned_driver_root_is_keyed_by_the_dylint_version() {
     assert_eq!(new.path(), paths.root.join("dylint/drivers/v6.8.0"));
     let channel = "nightly-2026-11-13-x86_64-unknown-linux-gnu";
     assert_ne!(old.toolchain_dir(channel), new.toolchain_dir(channel));
-}
-
-#[test]
-fn caller_driver_path_overrides_the_versioned_root() {
-    let _g = ENV_LOCK.lock();
-    let _unset_home = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintHome);
-    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let chosen = temp.path().join("chosen");
-    let _set = crate::EnvVarGuard::set(crate::core::EnvKey::DylintDriverPath, &chosen);
-    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
-    let root = driver_root(&paths, pinned_version());
-    assert_eq!(root.path(), chosen.as_path());
-    assert_eq!(root.version(), None);
-}
-
-#[test]
-fn caller_dylint_home_resolves_drivers_subdir_when_driver_path_unset() {
-    let _g = ENV_LOCK.lock();
-    let _unset_driver = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
-    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let home = temp.path().join("custom-home");
-    let _set_home = crate::EnvVarGuard::set(crate::core::EnvKey::DylintHome, &home);
-    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
-    let root = driver_root(&paths, pinned_version());
-    assert_eq!(root.path(), home.join("drivers").as_path());
-    assert_eq!(root.version(), None);
 }
 
 #[test]
@@ -227,42 +201,6 @@ fn apply_dylint_home_exports_non_deprecated_dylint_home_and_links_drivers() {
     assert_eq!(
         std::fs::canonicalize(&linked_drivers).unwrap(),
         std::fs::canonicalize(expected_storage.path()).unwrap()
-    );
-}
-
-#[test]
-fn apply_dylint_driver_path_bridges_caller_override_to_dylint_home() {
-    let _g = ENV_LOCK.lock();
-    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let soldr_root = temp.path().join("soldr");
-    let caller_dir = temp.path().join("forge-cache-dylint");
-    std::fs::create_dir_all(&caller_dir).unwrap();
-    let _cache = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
-    let _unset_home = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintHome);
-    let _set_driver = crate::EnvVarGuard::set(crate::core::EnvKey::DylintDriverPath, &caller_dir);
-
-    let mut command = std::process::Command::new("cargo-dylint");
-    apply_dylint_driver_path_for_channel(&mut command, None);
-
-    let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
-    let home_val = envs
-        .get(std::ffi::OsStr::new("DYLINT_HOME"))
-        .and_then(|v| *v)
-        .expect("caller DYLINT_DRIVER_PATH should bridge to DYLINT_HOME");
-    assert_eq!(
-        envs.get(std::ffi::OsStr::new("DYLINT_DRIVER_PATH"))
-            .copied(),
-        Some(None),
-        "DYLINT_DRIVER_PATH must be explicitly removed from child env so cargo-dylint 6.8.0 does not warn"
-    );
-    let linked_drivers = Path::new(home_val).join("drivers");
-    assert!(
-        linked_drivers.is_dir(),
-        "bridged $DYLINT_HOME/drivers must resolve to caller directory"
-    );
-    assert_eq!(
-        std::fs::canonicalize(&linked_drivers).unwrap(),
-        std::fs::canonicalize(&caller_dir).unwrap()
     );
 }
 
@@ -1218,6 +1156,7 @@ fn adv5_08_probe_cache_hashes_real_driver_binary_and_detects_mutation() {
     std::fs::create_dir_all(&driver_dir).unwrap();
     let wrapper = driver_dir.join("dylint-driver");
     let real_bin = driver_dir.join("dylint-driver-real");
+    let cache_file = driver_dir.join(DRIVER_PROBE_CACHE_NAME);
     std::fs::write(&wrapper, "#!/bin/sh\nexec \"$0-real\" \"$@\"\n").unwrap();
     std::fs::write(&real_bin, b"real-driver-binary-v1").unwrap();
 
@@ -1228,9 +1167,9 @@ fn adv5_08_probe_cache_hashes_real_driver_binary_and_detects_mutation() {
     );
     let version = DylintDriverVersion::new(6, 8, 0);
 
-    write_cached_driver_probe(&driver_dir, &wrapper, &plan, version);
+    write_cached_driver_probe(&cache_file, &wrapper, &plan, version);
     assert!(
-        cached_driver_probe_matches(&driver_dir, &wrapper, &plan, version),
+        cached_driver_probe_matches(&cache_file, &wrapper, &plan, version),
         "probe cache must match immediately after writing"
     );
 
@@ -1243,14 +1182,14 @@ fn adv5_08_probe_cache_hashes_real_driver_binary_and_detects_mutation() {
         kernal_api::fs::FileTime::from_system_time(orig_mtime),
     );
     assert!(
-        !cached_driver_probe_matches(&driver_dir, &wrapper, &plan, version),
+        !cached_driver_probe_matches(&cache_file, &wrapper, &plan, version),
         "ADV5-08: mutating dylint-driver-real must invalidate cached probe even when wrapper is untouched"
     );
 
     // Removing `dylint-driver-real` behind a shell wrapper must also fail closed.
     std::fs::remove_file(&real_bin).unwrap();
     assert!(
-        !cached_driver_probe_matches(&driver_dir, &wrapper, &plan, version),
+        !cached_driver_probe_matches(&cache_file, &wrapper, &plan, version),
         "ADV5-08: shell wrapper without dylint-driver-real must never match cached probe"
     );
 }
