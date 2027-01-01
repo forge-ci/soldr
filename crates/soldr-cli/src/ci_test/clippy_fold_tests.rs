@@ -165,9 +165,15 @@ fn one_stage_runs_both_and_every_edge_follows_it() {
         ["soldr", "cargo", "dylint", "--with-clippy=lib,bins"]
     );
     let library = &named(&today, COMBINED_STAGE).command;
+    // Each plan has its own temporary workspace, so compare file names.
+    let file_names = |args: &[String]| -> Vec<String> {
+        args.iter()
+            .filter_map(|arg| arg.rsplit(['/', '\\']).next().map(str::to_owned))
+            .collect()
+    };
     assert_eq!(
-        head[4..],
-        library[3..separator(library)],
+        file_names(&head[4..]),
+        file_names(&library[3..separator(library)]),
         "the frozen library selection is unchanged"
     );
     assert_eq!(head[4], "--no-build");
