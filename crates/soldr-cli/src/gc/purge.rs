@@ -915,11 +915,28 @@ fn delete_path(path: &std::path::Path) -> Result<(), std::io::Error> {
     }
 }
 
+/// The GC allowlist, keeping whether the user chose it.
+#[derive(Debug, Clone)]
+pub(super) enum GcAllowlist {
+    /// `gc.allowlist_roots` is unset.
+    Default(Vec<std::path::PathBuf>),
+    /// The user's `gc.allowlist_roots`.
+    Configured(Vec<std::path::PathBuf>),
+}
+
 /// Resolve the configured `gc.allowlist_roots`, falling back to
-/// `~/dev` when unset.
+/// [`default_gc_dev_roots`] when unset.
 pub(super) fn resolve_gc_dev_roots(
     paths: &SoldrPaths,
 ) -> Result<Vec<std::path::PathBuf>, crate::core::SoldrError> {
+    Ok(match resolve_gc_allowlist(paths)? {
+        GcAllowlist::Default(roots) | GcAllowlist::Configured(roots) => roots,
+    })
+}
+
+pub(super) fn resolve_gc_allowlist(
+    paths: &SoldrPaths,
+) -> Result<GcAllowlist, crate::core::SoldrError> {
     let config = paths
         .load_config()
         .map_err(|error| crate::core::SoldrError::Other(error.to_string()))?;
@@ -933,12 +950,12 @@ pub(super) fn resolve_gc_dev_roots(
         .map(|r| crate::core::expand_user_home(&r))
         .collect::<Vec<_>>();
     if !configured.is_empty() {
-        return Ok(configured);
+        return Ok(GcAllowlist::Configured(configured));
     }
     if let Ok(home) = crate::core::user_home_dir() {
-        return Ok(default_gc_dev_roots(&home));
+        return Ok(GcAllowlist::Default(default_gc_dev_roots(&home)));
     }
-    Ok(Vec::new())
+    Ok(GcAllowlist::Default(Vec::new()))
 }
 
 /// Default GC allowlist when `[gc] allowlist_roots` is unset: `~/dev` plus

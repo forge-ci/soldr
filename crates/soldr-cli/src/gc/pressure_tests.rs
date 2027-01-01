@@ -152,7 +152,7 @@ fn pressure_below_10_percent_reclaims_from_shortlist_stops_at_15_percent_and_pre
     let config = AutoGcConfig::default();
     let options = PressureOptions {
         min_age_secs: 3_600,
-        dev_roots: vec![dev.clone()],
+        allowlist: GcAllowlist::Default(vec![dev.clone()]),
         now_unix: now,
         cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
         budget: Duration::from_secs(30),
@@ -236,7 +236,7 @@ fn target_becoming_active_between_planning_and_reclaim_is_preserved() {
     };
     let options = PressureOptions {
         min_age_secs: 3_600,
-        dev_roots: vec![dev.clone()],
+        allowlist: GcAllowlist::Default(vec![dev.clone()]),
         now_unix: now,
         cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
         budget: Duration::from_secs(30),
@@ -309,7 +309,7 @@ fn pressure_below_5_percent_emits_critical_warning_and_still_preserves_locked_ta
     let disk = MutableDiskProbe::new(1000 * GIB, 30 * GIB);
     let options = PressureOptions {
         min_age_secs: 3_600,
-        dev_roots: vec![dev.clone()],
+        allowlist: GcAllowlist::Default(vec![dev.clone()]),
         now_unix: now,
         cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
         budget: Duration::from_secs(30),
@@ -361,7 +361,7 @@ fn repeat_pressure_triggers_respect_no_progress_cooldown_and_in_flight_lock() {
 
     let make_opts = |ts: i64| PressureOptions {
         min_age_secs: 3_600,
-        dev_roots: vec![dev.clone()],
+        allowlist: GcAllowlist::Default(vec![dev.clone()]),
         now_unix: ts,
         cooldown_secs: 900,
         budget: Duration::from_secs(30),
@@ -536,7 +536,7 @@ fn quota_headroom_triggers_pressure_reclaim_even_with_healthy_physical_free() {
     };
     let options = PressureOptions {
         min_age_secs: 3_600,
-        dev_roots: vec![dev.clone()],
+        allowlist: GcAllowlist::Default(vec![dev.clone()]),
         now_unix: now,
         cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
         budget: Duration::from_secs(30),
@@ -615,7 +615,7 @@ fn pressure_keep_latest_trims_stale_generations_and_preserves_newest_and_locked(
     };
     let options = PressureOptions {
         min_age_secs: 3_600,
-        dev_roots: vec![dev.clone()],
+        allowlist: GcAllowlist::Default(vec![dev.clone()]),
         now_unix: now,
         cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
         budget: Duration::from_secs(30),
@@ -710,7 +710,7 @@ fn pressure_rereads_the_row_with_the_cargo_lock_held() {
     });
     let options = PressureOptions {
         min_age_secs: 3_600,
-        dev_roots: vec![dev.clone()],
+        allowlist: GcAllowlist::Default(vec![dev.clone()]),
         now_unix: now,
         cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
         budget: Duration::from_secs(30),
