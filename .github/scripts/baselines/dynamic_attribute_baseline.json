@@ -14,18 +14,9 @@
   ".github/scripts/ci_summary.py": {
     "getattr": 2
   },
-  ".github/scripts/env_flag_boundary.py": {
-    "getattr": 1
-  },
   ".github/scripts/forge_artifact_transfer.py": {
     "getattr": 14,
     "hasattr": 1
-  },
-  ".github/scripts/indirect_launch_ratchet.py": {
-    "getattr": 1
-  },
-  ".github/scripts/lint_stringly.py": {
-    "getattr": 1
   },
   ".github/scripts/measure_libgit2_cost.py": {
     "getattr": 4
@@ -36,14 +27,8 @@
   ".github/scripts/release_plan.py": {
     "getattr": 3
   },
-  ".github/scripts/select_extract_volume.py": {
-    "getattr": 1
-  },
   ".github/scripts/settings_audit.py": {
     "getattr": 1
-  },
-  ".github/scripts/swallowed_stdio_ratchet.py": {
-    "getattr": 2
   },
   ".github/scripts/test_assert_free_space.py": {
     "mock.patch": 3
@@ -89,9 +74,6 @@
     "getattr": 2,
     "hasattr": 1
   },
-  "ci/_tools/_release_probe_worker.py": {
-    "getattr": 1
-  },
   "ci/_tools/async_docker_types.py": {
     "object.__setattr__": 4
   },
@@ -103,9 +85,6 @@
   },
   "ci/cargo_orchestration_telemetry.py": {
     "getattr": 1
-  },
-  "ci/lint_bootstrap_retention.py": {
-    "getattr": 3
   },
   "ci/local_gate.py": {
     "getattr": 1
@@ -237,7 +216,7 @@
     "mock.patch": 1
   },
   "tests/test_lint_bootstrap_retention.py": {
-    "monkeypatch.setattr": 6
+    "monkeypatch.setattr": 4
   },
   "tests/test_local_gate.py": {
     "monkeypatch.setattr": 29

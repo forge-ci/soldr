@@ -22,8 +22,9 @@ import contextlib
 import os
 import re
 import stat
+import sys
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -72,10 +73,18 @@ def _warn(message: str) -> None:
     print(f"push_rust_lint: warning: bootstrap retention: {message}", flush=True)
 
 
+# stringly: edge
+def _nofollow() -> int:
+    """``O_NOFOLLOW`` where the platform has it; Windows has no such open flag."""
+    if sys.platform != "win32":
+        return os.O_NOFOLLOW
+    return 0
+
+
 def _open_lock(base: Path, name: str) -> int:
     locks = base / LOCK_DIR
     locks.mkdir(parents=True, exist_ok=True)
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDWR | os.O_CREAT | _nofollow()
     return os.open(locks / f"{name}.lock", flags, 0o600)
 
 
@@ -116,7 +125,7 @@ def _clone_gone(root: Path) -> bool:
 def _daemon_holds(path: str) -> bool:
     if fcntl is None:
         return True
-    fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(path, os.O_RDWR | _nofollow())
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -187,6 +196,9 @@ def _retire(base: Path, root: Path, now: float, deadline: float) -> None:
         os.close(fd)
 
 
+DeleteTree = Callable[[str, int, float], bool]
+
+
 def _delete_tree(path: str, device: int, deadline: float) -> bool:
     """Delete bottom-up until `deadline`; False when work remains."""
     with os.scandir(path) as entries:
@@ -204,7 +216,7 @@ def _delete_tree(path: str, device: int, deadline: float) -> bool:
     return True
 
 
-def _empty_trash(base: Path, deadline: float) -> None:
+def _empty_trash(base: Path, deadline: float, delete_tree: DeleteTree) -> None:
     trash = base / TRASH_DIR
     if not _real_directory(trash):
         return
@@ -214,7 +226,7 @@ def _empty_trash(base: Path, deadline: float) -> None:
         try:
             info = path.lstat()
             if stat.S_ISDIR(info.st_mode):
-                _delete_tree(str(path), info.st_dev, deadline)
+                delete_tree(str(path), info.st_dev, deadline)
             else:
                 path.unlink()
         except FileNotFoundError:
@@ -224,7 +236,12 @@ def _empty_trash(base: Path, deadline: float) -> None:
 
 
 def prune(
-    base: Path, current: str, *, now: float, budget_secs: float = PRUNE_BUDGET_SECS
+    base: Path,
+    current: str,
+    *,
+    now: float,
+    budget_secs: float = PRUNE_BUDGET_SECS,
+    delete_tree: DeleteTree = _delete_tree,
 ) -> None:
     """Remove stale siblings of `current`, spending at most about `budget_secs`.
     Unfinished deletions resume on the next run. Never raises `OSError`."""
@@ -232,7 +249,7 @@ def prune(
         return
     deadline = time.monotonic() + budget_secs
     try:
-        _empty_trash(base, deadline)
+        _empty_trash(base, deadline, delete_tree)
         for root in _candidates(base, current):
             if time.monotonic() >= deadline:
                 return
@@ -240,7 +257,7 @@ def prune(
                 _retire(base, root, now, deadline)
             except OSError as exc:
                 _warn(f"skipped {root}: {exc}")
-        _empty_trash(base, deadline)
+        _empty_trash(base, deadline, delete_tree)
     except OSError as exc:
         _warn(str(exc))
 
@@ -249,7 +266,7 @@ def _record_use(root: Path, common_dir: Path) -> None:
     record = root / OWNER_RECORD
     try:
         root.mkdir(parents=True, exist_ok=True)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _nofollow()
         with open(os.open(record, flags, 0o600), "w", encoding="utf-8") as out:
             out.write(f"{common_dir}\n")
     except OSError as exc:

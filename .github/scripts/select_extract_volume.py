@@ -124,6 +124,7 @@ def probe(root: Path, min_total: int = MIN_PLAUSIBLE_TOTAL_BYTES) -> Volume | No
     )
 
 
+# stringly: edge
 def windows_drive_roots() -> list[Path]:
     """Every drive root Windows will admit to having.
 
@@ -132,10 +133,9 @@ def windows_drive_roots() -> list[Path]:
     interpreters and is only reached off the runner.
     """
 
-    lister = getattr(os, "listdrives", None)
-    if lister is not None:
+    if sys.platform == "win32" and sys.version_info >= (3, 12):
         try:
-            return [Path(drive) for drive in lister()]
+            return [Path(drive) for drive in os.listdrives()]
         except OSError:
             pass
     roots: list[Path] = []

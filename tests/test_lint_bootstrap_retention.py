@@ -134,17 +134,13 @@ def test_locked_root_is_skipped(base: Path, lock: str) -> None:
     assert not root.exists()
 
 
-def test_budget_bounds_a_prune_and_the_next_run_finishes(
-    base: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_budget_bounds_a_prune_and_the_next_run_finishes(base: Path) -> None:
     module = _module()
     root = _make(base, OTHER, 30)
     _prune(module, base, budget_secs=0.0)
     assert root.exists()
 
-    with monkeypatch.context() as patched:
-        patched.setattr(module, "_delete_tree", lambda *_a: False)
-        _prune(module, base)
+    _prune(module, base, delete_tree=lambda *_a: False)
     assert not root.exists()
     assert list(base.glob(".pruning/*"))
     _prune(module, base)
@@ -152,16 +148,15 @@ def test_budget_bounds_a_prune_and_the_next_run_finishes(
 
 
 def test_failure_warns_and_does_not_raise(
-    base: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    base: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     module = _module()
     _make(base, OTHER, 30)
 
-    def fail(*_args: object) -> None:
+    def fail(*_args: object) -> bool:
         raise PermissionError("nope")
 
-    monkeypatch.setattr(module, "_delete_tree", fail)
-    _prune(module, base)
+    _prune(module, base, delete_tree=fail)
     assert "warning" in capsys.readouterr().out
 
 

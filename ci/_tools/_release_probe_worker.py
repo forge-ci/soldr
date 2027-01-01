@@ -34,7 +34,10 @@ def _cmd_dist_version(package: str, expected: str) -> int:
 
 def _cmd_module_import(module_name: str) -> int:
     mod = importlib.import_module(module_name)
-    file_path = getattr(mod, "__file__", None)
+    try:
+        file_path = mod.__file__
+    except AttributeError:  # builtin modules have no __file__
+        file_path = None
     text_path = str(file_path) if file_path is not None else ""
     print(json.dumps({"module": module_name, "file": text_path}))
     if not text_path.strip():
