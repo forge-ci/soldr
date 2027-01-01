@@ -451,6 +451,7 @@ def test_merge_group_retains_loc_ceiling_and_diff_ratchets(
     assert "loc_ceiling.py" in out
     assert "loc_ratchet.py --base-ref " in out
     assert "swallowed_stdio_ratchet.py --base-ref " in out
+    assert "dynamic_attribute_lint.py --base-ref " in out
     assert "check_base_sha_script_compat.py --base-ref " in out
 
 

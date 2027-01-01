@@ -1,0 +1,169 @@
+{
+  "bad": [
+    {
+      "form": "getattr",
+      "source": "getattr(x, 'a', None)"
+    },
+    {
+      "form": "getattr",
+      "source": "read = getattr\nread(x, 'a')"
+    },
+    {
+      "form": "getattr",
+      "source": "import builtins as b\nb.getattr(x, 'a')"
+    },
+    {
+      "form": "getattr",
+      "source": "from builtins import getattr as read\nread(x, 'a')"
+    },
+    {
+      "form": "getattr",
+      "source": "values = map(getattr, xs, names)"
+    },
+    {
+      "form": "setattr",
+      "source": "setattr(x, 'a', 1)"
+    },
+    {
+      "form": "setattr",
+      "source": "put = setattr\nput(x, 'a', 1)"
+    },
+    {
+      "form": "delattr",
+      "source": "delattr(x, 'a')"
+    },
+    {
+      "form": "delattr",
+      "source": "drop = delattr\ndrop(x, 'a')"
+    },
+    {
+      "form": "hasattr",
+      "source": "hasattr(x, 'a')"
+    },
+    {
+      "form": "hasattr",
+      "source": "has = hasattr\nhas(x, 'a')"
+    },
+    {
+      "form": "operator.attrgetter",
+      "source": "import operator\noperator.attrgetter('a')"
+    },
+    {
+      "form": "operator.attrgetter",
+      "source": "from operator import attrgetter as g\ng('a')"
+    },
+    {
+      "form": "object.__setattr__",
+      "source": "object.__setattr__(x, 'a', 1)"
+    },
+    {
+      "form": "object.__setattr__",
+      "source": "put = object.__setattr__\nput(x, 'a', 1)"
+    },
+    {
+      "form": "object.__delattr__",
+      "source": "object.__delattr__(x, 'a')"
+    },
+    {
+      "form": "object.__delattr__",
+      "source": "drop = object.__delattr__\ndrop(x, 'a')"
+    },
+    {
+      "form": "object.__getattribute__",
+      "source": "object.__getattribute__(x, 'a')"
+    },
+    {
+      "form": "object.__getattribute__",
+      "source": "read = object.__getattribute__\nread(x, 'a')"
+    },
+    {
+      "form": "monkeypatch.setattr",
+      "source": "def test(monkeypatch):\n    monkeypatch.setattr(m, 'f', 1)"
+    },
+    {
+      "form": "monkeypatch.setattr",
+      "source": "def test(mp):\n    mp.setattr('m.f', 1)"
+    },
+    {
+      "form": "monkeypatch.setattr",
+      "source": "def test(monkeypatch):\n    put = monkeypatch.setattr\n    put(m, 'f', 1)"
+    },
+    {
+      "form": "monkeypatch.delattr",
+      "source": "def test(monkeypatch):\n    monkeypatch.delattr(m, 'f')"
+    },
+    {
+      "form": "monkeypatch.delattr",
+      "source": "with MonkeyPatch.context() as patcher:\n    patcher.delattr(m, 'f')"
+    },
+    {
+      "form": "mock.patch",
+      "source": "from unittest.mock import patch\npatch('m.f')"
+    },
+    {
+      "form": "mock.patch",
+      "source": "from unittest.mock import patch\n@patch('m.f')\ndef test(f): pass"
+    },
+    {
+      "form": "mock.patch",
+      "source": "from unittest.mock import patch as p\np.object(m, 'f')"
+    },
+    {
+      "form": "mock.patch",
+      "source": "from unittest import mock\nmock.patch.multiple(m, f=1)"
+    },
+    {
+      "form": "mock.patch",
+      "source": "import unittest.mock\nunittest.mock.patch('m.f')"
+    },
+    {
+      "form": "mock.patch",
+      "source": "import unittest.mock as um\num.patch.object(m, 'f')"
+    },
+    {
+      "form": "mock.patch",
+      "source": "def test(mocker):\n    mocker.patch('m.f')"
+    }
+  ],
+  "good": [
+    {
+      "source": "x.name"
+    },
+    {
+      "source": "x.name = 1"
+    },
+    {
+      "source": "class A:\n    def __getattr__(self, name):\n        raise AttributeError(name)"
+    },
+    {
+      "source": "class A:\n    def __setattr__(self, name, value):\n        raise TypeError(name)"
+    },
+    {
+      "source": "def test(monkeypatch):\n    monkeypatch.setenv('A', '1')\n    monkeypatch.delenv('B')"
+    },
+    {
+      "source": "def test(monkeypatch):\n    monkeypatch.setitem(d, 'a', 1)"
+    },
+    {
+      "source": "from unittest.mock import patch\npatch.dict(d, a=1)"
+    },
+    {
+      "source": "from unittest import mock\nmock.patch.dict(d, a=1)"
+    },
+    {
+      "source": "from unittest.mock import Mock\nfake = Mock()"
+    },
+    {
+      "source": "text = 'getattr(x, 1)'  # getattr"
+    },
+    {
+      "source": "client.patch(url)"
+    },
+    {
+      "source": "import mock_server\nclient.patch(url)"
+    },
+    {
+      "source": "from api import getattr\ngetattr(url)"
+    }
+  ]
+}

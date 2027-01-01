@@ -4,6 +4,7 @@
 Runs the ultra-fast static guards in parallel on every `./push`:
 - `.github/scripts/env_access_ratchet.py`
 - `.github/scripts/network_access_lint.py`
+- `.github/scripts/dynamic_attribute_lint.py`
 - `.github/scripts/platform_cfg_boundary_ratchet.py`
 - `.github/scripts/check_base_sha_script_compat.py --base-ref <remote>/<base>`
 - `.github/scripts/loc_ratchet.py --base-ref <remote>/<base>`
@@ -158,6 +159,17 @@ def build_fast_guards(
             name="network_access_lint",
             script_rel=".github/scripts/network_access_lint.py",
             argv=(*PY_RUN, "python", ".github/scripts/network_access_lint.py"),
+        ),
+        PreflightGuard(
+            name="dynamic_attribute_lint",
+            script_rel=".github/scripts/dynamic_attribute_lint.py",
+            argv=(
+                *PY_RUN,
+                "python",
+                ".github/scripts/dynamic_attribute_lint.py",
+                "--base-ref",
+                base_ref,
+            ),
         ),
         PreflightGuard(
             name="platform_cfg_boundary_ratchet",
