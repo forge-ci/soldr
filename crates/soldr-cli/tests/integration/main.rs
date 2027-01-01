@@ -20,6 +20,8 @@ mod broker_identity_unix;
 mod cli_broker_purge;
 #[path = "../broker/cli_broker_resurrection.rs"]
 mod cli_broker_resurrection;
+#[path = "../broker/cli_broker_wedged_daemon.rs"]
+mod cli_broker_wedged_daemon;
 #[path = "../broker/cli_broker_routes.rs"]
 mod cli_broker_routes;
 #[path = "../broker/cli_broker_single_instance.rs"]

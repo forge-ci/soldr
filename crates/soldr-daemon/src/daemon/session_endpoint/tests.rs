@@ -721,3 +721,85 @@ fn session_probe_does_not_wait_for_a_saturated_compile_runtime() {
     drop(parked);
     compile_runtime.shutdown_background();
 }
+
+/// A `connect(2)` that gets as far as the listener. A dropped listener leaves
+/// its socket file behind and answers `ECONNREFUSED`.
+fn dial(socket: &str) -> std::io::Result<()> {
+    let budget = std::time::Duration::from_secs(2);
+    crate::platform::ipc::connect::connect_unix(std::path::Path::new(socket), budget, budget)
+        .map(drop)
+}
+
+/// A daemon that ran out of descriptors must keep its listeners. `accept()`
+/// returning `EMFILE` used to end both data-plane accept loops for good, while
+/// the process stayed alive holding `root-owner.lock`: every later compile was
+/// refused until someone killed the daemon.
+#[test]
+fn accept_loops_survive_descriptor_exhaustion() {
+    use crate::platform::process::open_files::{open_file_limits, set_open_file_soft_limit};
+    let Ok((original_soft, _)) = open_file_limits() else {
+        eprintln!("skipping: this host has no open-file limit to exhaust");
+        return;
+    };
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let (readiness, _publisher) = CompileServiceReadiness::pending_without_events();
+    let mux = Arc::new(soldr_session_endpoint_mux(test_daemon_identity()));
+    let compile_runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("compile runtime");
+    let session = temp.path().join("s.session.sock").display().to_string();
+    let handoff = temp.path().join("s.handoff.sock").display().to_string();
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("control-plane runtime");
+    let listener = {
+        let _enter = runtime.enter();
+        bind_session_listener(&session).expect("bind SESSION endpoint")
+    };
+    let handoff_plane = spawn_handoff_control_plane(
+        handoff.clone(),
+        readiness.clone(),
+        paths.clone(),
+        Arc::clone(&mux),
+        compile_runtime.handle().clone(),
+    )
+    .expect("start handoff control plane");
+    let session_plane = spawn_session_control_plane(
+        SessionControlListener::new(runtime, listener),
+        readiness,
+        paths,
+        mux,
+        compile_runtime.handle().clone(),
+    )
+    .expect("start SESSION control plane");
+    dial(&session).expect("SESSION endpoint serves before exhaustion");
+    dial(&handoff).expect("handoff endpoint serves before exhaustion");
+
+    let filler_path = temp.path().join("filler");
+    std::fs::write(&filler_path, b"x").expect("filler file");
+    for socket in [&session, &handoff] {
+        set_open_file_soft_limit(256).expect("lower the soft limit");
+        let mut fillers = Vec::new();
+        while let Ok(file) = std::fs::File::open(&filler_path) {
+            fillers.push(file);
+        }
+        // One free slot: the client takes it, so `accept` has none.
+        drop(fillers.pop());
+        let queued = dial(socket);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(fillers);
+        set_open_file_soft_limit(original_soft).expect("restore the soft limit");
+        queued.expect("the connection reaches the backlog");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+
+    dial(&session).expect("SESSION endpoint must still serve after EMFILE");
+    dial(&handoff).expect("handoff endpoint must still serve after EMFILE");
+    session_plane.abort();
+    handoff_plane.abort();
+    compile_runtime.shutdown_background();
+}
