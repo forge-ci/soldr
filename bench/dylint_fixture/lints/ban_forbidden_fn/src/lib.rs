@@ -1,4 +1,4 @@
-#![feature(rustc_private)]
+#![feature(rustc_private, default_field_values)]
 
 // No `extern crate rustc_lint;` here on purpose: declare_late_lint! emits one
 // itself, and declaring it again is E0259 ("defined multiple times"). The
@@ -14,11 +14,7 @@ use rustc_hir::{Expr, ExprKind, QPath};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
 
 // API shape (declare_late_lint! + a LateLintPass checking Expr nodes) is
-// modeled directly on zccache's `dylints/ban_tmp_literal` (dylint_linting
-// pinned via git rev there, matching a pre-release rustc_session fix; this
-// fixture pins the released 6.0.1 crates.io version instead). The basic
-// late-lint-pass API used here is stable across the 5.x -> 6.x range covered
-// by both pins.
+// modeled directly on zccache's `dylints/ban_tmp_literal`.
 dylint_linting::declare_late_lint! {
     /// ### What it does
     ///

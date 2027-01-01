@@ -13,7 +13,7 @@ Phase 1.
 - `dep_user/` — lib crate pulling in `anyhow` + `serde_json` (moderate,
   non-trivial dependency compilation) and defining `forbidden_marker_fn`,
   the function the custom lint forbids calling.
-- `lints/ban_forbidden_fn/` — a real Dylint 6.0.1 library (late lint pass)
+- `lints/ban_forbidden_fn/` — a real Dylint 6.6.0 library (late lint pass)
   that denies any call to `dep_user::forbidden_marker_fn`. Modeled on
   zccache's `dylints/ban_tmp_literal`.
 
@@ -27,10 +27,9 @@ file (always, via try/finally).
 
 ## Toolchain
 
-`rust-toolchain.toml` at this root pins stable `1.98.1`, matching the soldr
-repo root — it does **not** pin a nightly. cargo-dylint 6.0.1 resolves the
-driver toolchain for each `lints/*` library independently of this file, so
-the app/dep_user/macros crates never need to touch nightly.
+`rust-toolchain.toml` at this root and the one in `lints/ban_forbidden_fn`
+pin `nightly-2026-11-13`, the repository's one compiler for builds, Clippy and
+Dylint (soldr#5935).
 
 ## Running
 

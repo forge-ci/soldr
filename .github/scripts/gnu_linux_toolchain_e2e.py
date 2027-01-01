@@ -477,7 +477,7 @@ pkg-config = "0.3"
         encoding="utf-8",
     )
     (root / "rust-toolchain.toml").write_text(
-        '[toolchain]\nchannel = "1.98.1"\n', encoding="utf-8"
+        '[toolchain]\nchannel = "nightly-2026-11-13"\n', encoding="utf-8"
     )
     (root / "src" / "main.rs").write_text(
         'extern "C" { fn cc_probe() -> i32; }\nfn main() { assert_eq!(unsafe { cc_probe() }, 7); }\n',

@@ -81,8 +81,8 @@ RUN { dbus-uuidgen 2>/dev/null \
     && grep -qE '^[0-9a-f]{32}$' /etc/machine-id
 
 # soldr's `cargo test` jobs check the system rustc version; pin it here
-# to match `rust-toolchain.toml` (nightly-2026-08-15).
-RUN rustup default nightly-2026-08-15 \
+# to match `rust-toolchain.toml` (nightly-2026-11-13).
+RUN rustup default nightly-2026-11-13 \
     && rustup component add rustfmt clippy
 
 # Bootstrap current source with the latest published Soldr. Keep
