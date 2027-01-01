@@ -13,7 +13,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, cast
 
-from .async_git_types import TagName
+from .async_git_types import CommitId, TagName
 from .async_github_types import (
     ActionRunRecord,
     ArtifactId,
@@ -95,6 +95,34 @@ def is_exact_tag_ref_json(raw: str, tag: TagName) -> bool:
         isinstance(doc, dict)
         and cast(dict[str, object], doc).get("ref") == f"refs/tags/{tag.value}"
     )
+
+
+def parse_tag_ref_commit(raw: str, tag: TagName) -> CommitId:
+    """The commit that the ref JSON of ``tag`` points at.
+
+    An annotated tag names a tag object instead, which is an error here:
+    release tags are created as plain refs.
+    """
+    operation = "api_get_tag_ref"
+    doc = parse_json_object(operation, raw)
+    target = _as_mapping(operation, doc.get("object"))
+    sha = target.get("sha")
+    if (
+        doc.get("ref") != f"refs/tags/{tag.value}"
+        or target.get("type") != "commit"
+        or not isinstance(sha, str)
+    ):
+        raise AsyncGitHubError(
+            AsyncGitHubErrorKind.MALFORMED_RESPONSE,
+            operation,
+            f"cannot tell which commit tag {tag.value} points at",
+        )
+    try:
+        return CommitId(sha)
+    except ValueError as exc:
+        raise AsyncGitHubError(
+            AsyncGitHubErrorKind.MALFORMED_RESPONSE, operation, str(exc)
+        ) from exc
 
 
 def is_not_found_output(stdout: str, stderr: str) -> bool:
@@ -551,6 +579,7 @@ __all__ = [
     "parse_run_conclusion",
     "parse_run_jobs",
     "parse_run_status",
+    "parse_tag_ref_commit",
     "parse_workflow_run_summaries",
     "validate_page_count",
 ]

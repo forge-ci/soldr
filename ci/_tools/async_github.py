@@ -341,8 +341,24 @@ class AsyncGitHubReadClient:
         )
 
     async def release_exists(self, tag: TagName) -> bool:
+        """Whether the release exists, drafts included.
+
+        Only "not found" means no. GitHub allows several drafts for one tag, so
+        a caller that took another error for "no" could create a second one.
+        """
         run = await self._run(ViewReleaseRequest(tag=tag))
-        return run.returncode == 0
+        if run.returncode == 0:
+            return True
+        if is_not_found_output(run.stdout, run.stderr):
+            return False
+        detail = (run.stderr or run.stdout).strip() or f"exit {run.returncode}"
+        raise AsyncGitHubError(
+            classify_github_exit_kind(detail),
+            "view_release",
+            detail,
+            returncode=run.returncode,
+            partial=run.outcome.partial,
+        )
 
     async def view_release(
         self,

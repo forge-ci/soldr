@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -17,12 +18,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import pytest
+import yaml
+
 REPO_ROOT = Path(__file__).parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "release_publish.py"
 
 REPO = "zackees/soldr"
 TAG = "v1.2.3"
-SHA = "0123456789abcdef"
+SHA = "0123456789abcdef0123456789abcdef01234567"
+OTHER_SHA = "f" * 40
 RUN_ID = "42"
 
 
@@ -36,6 +41,21 @@ def load_module():
 
 
 MODULE = load_module()
+# Loading the script puts `ci` and `src` on the import path.
+from _tools import (  # noqa: E402
+    AsyncCommandOutcome,
+    AsyncGhOptions,
+    AsyncGitHubManifest,
+    AsyncInvocationPlan,
+    CleanupState,
+    PartialOutputStatus,
+    PipeDrainState,
+    RepoSlug,
+    TagName,
+    TerminationReason,
+    UploadDeadline,
+)
+from _tools.async_github_types import UploadReleaseAssetsRequest  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -45,6 +65,16 @@ class Reply:
     code: int
     stderr: str = ""
     stdout: str = ""
+
+
+NO_TAG = Reply(1, "gh: Not Found (HTTP 404)")
+NO_RELEASE = Reply(1, "release not found")
+
+
+def tag_at(sha: str, kind: str = "commit") -> Reply:
+    """What GitHub answers for a tag ref."""
+    ref = {"ref": f"refs/tags/{TAG}", "object": {"type": kind, "sha": sha}}
+    return Reply(0, stdout=json.dumps(ref))
 
 
 @dataclass
@@ -115,14 +145,14 @@ def test_directories_inside_dist_are_not_uploaded(tmp_path: Path) -> None:
 
 
 def test_an_existing_tag_is_a_skip_not_a_failure() -> None:
-    run = FakeGh([Reply(0, stdout=f'{{"ref": "refs/tags/{TAG}"}}')])
+    run = FakeGh([tag_at(SHA)])
     calls = run.calls
     assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 0
     assert len(calls) == 1, "an existing tag must not attempt a create"
 
 
 def test_a_missing_tag_is_created_at_the_requested_sha() -> None:
-    run = fake_runner([1, 0])  # lookup fails, create succeeds
+    run = FakeGh([NO_TAG, Reply(0)])
     calls = run.calls
     assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 0
     create = calls[1]
@@ -134,7 +164,7 @@ def test_a_missing_tag_is_created_at_the_requested_sha() -> None:
 def test_a_tag_create_failure_exits_one(monkeypatch, tmp_path: Path) -> None:
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    run = fake_runner([1, 1])
+    run = FakeGh([NO_TAG, Reply(1)])
     assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 1
     text = summary.read_text(encoding="utf-8")
     assert "Manual release recovery needed (tag)" in text
@@ -150,7 +180,7 @@ def test_a_new_release_is_created_as_a_draft(monkeypatch, tmp_path: Path) -> Non
     output = tmp_path / "out.txt"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     dist = make_dist(tmp_path)
-    run = fake_runner([1, 0])  # view fails (absent), create succeeds
+    run = FakeGh([NO_RELEASE, Reply(0)])
     calls = run.calls
 
     assert (
@@ -225,7 +255,7 @@ def test_a_failed_create_sets_created_false_and_emits_recovery(
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     dist = make_dist(tmp_path)
-    run = fake_runner([1, 1])  # view fails, create fails
+    run = FakeGh([NO_RELEASE, Reply(1)])
 
     assert (
         asyncio.run(
@@ -245,7 +275,7 @@ def test_every_asset_is_passed_to_gh(monkeypatch, tmp_path: Path) -> None:
     """The shell used to expand `dist/*`; the script must pass them all."""
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out.txt"))
     dist = make_dist(tmp_path, ("one.whl", "two.whl", "three.tar.zst"))
-    run = fake_runner([1, 0])
+    run = FakeGh([NO_RELEASE, Reply(0)])
     calls = run.calls
     asyncio.run(
         MODULE.create_draft_release(REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run)
@@ -277,7 +307,8 @@ def failing_gh(marker: str, fail_from: int) -> FakeGh:
     """Fake gh: calls before `fail_from` exit 1 quietly (the "exists?" probe
     misses); every later call exits 1 writing `marker` to stderr."""
     return FakeGh(
-        [Reply(1)] * (fail_from - 1) + [Reply(1, f"HTTP 403: {marker}\n")] * 4
+        [Reply(1, "Not Found")] * (fail_from - 1)
+        + [Reply(1, f"HTTP 403: {marker}\n")] * 4
     )
 
 
@@ -317,7 +348,7 @@ def test_gh_stderr_forwarded_on_success(capsys):
 
     def run(args: Sequence[str]) -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess(
-            list(args), 0, f'{{"ref": "refs/tags/{TAG}"}}', "MARKER_OK_3389\n"
+            list(args), 0, tag_at(SHA).stdout, "MARKER_OK_3389\n"
         )
 
     assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 0
@@ -361,6 +392,233 @@ def test_ensure_tag_retries_a_transient_create(monkeypatch) -> None:
     calls = run.calls
     assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 0
     assert len(calls) == 3
+
+
+# --- uploads: run 53209297544 sent 1 GB under a 30 s limit -----------------
+
+UPLOADS = ("create", "upload")
+
+
+@dataclass
+class ScriptedGh:
+    """A transport that replays outcomes and records every plan."""
+
+    outcomes: list[Reply | TerminationReason]
+    plans: list[AsyncInvocationPlan] = field(default_factory=list)
+
+    async def __call__(self, plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        self.plans.append(plan)
+        step = self.outcomes.pop(0)
+        reply = step if isinstance(step, Reply) else Reply(0)
+        ended = step if isinstance(step, TerminationReason) else None
+        return AsyncCommandOutcome(
+            reason=ended or TerminationReason.COMPLETED,
+            returncode=None if ended else reply.code,
+            stdout=reply.stdout.encode(),
+            stderr=reply.stderr.encode(),
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.0,
+        )
+
+    def verbs(self) -> list[str]:
+        return [plan.argv[2] for plan in self.plans]
+
+
+@dataclass
+class FakeClock:
+    """Each look at the clock costs `step` seconds; a sleep costs its length."""
+
+    step: float = 0.0
+    now: float = 0.0
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+    async def sleep(self, secs: float) -> None:
+        self.now += secs
+
+
+def upload_retry(clock: FakeClock):
+    return MODULE.UploadRetry(clock=clock, sleep=clock.sleep)
+
+
+def draft(tmp_path: Path, gh: ScriptedGh, clock: FakeClock | None = None) -> int:
+    return asyncio.run(
+        MODULE.create_draft_release(
+            REPO,
+            TAG,
+            SHA,
+            run_id=RUN_ID,
+            dist=make_dist(tmp_path),
+            transport=gh,
+            retry=upload_retry(clock or FakeClock()),
+        )
+    )
+
+
+@pytest.mark.parametrize("present", [NO_RELEASE, Reply(0)])
+def test_only_the_upload_gets_an_upload_deadline(
+    tmp_path: Path, present: Reply
+) -> None:
+    gh = ScriptedGh([present, Reply(0)])
+    assert draft(tmp_path, gh) == 0
+    probe, upload = gh.plans
+    assert probe.policy.deadline_secs == 30.0
+    assert upload.argv[2] in UPLOADS
+    assert upload.policy.deadline_secs == UploadDeadline().floor_secs > 30.0
+
+
+def test_the_upload_deadline_grows_with_the_files(tmp_path: Path) -> None:
+    """v0.9.70 has 1,074,008,290 bytes of assets."""
+    limit = UploadDeadline()
+    assert limit.for_bytes(0) == limit.floor_secs
+    release = limit.for_bytes(1_074_008_290)
+    assert limit.floor_secs < release < limit.cap_secs
+    assert limit.for_bytes(10**12) == limit.cap_secs
+    big = tmp_path / "big.bin"
+    with big.open("wb") as handle:
+        handle.truncate(1_074_008_290)  # sparse: no data is written
+    plan = AsyncGitHubManifest(AsyncGhOptions(repo=RepoSlug.parse(REPO)))
+    request = UploadReleaseAssetsRequest(TagName(TAG), (big,))
+    assert plan.render_mutation(request).policy.deadline_secs == release
+
+
+def test_all_upload_attempts_fit_in_the_publish_job() -> None:
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "auto-release.yml").read_text("utf-8")
+    )
+    job_secs = workflow["jobs"]["publish"]["timeout-minutes"] * 60
+    retry = MODULE.UploadRetry()
+    assert retry.deadline.cap_secs <= retry.budget_secs
+    # The other steps took under six minutes in run 53209297544.
+    assert retry.budget_secs <= job_secs - 8 * 60
+
+
+def test_a_timed_out_create_resumes_into_the_draft_it_left(tmp_path: Path) -> None:
+    """Running `gh release create` again would leave a second draft."""
+    gh = ScriptedGh([NO_RELEASE, TerminationReason.TIMED_OUT, Reply(0), Reply(0)])
+    assert draft(tmp_path, gh) == 0
+    assert gh.verbs() == ["view", "create", "view", "upload"]
+    assert "--clobber" in gh.plans[-1].argv
+
+
+def test_a_transient_create_failure_looks_for_the_draft_again(tmp_path: Path) -> None:
+    gh = ScriptedGh([NO_RELEASE, Reply(1, "HTTP 502"), Reply(0), Reply(0)])
+    assert draft(tmp_path, gh) == 0
+    assert gh.verbs() == ["view", "create", "view", "upload"]
+
+
+def test_the_default_client_does_not_repeat_a_create_by_itself(tmp_path: Path) -> None:
+    run = FakeGh([NO_RELEASE, Reply(1, "HTTP 502"), Reply(0), Reply(0)])
+    clock = FakeClock()
+    code = asyncio.run(
+        MODULE.create_draft_release(
+            REPO,
+            TAG,
+            SHA,
+            run_id=RUN_ID,
+            dist=make_dist(tmp_path),
+            run=run,
+            retry=upload_retry(clock),
+        )
+    )
+    assert code == 0
+    assert [call[2] for call in run.calls] == ["view", "create", "view", "upload"]
+
+
+def test_an_unclear_answer_about_the_release_creates_nothing(tmp_path: Path) -> None:
+    gh = ScriptedGh([Reply(1, "HTTP 403: Resource not accessible")])
+    assert draft(tmp_path, gh) == 1
+    assert gh.verbs() == ["view"]
+
+
+def test_a_timed_out_upload_reports_the_recovery_summary(
+    monkeypatch, tmp_path: Path, capsys
+) -> None:
+    """It was a traceback: no `created=false`, no annotation and no summary."""
+    output, summary = tmp_path / "out.txt", tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    gh = ScriptedGh([NO_RELEASE, TerminationReason.TIMED_OUT])
+    # The first upload used up the time that the job allows for all of them.
+    assert draft(tmp_path, gh, FakeClock(step=1100.0)) == 1
+    assert output.read_text("utf-8").strip() == "created=false"
+    assert "timeout" in capsys.readouterr().out
+    text = summary.read_text("utf-8")
+    assert "Manual release recovery needed" in text
+    # The draft is there, so the advice must not create a second one.
+    assert f"gh release upload {TAG} dist/* --repo {REPO} --clobber" in text
+
+
+def test_a_retry_gets_no_more_than_the_time_that_is_left(tmp_path: Path) -> None:
+    gh = ScriptedGh([Reply(0), TerminationReason.TIMED_OUT, Reply(0), Reply(0)])
+    clock = FakeClock(step=800.0)
+    dist = make_dist(tmp_path)
+    with (dist / "a.tar.zst").open("wb") as handle:
+        handle.truncate(1_074_008_290)
+    code = asyncio.run(
+        MODULE.create_draft_release(
+            REPO,
+            TAG,
+            SHA,
+            run_id=RUN_ID,
+            dist=dist,
+            transport=gh,
+            retry=upload_retry(clock),
+        )
+    )
+    assert code == 0
+    first, second = (p for p in gh.plans if p.argv[2] == "upload")
+    assert first.policy.deadline_secs > 1000
+    assert 300 <= second.policy.deadline_secs <= 400
+
+
+# --- a tag must name the commit that is released --------------------------
+
+
+@pytest.mark.parametrize("command", [SHA, SHA.upper()])
+def test_a_tag_at_the_released_commit_is_accepted(command: str) -> None:
+    run = FakeGh([tag_at(SHA)])
+    assert asyncio.run(MODULE.ensure_tag(REPO, TAG, command, run)) == 0
+
+
+def test_a_tag_at_another_commit_fails_and_names_both(capsys) -> None:
+    run = FakeGh([tag_at(OTHER_SHA)])
+    assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 1
+    assert len(run.calls) == 1, "a wrong tag must not be created, moved or deleted"
+    error = capsys.readouterr().out
+    assert error.startswith("::error::")
+    assert OTHER_SHA in error and SHA in error
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        tag_at(SHA, kind="tag"),
+        Reply(0, stdout="{}"),
+        Reply(1, "HTTP 403: Resource not accessible"),
+    ],
+)
+def test_an_unclear_tag_fails_without_a_create(answer: Reply, capsys) -> None:
+    run = FakeGh([answer])
+    assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 1
+    assert len(run.calls) == 1
+    assert "::error::cannot check tag" in capsys.readouterr().out
+
+
+def test_a_timed_out_tag_create_reports_the_recovery_summary(
+    monkeypatch, tmp_path: Path
+) -> None:
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    gh = ScriptedGh([NO_TAG, TerminationReason.TIMED_OUT])
+    assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, transport=gh)) == 1
+    assert "Manual release recovery needed (tag)" in summary.read_text("utf-8")
 
 
 # --- soldr#3343: release-level info.json ----------------------------------
