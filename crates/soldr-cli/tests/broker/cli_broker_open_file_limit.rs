@@ -57,6 +57,9 @@ fn broker_and_daemon_raise_an_inherited_low_open_file_limit() {
             .as_u64()
             .unwrap_or_else(|| panic!("no {key} in {who} status:\n{output}"));
         let limit = process_open_file_soft_limit(pid as u32).expect("read the limit");
-        assert!(limit > LOW, "{who} pid {pid} kept the inherited limit {limit}");
+        assert!(
+            limit > LOW,
+            "{who} pid {pid} kept the inherited limit {limit}"
+        );
     }
 }

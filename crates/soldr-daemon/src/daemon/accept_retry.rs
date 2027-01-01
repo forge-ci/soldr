@@ -119,7 +119,10 @@ pub(crate) mod tests {
 
     /// Rerun `test` alone in a child process, for tests that exit the process or
     /// change process-wide limits. Returns `None` inside that child.
-    pub(crate) fn in_own_process(test: &str, dir: &std::path::Path) -> Option<std::process::Output> {
+    pub(crate) fn in_own_process(
+        test: &str,
+        dir: &std::path::Path,
+    ) -> Option<std::process::Output> {
         if std::path::Path::new(CHILD_MARKER).exists() {
             return None;
         }

@@ -5,8 +5,7 @@
 //! low inherited soft limit ends in `EMFILE` under load.
 
 pub use crate::platform_imp::process::open_files::{
-    open_file_limits, process_open_file_soft_limit, raise_open_file_limit,
-    set_open_file_soft_limit,
+    open_file_limits, process_open_file_soft_limit, raise_open_file_limit, set_open_file_soft_limit,
 };
 
 /// Lift a low limit inherited from whoever auto-started this shared process.
