@@ -8,6 +8,9 @@
 //! directory must be served warm by the restarted daemon — with zero
 //! `context_not_found` attributions in the compile journal after the restart.
 
+#[path = "module_edits.rs"]
+mod module_edits;
+
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 
@@ -322,22 +325,18 @@ fn soldr_cargo_check(
     worktree: &Path,
     target_dir: &Path,
 ) -> Result<String, BuildSkip> {
-    let mut command = common::isolated_soldr_command();
-    command
-        .args(["cargo", "check"])
-        .current_dir(worktree)
-        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &guard.cache_dir)
-        // Anchor toolchain_store under the fixture root so daemon maintenance
-        // never scans or hardlinks host RUSTUP_HOME (soldr#4663).
-        .env_key(
-            soldr_cli::core::EnvKey::SoldrToolchainStore,
-            guard.cache_dir.join("toolchain-store"),
-        )
-        .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
-        .env_key(soldr_cli::core::EnvKey::Home, &guard.home_dir)
-        .env_key(soldr_cli::core::EnvKey::Userprofile, &guard.home_dir)
-        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, target_dir);
-    let output = command.output().expect("spawn soldr cargo check");
+    run_soldr(guard, worktree, target_dir, &["cargo", "check"])
+}
+
+fn run_soldr(
+    guard: &DaemonGuard,
+    worktree: &Path,
+    target_dir: &Path,
+    soldr_args: &[&str],
+) -> Result<String, BuildSkip> {
+    let output = soldr_command(guard, worktree, target_dir, soldr_args)
+        .output()
+        .expect("spawn soldr");
     let rendered = format!(
         "stdout={}; stderr={}",
         String::from_utf8_lossy(&output.stdout),
@@ -354,6 +353,30 @@ fn soldr_cargo_check(
         worktree.display(),
     );
     Ok(rendered)
+}
+
+fn soldr_command(
+    guard: &DaemonGuard,
+    worktree: &Path,
+    target_dir: &Path,
+    soldr_args: &[&str],
+) -> std::process::Command {
+    let mut command = common::isolated_soldr_command();
+    command
+        .args(soldr_args)
+        .current_dir(worktree)
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &guard.cache_dir)
+        // Anchor toolchain_store under the fixture root so daemon maintenance
+        // never scans or hardlinks host RUSTUP_HOME (soldr#4663).
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrToolchainStore,
+            guard.cache_dir.join("toolchain-store"),
+        )
+        .env_key(soldr_cli::core::EnvKey::SoldrAutoGcDisabled, "1")
+        .env_key(soldr_cli::core::EnvKey::Home, &guard.home_dir)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &guard.home_dir)
+        .env_key(soldr_cli::core::EnvKey::CargoTargetDir, target_dir);
+    command
 }
 
 /// The embedded store's durable compile journal (soldr#2186 layout): the

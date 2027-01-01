@@ -66,6 +66,8 @@ use journal_thread::{journal_thread, JournalMessage};
 /// - `uncacheable_input` — invocation parsed but is intrinsically
 ///   uncacheable (rustc emits PGO profile, `-C link-arg=…` host-specific,
 ///   etc.).
+/// - `input_changed_during_compile` — a source changed while the compiler ran,
+///   so its output was returned but not stored (soldr#5971).
 /// - `unknown` — fallback; emitted whenever the daemon detected a miss but
 ///   has not (yet) attributed a precise reason. Follow-up work narrows
 ///   `unknown` into the concrete buckets above. Consumers should still
@@ -78,6 +80,7 @@ pub mod miss_reason {
     pub const UNCACHEABLE_INPUT: &str = "uncacheable_input";
     pub const DESTINATION_WRITE_FAILED: &str = "destination_write_failed";
     pub const UNKNOWN: &str = "unknown";
+    pub const INPUT_CHANGED_DURING_COMPILE: &str = "input_changed_during_compile";
 
     /// Closed iteration over all documented buckets. Append-only.
     pub const ALL: &[&str] = &[
@@ -88,6 +91,7 @@ pub mod miss_reason {
         UNCACHEABLE_INPUT,
         DESTINATION_WRITE_FAILED,
         UNKNOWN,
+        INPUT_CHANGED_DURING_COMPILE,
     ];
 }
 
@@ -200,13 +204,15 @@ pub fn record_context_key(key: &crate::depgraph::ContextKey) {
 
 fn miss_reason_priority(reason: &str) -> u8 {
     match reason.as_bytes() {
-        b"destination_write_failed" => 0,
-        b"no_artifact_for_key" => 1,
-        b"version_skew" => 2,
-        b"input_fingerprint_mismatch" => 3,
-        b"context_not_found" => 4,
-        b"uncacheable_input" => 5,
-        _ => 6,
+        // Says the next build misses too, whatever caused this miss.
+        b"input_changed_during_compile" => 0,
+        b"destination_write_failed" => 1,
+        b"no_artifact_for_key" => 2,
+        b"version_skew" => 3,
+        b"input_fingerprint_mismatch" => 4,
+        b"context_not_found" => 5,
+        b"uncacheable_input" => 6,
+        _ => 7,
     }
 }
 

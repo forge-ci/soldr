@@ -18,6 +18,8 @@ use super::{
     SystemIncludesOutcome, UserDepFlags, RUST_MISS_PROFILE_ENV,
 };
 
+use std::ops::ControlFlow;
+
 /// Handle a Compile request: parse args, check depgraph, run compiler or return cached.
 pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
     req: CompileRequest<'_>,
@@ -34,6 +36,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
     let executor_request = super::remote_exec::capture(args, client_env.as_deref());
     let state = state_arc;
     let compile_start = std::time::Instant::now();
+    let request_started = std::time::SystemTime::now();
     let ParsedRequestArguments {
         sid,
         client_env,
@@ -979,6 +982,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
                 &artifact_stderr,
                 exit_code,
                 snap_clock,
+                request_started,
             )
             .await
             {
@@ -1021,7 +1025,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
                 (name == "ZCCACHE_DYLINT_CACHE_INPUT_HASH").then_some(value.as_str())
             })
         });
-        if let Some(response) = store_successful_compile(StoreOutcomeRequest {
+        let stored = match store_successful_compile(StoreOutcomeRequest {
             state_arc,
             sid: &sid,
             context_key: &shared_context_key,
@@ -1067,6 +1071,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
             },
             compiler_priority_decision,
             compile_start,
+            request_started,
             snap_clock,
             compiler_exec_ns,
             compiler_process_ns,
@@ -1085,9 +1090,12 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         })
         .await
         {
-            return response;
-        }
-        if let Some(guard) = coalesce_guard.as_mut() {
+            ControlFlow::Break(response) => return response,
+            ControlFlow::Continue(stored) => stored,
+        };
+        // soldr#5971: after a refused store there is nothing for a waiting
+        // request to replay, so it has to compile the current source itself.
+        if let Some(guard) = coalesce_guard.as_mut().filter(|_| stored) {
             guard.mark_published();
         }
     }
