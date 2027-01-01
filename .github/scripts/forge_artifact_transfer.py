@@ -35,7 +35,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, NamedTuple, TypedDict, cast
+from typing import Any, NamedTuple, Protocol, TypedDict, cast
 
 _SCRIPTS = Path(__file__).resolve().parent
 for _p in (_SCRIPTS, _SCRIPTS.parents[1] / "src"):
@@ -1592,8 +1592,12 @@ _RETRYABLE_R2_GET_STATUSES = frozenset({429, 500, 502, 503, 504})
 _DOWNLOAD_PLAIN_MAX_BACKOFF_SECS = 8.0
 
 
+class _UrlOpen(Protocol):
+    def __call__(self, url: str, /, *, timeout: float) -> http.client.HTTPResponse: ...
+
+
 def _download_plain_once(
-    url: str, dest_file: Path, urlopen: Callable[..., http.client.HTTPResponse]
+    url: str, dest_file: Path, urlopen: _UrlOpen
 ) -> DownloadResult:
     hasher = hashlib.sha256()
     total = 0
@@ -1618,7 +1622,7 @@ def _download_plain(
     *,
     max_attempts: int = 5,
     initial_backoff_s: float = 0.5,
-    urlopen: Callable[..., http.client.HTTPResponse] = urllib.request.urlopen,
+    urlopen: _UrlOpen = urllib.request.urlopen,
     wait: Callable[[float], None] = time.sleep,
 ) -> DownloadResult:
     attempts = max(1, max_attempts)

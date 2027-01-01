@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ssl
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import Callable
+from typing import Callable, NoReturn
 
 import pytest
 from conftest import load_script_module
@@ -360,6 +363,32 @@ def test_isolated_verifier_never_turns_no_answer_into_a_yes(
     assert "secret" not in err and "tok" not in err
     if hits == 3:
         assert "api.github.com" in err and "attempt=3/3" in err
+
+
+def _certificate_error() -> ssl.SSLCertVerificationError:
+    # OpenSSL fills in `reason` like this; it is a string, not an exception.
+    error = ssl.SSLCertVerificationError(1, "certificate verify failed")
+    error.reason = "CERTIFICATE_VERIFY_FAILED"
+    return error
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_isolated_verifier_tries_a_bad_certificate_once(
+    wrapped: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    error = _certificate_error()
+    timeouts: list[float] = []
+
+    def refuse(_request: urllib.request.Request, /, *, timeout: float) -> NoReturn:
+        timeouts.append(timeout)
+        raise urllib.error.URLError(error) if wrapped else error
+
+    network = verifier.ApiNetwork(
+        refuse, sleep=lambda _seconds: None, monotonic=lambda: 0.0
+    )
+    assert verifier.github_api_fetch(API, "t", network=network) == (0, {})
+    assert len(timeouts) == 1
+    assert "failed: SSLCertVerificationError attempt=1/3" in capsys.readouterr().err
 
 
 S3_URL = "https://s3.example/bucket/key"

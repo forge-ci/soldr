@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from email.message import Message
 from enum import Enum
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import Protocol, TypeVar, cast
 from urllib.parse import urlsplit
 
 ATTEMPTS = 3
@@ -101,11 +101,17 @@ class NetworkError(urllib.error.URLError):
         self.cause = cause
 
 
+class UrlOpen(Protocol):
+    def __call__(
+        self, url: str | urllib.request.Request, /, *, timeout: float
+    ) -> http.client.HTTPResponse: ...
+
+
 @dataclass(frozen=True)
 class Network:
     """What a read depends on. Tests pass their own."""
 
-    urlopen: Callable[..., http.client.HTTPResponse] = urllib.request.urlopen
+    urlopen: UrlOpen = urllib.request.urlopen
     sleep: Callable[[float], None] = time.sleep
     monotonic: Callable[[], float] = time.monotonic
 

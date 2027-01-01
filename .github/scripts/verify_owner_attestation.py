@@ -1344,6 +1344,12 @@ _API_FETCH_ATTEMPTS = 3
 _NO_ANSWER_STATUS = 0
 
 
+class _UrlOpen(Protocol):
+    def __call__(
+        self, request: urllib.request.Request, /, *, timeout: float
+    ) -> http.client.HTTPResponse: ...
+
+
 def _urlopen(
     request: urllib.request.Request, *, timeout: float
 ) -> http.client.HTTPResponse:
@@ -1356,7 +1362,7 @@ def _urlopen(
 class ApiNetwork:
     """What `github_api_fetch` depends on. Tests pass their own."""
 
-    urlopen: Callable[..., http.client.HTTPResponse] = _urlopen
+    urlopen: _UrlOpen = _urlopen
     sleep: Callable[[float], None] = time.sleep
     monotonic: Callable[[], float] = time.monotonic
 
@@ -1412,7 +1418,10 @@ def github_api_fetch(
             cause = f"HTTP {error.code}"
             again = error.code in (408, 429) or error.code >= 500
         except (OSError, http.client.HTTPException) as error:
-            reason: object = getattr(error, "reason", error)
+            # An `SSLError` has a `reason` too, but it is only a string.
+            reason: object = (
+                error.reason if isinstance(error, urllib.error.URLError) else error
+            )
             answer = (_NO_ANSWER_STATUS, _ClaimWireMap())
             cause = type(reason).__name__
             again = not isinstance(reason, ssl.SSLCertVerificationError)

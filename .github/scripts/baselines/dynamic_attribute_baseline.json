@@ -82,7 +82,7 @@
     "getattr": 2
   },
   ".github/scripts/verify_owner_attestation.py": {
-    "getattr": 39,
+    "getattr": 38,
     "hasattr": 2
   },
   "bench/dylint_perf.py": {
