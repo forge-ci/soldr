@@ -371,12 +371,6 @@
   "tests/test_smoke_release_artifacts.py": {
     "monkeypatch.setattr": 12
   },
-  "tests/test_source_wheel_shim_smoke.py": {
-    "mock.patch": 45
-  },
-  "tests/test_stage_release_binaries.py": {
-    "monkeypatch.setattr": 27
-  },
   "tests/test_target_run_add_target.py": {
     "monkeypatch.setattr": 1
   },

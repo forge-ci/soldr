@@ -60,6 +60,7 @@ import os
 import platform
 import shutil
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -208,11 +209,16 @@ _ARCH_ALIASES = {
 
 
 # stringly: edge
-def _is_linux_host() -> bool:
-    return sys.platform == "linux"
+def _current_sys_platform() -> str:
+    return sys.platform
 
 
-def target_is_host_native(target: str) -> bool:
+# stringly: edge
+def _is_linux(sys_platform: str) -> bool:
+    return sys_platform == "linux"
+
+
+def target_is_host_native(target: str, deps: StageDeps | None = None) -> bool:
     """Can the HOST's GNU binutils read an artifact built for ``target``?
 
     Only when the host is Linux, the target is a Linux (ELF) triple, and the
@@ -220,13 +226,14 @@ def target_is_host_native(target: str) -> bool:
     the trap this guards: the architecture matches and the object format does
     not, so an arch-only comparison would wrongly keep GNU `strip`.
     """
-    if not _is_linux_host() or "-linux-" not in target:
+    host = _resolve(deps)
+    if not _is_linux(host.sys_platform()) or "-linux-" not in target:
         return False
-    host_arch = _ARCH_ALIASES.get(platform.machine().lower())
+    host_arch = _ARCH_ALIASES.get(host.machine().lower())
     return host_arch is not None and target.split("-", 1)[0] == host_arch
 
 
-def _managed_llvm_search_dirs() -> list[Path]:
+def _managed_llvm_search_dirs(deps: StageDeps | None = None) -> list[Path]:
     """Directories that may hold soldr's managed `llvm-*` tools.
 
     Ordered cheapest/most-specific first. Every entry is a real place these
@@ -247,6 +254,7 @@ def _managed_llvm_search_dirs() -> list[Path]:
         because setup-soldr relocates it away from ``~/.rustup``.
     """
     dirs: list[Path] = []
+    host = _resolve(deps)
 
     explicit = _env.get(EnvKey.SOLDR_LLVM_DIR)
     if explicit:
@@ -256,7 +264,7 @@ def _managed_llvm_search_dirs() -> list[Path]:
     cache_dir = _env.get(EnvKey.SOLDR_CACHE_DIR)
     if cache_dir:
         soldr_roots.append(Path(cache_dir) / "bin")
-    soldr_roots.append(Path.home() / ".soldr" / "bin")
+    soldr_roots.append(host.home_dir() / ".soldr" / "bin")
     for root in soldr_roots:
         for pattern in (
             "llvm-*/bin",
@@ -266,19 +274,19 @@ def _managed_llvm_search_dirs() -> list[Path]:
             dirs.extend(sorted(root.glob(pattern)))
 
     rustup_home = _env.get(EnvKey.RUSTUP_HOME)
-    rustup_roots = [Path(rustup_home)] if rustup_home else [Path.home() / ".rustup"]
+    rustup_roots = [Path(rustup_home)] if rustup_home else [host.home_dir() / ".rustup"]
     for root in rustup_roots:
         dirs.extend(sorted(root.glob("toolchains/*/lib/rustlib/*/bin")))
 
     return dirs
 
 
-def find_llvm_tool(name: str) -> str | None:
+def find_llvm_tool(name: str, deps: StageDeps | None = None) -> str | None:
     """Locate one `llvm-*` tool on PATH, then in soldr's managed layouts."""
     found = shutil.which(name)
     if found:
         return found
-    for directory in _managed_llvm_search_dirs():
+    for directory in _managed_llvm_search_dirs(deps):
         candidate = directory / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
@@ -320,18 +328,23 @@ class Binutils:
     strip: str
 
 
-def select_binutils(target: str) -> Binutils:
+def select_binutils(target: str, deps: StageDeps | None = None) -> Binutils:
     """Choose the ``objcopy`` and ``strip`` tools able to process artifacts built for ``target``.
 
     Never returns a "skip" sentinel: a release that cannot carve symbols must
     say which tools it looked for and stop, not silently ship an unstripped
     binary with no sidecar.
     """
-    if target_is_host_native(target):
+    host = _resolve(deps)
+    if target_is_host_native(target, host):
         return Binutils(GNU_OBJCOPY, GNU_STRIP)
 
-    objcopy = find_llvm_tool(LLVM_OBJCOPY) or find_cross_gnu_tool(target, "objcopy")
-    strip_tool = find_llvm_tool(LLVM_STRIP) or find_cross_gnu_tool(target, "strip")
+    objcopy = find_llvm_tool(LLVM_OBJCOPY, host) or find_cross_gnu_tool(
+        target, "objcopy"
+    )
+    strip_tool = find_llvm_tool(LLVM_STRIP, host) or find_cross_gnu_tool(
+        target, "strip"
+    )
     if objcopy and strip_tool:
         return Binutils(objcopy, strip_tool)
 
@@ -341,16 +354,36 @@ def select_binutils(target: str) -> Binutils:
         if not found
     ]
     searched = (
-        "\n".join(f"  {path}" for path in _managed_llvm_search_dirs()) or "  (none)"
+        "\n".join(f"  {path}" for path in _managed_llvm_search_dirs(host)) or "  (none)"
     )
     raise StagingError(
-        f"{target} is not native to this {sys.platform}/{platform.machine()} host, so "
+        f"{target} is not native to this {host.sys_platform()}/{host.machine()} host, so "
         f"the host GNU binutils cannot read the artifact it just built; no "
         f"cross-capable {' or '.join(missing)} was found.\n"
         f"Install the rustup llvm-tools component, set SOLDR_LLVM_DIR, or pass "
         f"--objcopy/--strip-tool/--darwin-strip explicitly.\n"
         f"Searched PATH plus:\n{searched}"
     )
+
+
+@dataclass(frozen=True)
+class StageDeps:
+    """What the binutils and strip steps read from outside their arguments.
+
+    Every field defaults to the real thing, so production callers pass nothing.
+    A test passes a typed fake for the field it needs instead of patching
+    ``sys.platform``, ``platform.machine``, ``Path.home`` or a module function.
+    """
+
+    sys_platform: Callable[[], str] = _current_sys_platform
+    machine: Callable[[], str] = platform.machine
+    home_dir: Callable[[], Path] = Path.home
+    make_host_client: Callable[[], AsyncBinaryHostClient] = _make_binary_host_client
+    select_binutils: Callable[[str, StageDeps], Binutils] = select_binutils
+
+
+def _resolve(deps: StageDeps | None) -> StageDeps:
+    return StageDeps() if deps is None else deps
 
 
 async def _strip_elf_binary_with_debuglink_async(
@@ -372,7 +405,12 @@ async def _strip_elf_binary_with_debuglink_async(
 
 
 def strip_elf_binary_with_debuglink(
-    binary: Path, debug_dest: Path, *, objcopy: str, strip_tool: str
+    binary: Path,
+    debug_dest: Path,
+    *,
+    objcopy: str,
+    strip_tool: str,
+    deps: StageDeps | None = None,
 ) -> None:
     """Post-link symbol carve-out for one ELF binary (soldr#3038).
 
@@ -397,7 +435,7 @@ def strip_elf_binary_with_debuglink(
     """
     asyncio.run(
         _strip_elf_binary_with_debuglink_async(
-            _make_binary_host_client(),
+            _resolve(deps).make_host_client(),
             binary,
             debug_dest,
             objcopy=objcopy,
@@ -489,6 +527,7 @@ def stage_debug_symbols(  # noqa: C901
     objcopy: str | None = None,
     strip_tool: str | None = None,
     darwin_strip: str | None = None,
+    deps: StageDeps | None = None,
 ) -> list[Path]:
     """Carve debug symbols out of the ALREADY-STAGED binaries in
     ``package_dir`` into their own directory, SEPARATE from ``package_dir``
@@ -519,6 +558,7 @@ def stage_debug_symbols(  # noqa: C901
     suffix = binary_suffix(target)
     overrides = {"objcopy": objcopy, "strip": strip_tool, "darwin_strip": darwin_strip}
     resolved: dict[str, str] = {}
+    host = _resolve(deps)
 
     def tool(kind: str) -> str:
         """Resolve one tool: explicit override wins, else auto-select once.
@@ -533,7 +573,7 @@ def stage_debug_symbols(  # noqa: C901
         if explicit is not None:
             return explicit
         if not resolved:
-            selected = select_binutils(target)
+            selected = host.select_binutils(target, host)
             selected_objcopy, selected_strip = selected.objcopy, selected.strip
             resolved.update(
                 objcopy=selected_objcopy,
@@ -542,7 +582,7 @@ def stage_debug_symbols(  # noqa: C901
             )
             print(
                 f"selected binutils for {target} (host "
-                f"{sys.platform}/{platform.machine()}): "
+                f"{host.sys_platform()}/{host.machine()}): "
                 f"objcopy={selected_objcopy!r} strip={selected_strip!r}"
             )
         return resolved[kind]
@@ -559,7 +599,7 @@ def stage_debug_symbols(  # noqa: C901
         elf_objcopy = tool("objcopy")
         elf_strip = tool("strip")
         strip_elf_binary_with_debuglink(
-            binary, debug_dest, objcopy=elf_objcopy, strip_tool=elf_strip
+            binary, debug_dest, objcopy=elf_objcopy, strip_tool=elf_strip, deps=host
         )
         staged.append(debug_dest)
         print(
@@ -600,7 +640,7 @@ def stage_debug_symbols(  # noqa: C901
             if binary.is_file():
                 try:
                     asyncio.run(
-                        _make_binary_host_client().strip_binary(
+                        host.make_host_client().strip_binary(
                             StripToolPath(tool("darwin_strip")),
                             binary,
                             StripMode.LOCAL_SYMBOLS,

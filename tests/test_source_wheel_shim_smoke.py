@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from unittest import mock
+from typing import TYPE_CHECKING
 
 import pytest
 from conftest import fake_tool_transport, load_script_module, workflow_step
@@ -14,9 +16,12 @@ from conftest import fake_tool_transport, load_script_module, workflow_step
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-MODULE = load_script_module(
-    SCRIPTS / "source_wheel_shim_smoke.py", "source_wheel_shim_smoke_5450"
-)
+if TYPE_CHECKING:
+    import source_wheel_shim_smoke as MODULE
+else:
+    MODULE = load_script_module(
+        SCRIPTS / "source_wheel_shim_smoke.py", "source_wheel_shim_smoke_5450"
+    )
 
 _FAKE_GH_TOKEN = "ghp_0123456789abcdef0123456789abcdef0123"
 _FAKE_PAT = "github_pat_11AAAAAA_0123456789abcdefghijklmnopqrstuvwxyz"
@@ -84,6 +89,50 @@ def _seed_private_cache(cache_dir: Path) -> None:
     (obj_dir / "cached-object.o").write_bytes(b"Y" * 4096)
 
 
+def _first_path_cargo(_name: str, search_path: str) -> str | None:
+    """Resolve `cargo` to the first PATH entry, as the real shim does."""
+    return str(Path(search_path.split(os.pathsep)[0]) / "cargo.exe")
+
+
+class _CleanupFailsClient:
+    """A soldr client whose every daemon and broker call fails with OSError."""
+
+    async def daemon(self, *_args: object, **_kwargs: object) -> object:
+        raise OSError("cleanup boom")
+
+    async def broker(self, *_args: object, **_kwargs: object) -> object:
+        raise OSError("cleanup boom")
+
+
+def _cleanup_fails(_soldr: Path) -> MODULE.SoldrStopClient:
+    return _CleanupFailsClient()
+
+
+def windows_host(
+    *,
+    run_command: MODULE.RunCommand,
+    shims_path: MODULE.ShimsPathResolver,
+    broker_log: Path,
+    make_soldr_client: Callable[[Path], MODULE.SoldrStopClient] | None = None,
+) -> MODULE.SmokeDeps:
+    """A typed Windows host with free-threaded CPython and canned subprocesses.
+
+    Cleanup uses the real soldr client unless a test supplies its own factory.
+    """
+    real = MODULE.SmokeDeps()
+    return MODULE.SmokeDeps(
+        is_windows=lambda: True,
+        config_var=lambda _name: 1,
+        run_command=run_command,
+        shims_path=shims_path,
+        find_on_path=_first_path_cargo,
+        default_broker_log=lambda: broker_log,
+        make_soldr_client=real.make_soldr_client
+        if make_soldr_client is None
+        else make_soldr_client,
+    )
+
+
 def test_timeout_rescues_bounded_redacted_daemon_logs_and_preserves_exit_classification(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -136,42 +185,32 @@ def test_timeout_rescues_bounded_redacted_daemon_logs_and_preserves_exit_classif
     fake_tool_transport(
         monkeypatch, "soldr", lambda plan: fake_subprocess_run(list(plan.argv))
     )
-    with (
-        mock.patch.object(MODULE, "_is_windows_host", return_value=True),
-        mock.patch.object(MODULE.sysconfig, "get_config_var", return_value=1),
-        mock.patch.object(MODULE, "run", side_effect=fake_run),
-        mock.patch.object(MODULE, "shims_path", side_effect=fake_shims_path),
-        mock.patch.object(
-            MODULE.shutil,
-            "which",
-            side_effect=lambda _cmd, path: str(
-                Path(path.split(MODULE.os.pathsep)[0]) / "cargo.exe"
-            ),
-        ),
-        mock.patch.object(
-            MODULE, "default_broker_spawn_log", return_value=fixture.broker_log
-        ),
-    ):
-        with pytest.raises(subprocess.TimeoutExpired) as exc_info:
-            MODULE.main(
-                [
-                    "--wheel",
-                    str(fixture.wheel_path),
-                    "--source",
-                    str(fixture.source_dir),
-                    "--timeout",
-                    "123",
-                    "--require-free-threaded",
-                    "--log-dir",
-                    str(fixture.log_dir),
-                    "--artifact-name",
-                    "source-wheel-shim-soldr-logs-windows-x64",
-                    "--target",
-                    "x86_64-pc-windows-msvc",
-                    "--max-file-bytes",
-                    "2048",
-                ]
-            )
+    deps = windows_host(
+        run_command=fake_run,
+        shims_path=fake_shims_path,
+        broker_log=fixture.broker_log,
+    )
+    with pytest.raises(subprocess.TimeoutExpired) as exc_info:
+        MODULE.main(
+            [
+                "--wheel",
+                str(fixture.wheel_path),
+                "--source",
+                str(fixture.source_dir),
+                "--timeout",
+                "123",
+                "--require-free-threaded",
+                "--log-dir",
+                str(fixture.log_dir),
+                "--artifact-name",
+                "source-wheel-shim-soldr-logs-windows-x64",
+                "--target",
+                "x86_64-pc-windows-msvc",
+                "--max-file-bytes",
+                "2048",
+            ],
+            deps=deps,
+        )
 
     # Original exit classification preserved after temp-dir teardown.
     assert exc_info.value.timeout == 123
@@ -263,44 +302,34 @@ def test_cleanup_and_rescue_errors_never_replace_primary_failure(
     blocked_log_dir = tmp_path / "blocked-log-dir"
     blocked_log_dir.write_text("not a directory", encoding="utf-8")
 
-    with (
-        mock.patch.object(MODULE, "_is_windows_host", return_value=True),
-        mock.patch.object(MODULE.sysconfig, "get_config_var", return_value=1),
-        mock.patch.object(MODULE, "run", side_effect=fake_run),
-        mock.patch.object(MODULE, "shims_path", side_effect=fake_shims_path),
-        mock.patch.object(
-            MODULE.shutil,
-            "which",
-            side_effect=lambda _cmd, path: str(
-                Path(path.split(MODULE.os.pathsep)[0]) / "cargo.exe"
-            ),
-        ),
-        mock.patch.object(
-            MODULE.subprocess, "run", side_effect=OSError("cleanup boom")
-        ),
-        mock.patch.object(
-            MODULE,
-            "default_broker_spawn_log",
-            return_value=tmp_path / "missing-broker.log",
-        ),
-    ):
-        with pytest.raises(subprocess.CalledProcessError) as exc_info:
-            MODULE.main(
-                [
-                    "--wheel",
-                    str(fixture.wheel_path),
-                    "--source",
-                    str(fixture.source_dir),
-                    "--log-dir",
-                    str(blocked_log_dir),
-                    "--artifact-name",
-                    "source-wheel-shim-soldr-logs-windows-x64",
-                ]
-            )
+    deps = windows_host(
+        run_command=fake_run,
+        shims_path=fake_shims_path,
+        broker_log=tmp_path / "missing-broker.log",
+        make_soldr_client=_cleanup_fails,
+    )
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        MODULE.main(
+            [
+                "--wheel",
+                str(fixture.wheel_path),
+                "--source",
+                str(fixture.source_dir),
+                "--log-dir",
+                str(blocked_log_dir),
+                "--artifact-name",
+                "source-wheel-shim-soldr-logs-windows-x64",
+            ],
+            deps=deps,
+        )
 
+    # The original failure reaches the caller, not the cleanup's OSError.
     assert exc_info.value is primary
     assert exc_info.value.returncode == 42
     stderr = capsys.readouterr().err
+    # Both cleanup stops ran against the failing client and were reported.
+    assert "best-effort `soldr daemon stop` failed: cleanup boom" in stderr
+    assert "best-effort `soldr broker stop` failed: cleanup boom" in stderr
     assert "exited 42" in stderr
     assert "source-wheel-shim-soldr-logs-windows-x64" in stderr
 
@@ -336,36 +365,23 @@ def test_missing_artifact_and_missing_logs_handled_cleanly_on_failure(
         (shim_dir / "cargo.exe").write_bytes(b"")
         return shim_dir
 
-    with (
-        mock.patch.object(MODULE, "_is_windows_host", return_value=True),
-        mock.patch.object(MODULE.sysconfig, "get_config_var", return_value=1),
-        mock.patch.object(MODULE, "run", side_effect=fake_run),
-        mock.patch.object(MODULE, "shims_path", side_effect=fake_shims_path),
-        mock.patch.object(
-            MODULE.shutil,
-            "which",
-            side_effect=lambda _cmd, path: str(
-                Path(path.split(MODULE.os.pathsep)[0]) / "cargo.exe"
-            ),
-        ),
-        mock.patch.object(
-            MODULE.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
-        ),
-        mock.patch.object(
-            MODULE, "default_broker_spawn_log", return_value=tmp_path / "no-broker.log"
-        ),
-    ):
-        with pytest.raises(subprocess.CalledProcessError) as exc_info:
-            MODULE.main(
-                [
-                    "--wheel",
-                    str(fixture.wheel_path),
-                    "--source",
-                    str(fixture.source_dir),
-                    "--log-dir",
-                    str(fixture.log_dir),
-                ]
-            )
+    deps = windows_host(
+        run_command=fake_run,
+        shims_path=fake_shims_path,
+        broker_log=tmp_path / "no-broker.log",
+    )
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        MODULE.main(
+            [
+                "--wheel",
+                str(fixture.wheel_path),
+                "--source",
+                str(fixture.source_dir),
+                "--log-dir",
+                str(fixture.log_dir),
+            ],
+            deps=deps,
+        )
 
     assert exc_info.value.returncode == 1
     manifest = json.loads(
@@ -409,37 +425,24 @@ def test_success_path_returns_zero_without_error_annotation(
         (shim_dir / "cargo.exe").write_bytes(b"")
         return shim_dir
 
-    with (
-        mock.patch.object(MODULE, "_is_windows_host", return_value=True),
-        mock.patch.object(MODULE.sysconfig, "get_config_var", return_value=1),
-        mock.patch.object(MODULE, "run", side_effect=fake_run),
-        mock.patch.object(MODULE, "shims_path", side_effect=fake_shims_path),
-        mock.patch.object(
-            MODULE.shutil,
-            "which",
-            side_effect=lambda _cmd, path: str(
-                Path(path.split(MODULE.os.pathsep)[0]) / "cargo.exe"
-            ),
-        ),
-        mock.patch.object(
-            MODULE.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
-        ),
-        mock.patch.object(
-            MODULE, "default_broker_spawn_log", return_value=tmp_path / "no-broker.log"
-        ),
-    ):
-        rc = MODULE.main(
-            [
-                "--wheel",
-                str(fixture.wheel_path),
-                "--source",
-                str(fixture.source_dir),
-                "--log-dir",
-                str(fixture.log_dir),
-                "--artifact-name",
-                "source-wheel-shim-soldr-logs-windows-x64",
-            ]
-        )
+    deps = windows_host(
+        run_command=fake_run,
+        shims_path=fake_shims_path,
+        broker_log=tmp_path / "no-broker.log",
+    )
+    rc = MODULE.main(
+        [
+            "--wheel",
+            str(fixture.wheel_path),
+            "--source",
+            str(fixture.source_dir),
+            "--log-dir",
+            str(fixture.log_dir),
+            "--artifact-name",
+            "source-wheel-shim-soldr-logs-windows-x64",
+        ],
+        deps=deps,
+    )
 
     assert rc == 0
     captured = capsys.readouterr()
@@ -536,40 +539,23 @@ def test_unconfigured_log_dir_and_total_cap_bounds(
         (shim_dir / "cargo.exe").write_bytes(b"")
         return shim_dir
 
-    with (
-        mock.patch.object(MODULE, "_is_windows_host", return_value=True),
-        mock.patch.object(MODULE.sysconfig, "get_config_var", return_value=1),
-        mock.patch.object(MODULE, "run", side_effect=fake_run),
-        mock.patch.object(MODULE, "shims_path", side_effect=fake_shims_path),
-        mock.patch.object(
-            MODULE.shutil,
-            "which",
-            side_effect=lambda _cmd, path: str(
-                Path(path.split(MODULE.os.pathsep)[0]) / "cargo.exe"
-            ),
-        ),
-        mock.patch.object(
-            MODULE.subprocess,
-            "run",
-            return_value=subprocess.CompletedProcess([], 0),
-        ),
-        mock.patch.object(
-            MODULE,
-            "default_broker_spawn_log",
-            return_value=tmp_path / "no-broker.log",
-        ),
-    ):
-        with pytest.raises(subprocess.TimeoutExpired):
-            MODULE.main(
-                [
-                    "--wheel",
-                    str(fixture.wheel_path),
-                    "--source",
-                    str(fixture.source_dir),
-                    "--timeout",
-                    "77",
-                ]
-            )
+    deps = windows_host(
+        run_command=fake_run,
+        shims_path=fake_shims_path,
+        broker_log=tmp_path / "no-broker.log",
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        MODULE.main(
+            [
+                "--wheel",
+                str(fixture.wheel_path),
+                "--source",
+                str(fixture.source_dir),
+                "--timeout",
+                "77",
+            ],
+            deps=deps,
+        )
 
     stderr = capsys.readouterr().err
     assert "unconfigured" in stderr
@@ -652,16 +638,12 @@ def test_pre_wheel_shims_failure_rescues_logs_and_writes_step_summary(
     fake_tool_transport(
         monkeypatch, "soldr", lambda plan: fake_subprocess_run(list(plan.argv))
     )
-    with (
-        MODULE._env.patch({MODULE.EnvKey.GITHUB_STEP_SUMMARY: str(summary_path)}),
-        mock.patch.object(MODULE, "_is_windows_host", return_value=True),
-        mock.patch.object(MODULE.sysconfig, "get_config_var", return_value=1),
-        mock.patch.object(MODULE, "run", side_effect=fake_run),
-        mock.patch.object(MODULE, "shims_path", side_effect=failing_shims_path),
-        mock.patch.object(
-            MODULE, "default_broker_spawn_log", return_value=fixture.broker_log
-        ),
-    ):
+    deps = windows_host(
+        run_command=fake_run,
+        shims_path=failing_shims_path,
+        broker_log=fixture.broker_log,
+    )
+    with MODULE._env.patch({MODULE.EnvKey.GITHUB_STEP_SUMMARY: str(summary_path)}):
         with pytest.raises(subprocess.CalledProcessError):
             MODULE.main(
                 [
@@ -673,7 +655,8 @@ def test_pre_wheel_shims_failure_rescues_logs_and_writes_step_summary(
                     str(fixture.log_dir),
                     "--artifact-name",
                     "source-wheel-shim-soldr-logs-win",
-                ]
+                ],
+                deps=deps,
             )
 
     stderr = capsys.readouterr().err
@@ -716,19 +699,12 @@ def test_pre_wheel_oserror_rescues_logs_and_emits_diagnostics(
         _seed_private_cache(Path(env["SOLDR_CACHE_DIR"]))
         raise OSError("Access is denied spawning soldr.exe")
 
-    with (
-        MODULE._env.patch({}, remove=(MODULE.EnvKey.GITHUB_STEP_SUMMARY,)),
-        mock.patch.object(MODULE, "_is_windows_host", return_value=True),
-        mock.patch.object(MODULE.sysconfig, "get_config_var", return_value=1),
-        mock.patch.object(MODULE, "run", side_effect=fake_run),
-        mock.patch.object(MODULE, "shims_path", side_effect=oserror_shims_path),
-        mock.patch.object(
-            MODULE.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
-        ),
-        mock.patch.object(
-            MODULE, "default_broker_spawn_log", return_value=fixture.broker_log
-        ),
-    ):
+    deps = windows_host(
+        run_command=fake_run,
+        shims_path=oserror_shims_path,
+        broker_log=fixture.broker_log,
+    )
+    with MODULE._env.patch({}, remove=(MODULE.EnvKey.GITHUB_STEP_SUMMARY,)):
         with pytest.raises(OSError):
             MODULE.main(
                 [
@@ -738,7 +714,8 @@ def test_pre_wheel_oserror_rescues_logs_and_emits_diagnostics(
                     str(fixture.source_dir),
                     "--log-dir",
                     str(fixture.log_dir),
-                ]
+                ],
+                deps=deps,
             )
 
     stderr = capsys.readouterr().err
