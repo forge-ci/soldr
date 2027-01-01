@@ -311,6 +311,46 @@ fn try_lock_reports_busy_with_the_holder_and_does_not_run() {
     .unwrap();
 }
 
+/// soldr#4839 follow-up: shared work learns that a mutation waits for it, and
+/// every waiter is announced, not only the first.
+#[test]
+fn shared_work_sees_every_waiting_mutation() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let home = temp.path();
+    let probe = MutationWaitProbe::new(home);
+    assert!(!probe.is_waiting());
+    for _round in 0..2 {
+        let waiters = try_with_rustup_home_shared_lock(home, || {
+            let waiters: Vec<_> = (0..2)
+                .map(|_| {
+                    let home = home.to_path_buf();
+                    std::thread::spawn(move || lock(&home, policy(60_000), |_guard| Ok(())))
+                })
+                .collect();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !probe.is_waiting() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the waiter never announced itself"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            waiters
+        })
+        .unwrap();
+        for waiter in waiters {
+            waiter.join().unwrap().unwrap();
+        }
+        assert!(!probe.is_waiting(), "the announcement outlived the wait");
+    }
+    // The install that holds the home never yields to the ones behind it.
+    lock(home, policy(60_000), |_guard| {
+        assert!(MutationWaitProbe::new(home).waiting_file.is_none());
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn shared_holds_coexist_and_yield_to_a_mutation() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();

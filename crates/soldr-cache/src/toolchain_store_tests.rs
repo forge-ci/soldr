@@ -66,9 +66,9 @@ fn already_linked_files_skip_hashing_via_inode_precheck() {
     let has_inode_identity = inode_key(&std::fs::metadata(&rustc_path).unwrap()).is_some();
 
     let mut hash_calls = 0u64;
-    let first = link_rustup_home_with_hasher(&store, &home, |file| {
+    let first = link_rustup_home_with_hasher(&store, &home, |file, interrupted| {
         hash_calls += 1;
-        hash_file(file)
+        hash_file(file, interrupted)
     });
     assert_eq!(first.files, 2);
     assert_eq!(first.new_objects, 2);
@@ -77,9 +77,9 @@ fn already_linked_files_skip_hashing_via_inode_precheck() {
     // Re-running on an already-linked home must skip BLAKE3 hashing for
     // every file whose inode is already in the store.
     hash_calls = 0;
-    let second = link_rustup_home_with_hasher(&store, &home, |file| {
+    let second = link_rustup_home_with_hasher(&store, &home, |file, interrupted| {
         hash_calls += 1;
-        hash_file(file)
+        hash_file(file, interrupted)
     });
     assert_eq!(second.files, 2);
     assert_eq!(second.new_objects, 0);
@@ -100,9 +100,9 @@ fn already_linked_files_skip_hashing_via_inode_precheck() {
     write(&tc2.join("lib/libcore.rlib"), b"core-payload");
 
     hash_calls = 0;
-    let third = link_rustup_home_with_hasher(&store, &home, |file| {
+    let third = link_rustup_home_with_hasher(&store, &home, |file, interrupted| {
         hash_calls += 1;
-        hash_file(file)
+        hash_file(file, interrupted)
     });
     assert_eq!(third.files, 4);
     assert_eq!(third.deduplicated_files, 1);
@@ -117,9 +117,9 @@ fn already_linked_files_skip_hashing_via_inode_precheck() {
 
     // A fourth pass across both toolchains hashes nothing at all.
     hash_calls = 0;
-    let fourth = link_rustup_home_with_hasher(&store, &home, |file| {
+    let fourth = link_rustup_home_with_hasher(&store, &home, |file, interrupted| {
         hash_calls += 1;
-        hash_file(file)
+        hash_file(file, interrupted)
     });
     assert_eq!(fourth.files, 4);
     assert_eq!(fourth.deduplicated_files, 0);
@@ -216,9 +216,9 @@ fn link_rustup_home_until_stops_immediately_when_cancelled() {
     let (stats, completed) = link_rustup_home_with_hasher_until(
         &store,
         &home,
-        |file| {
+        |file, interrupted| {
             hashed += 1;
-            hash_file(file)
+            hash_file(file, interrupted)
         },
         &|| true,
     );
@@ -238,10 +238,11 @@ fn link_toolchain_dir_aborts_remaining_files_on_cross_device_error() {
 
     let mut hashed = 0usize;
     let mut known_inodes = HashSet::new();
-    let mut failing_hasher = |_file: &Path| -> io::Result<String> {
-        hashed += 1;
-        Err(io::Error::from(io::ErrorKind::CrossesDevices))
-    };
+    let mut failing_hasher =
+        |_file: &Path, _interrupted: &dyn Fn() -> bool| -> io::Result<String> {
+            hashed += 1;
+            Err(io::Error::from(io::ErrorKind::CrossesDevices))
+        };
     let (stats, completed) = link_toolchain_dir_with_inodes(
         &store,
         &tc,
@@ -292,6 +293,64 @@ fn linking_skips_a_home_whose_lock_is_held_by_a_mutation() {
     let linked = link_rustup_home(&store, &home);
     assert_eq!(linked.busy_toolchains, 0);
     assert_eq!(linked.new_objects, 1);
+}
+
+/// A build that needs the rustup home must not wait until every toolchain is
+/// hashed: the walk stops inside the file it is reading, the build gets the
+/// lock, and a later pass links the rest.
+#[test]
+fn linking_lets_a_waiting_mutation_in_before_the_file_is_hashed() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = root.path().join("store");
+    let home = root.path().join("rustup");
+    let toolchain = home.join("toolchains/1.98.1");
+    let chunk = usize::try_from(HASH_CHUNK_BYTES).unwrap();
+    for name in ["a", "b", "c"] {
+        write(
+            &toolchain.join("bin").join(name),
+            &name.repeat(3 * chunk).into_bytes(),
+        );
+    }
+
+    let mut waiter = None;
+    let mut started = 0usize;
+    let (stats, completed) = link_rustup_home_with_hasher_until(
+        &store,
+        &home,
+        |file, interrupted| {
+            started += 1;
+            if waiter.is_none() {
+                let home = home.clone();
+                waiter = Some(std::thread::spawn(move || {
+                    crate::core::rustup_home_lock::with_rustup_home_lock(
+                        &home,
+                        "prepare toolchain",
+                        |_guard| Ok::<(), crate::core::SoldrError>(()),
+                    )
+                }));
+                let probe = MutationWaitProbe::new(file.ancestors().nth(4).unwrap());
+                let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                while !probe.is_waiting() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "no mutation announced"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            hash_file(file, interrupted)
+        },
+        &|| false,
+    );
+    waiter.unwrap().join().unwrap().unwrap();
+    assert!(completed, "only a caller's stop ends the whole pass");
+    assert_eq!(started, 1, "the walk went on while a mutation was waiting");
+    assert_eq!(stats.new_objects, 0);
+    assert_eq!(stats.busy_toolchains, 1);
+
+    let later = link_rustup_home(&store, &home);
+    assert_eq!(later.busy_toolchains, 0);
+    assert_eq!(later.new_objects, 3);
 }
 
 /// soldr#4848: rustup rewrites its records under `lib/rustlib/` through the

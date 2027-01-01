@@ -15,6 +15,11 @@
 //! the install makes progress. A waiter announces the holder periodically and
 //! fails loudly once the heartbeat is older than the stall timeout. A
 //! progressing install is never cut off, and there is no unlocked fallback.
+//!
+//! Background work that only reads or relinks a home takes the lock shared,
+//! and a shared hold can last as long as hashing a whole toolchain. Mutations
+//! come first: while one waits it holds [`WAITING_FILE`] locked, and shared
+//! work asks [`MutationWaitProbe`] often and lets go as soon as it is.
 
 use super::WritableRustupHome;
 use soldr_platform::sync::Mutex;
@@ -30,6 +35,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const RUSTUP_HOME_LOCK_FILE: &str = ".soldr-rustup-home.lock";
 /// Holder identity and heartbeat (mtime), beside the lock file.
 const HOLDER_FILE: &str = ".soldr-rustup-home.holder";
+/// Locked by a waiting mutation, so shared holders know to let go. A lock
+/// rather than a marker: the kernel drops it if the waiter dies.
+const WAITING_FILE: &str = ".soldr-rustup-home.waiting";
+/// How long a waiter that could not announce itself yet waits for the home
+/// lock before it tries to announce again.
+const ANNOUNCE_RETRY: Duration = Duration::from_millis(500);
 /// Minimum spacing between heartbeat writes from the installer watchdog.
 const BEAT_MIN_INTERVAL_SECS: u64 = 5;
 
@@ -214,6 +225,84 @@ pub fn try_with_rustup_home_shared_lock<T>(
     Ok(operation())
 }
 
+/// Tells shared work on a home that a mutation is waiting for it to let go.
+pub struct MutationWaitProbe {
+    /// `None` when this thread holds the home exclusively: it is the install
+    /// that others wait for, and finishes its own work.
+    waiting_file: Option<PathBuf>,
+}
+
+impl MutationWaitProbe {
+    /// A probe for `home`. Nothing is created.
+    pub fn new(home: &Path) -> Self {
+        let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+        let exclusive = HELD_ON_THREAD.with(|held| held.borrow().contains(&home));
+        Self {
+            waiting_file: (!exclusive).then(|| home.join(WAITING_FILE)),
+        }
+    }
+
+    /// Whether a mutation is waiting now. Cheap: one open and one lock attempt.
+    pub fn is_waiting(&self) -> bool {
+        // Probes lock shared, so two of them never mistake each other for a waiter.
+        self.waiting_file
+            .as_ref()
+            .and_then(|path| File::open(path).ok())
+            .is_some_and(|file| kernal_api::platform::fs::try_lock_shared(&file).is_err())
+    }
+}
+
+/// A waiter's hold on [`WAITING_FILE`]. Best effort: without it the waiter
+/// still gets the lock, only later.
+struct WaitAnnouncement {
+    file: Option<File>,
+    announced: bool,
+}
+
+impl WaitAnnouncement {
+    fn new(waiting_path: &Path) -> Self {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(waiting_path)
+            .ok();
+        Self {
+            file,
+            announced: false,
+        }
+    }
+
+    /// Wait for the home lock for at most `bound`, announcing the wait. Another
+    /// waiter may hold the announcement, so a failed attempt is repeated.
+    fn lock_exclusive_for(&mut self, lock: &File, bound: Duration) -> io::Result<()> {
+        let deadline = Instant::now() + bound;
+        loop {
+            if let Some(file) = self.file.as_ref().filter(|_| !self.announced) {
+                self.announced = kernal_api::fs_try_lock_exclusive(file).is_ok();
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let slice = if self.announced || self.file.is_none() {
+                left
+            } else {
+                left.min(ANNOUNCE_RETRY)
+            };
+            match crate::platform::wait::lock_exclusive_for(lock, slice) {
+                Err(error) if error.kind() == io::ErrorKind::TimedOut && slice < left => {}
+                result => return result,
+            }
+        }
+    }
+}
+
+impl Drop for WaitAnnouncement {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.as_ref().filter(|_| self.announced) {
+            let _ = kernal_api::fs_unlock(file);
+        }
+    }
+}
+
 fn lock_and_run<T, E, F>(
     home: &Path,
     what: &str,
@@ -295,10 +384,14 @@ fn acquire(
     what: &str,
     policy: RustupHomeLockPolicy,
 ) -> Result<(), RustupHomeLockError> {
+    if kernal_api::fs_try_lock_exclusive(file).is_ok() {
+        return Ok(());
+    }
+    let mut announcement = WaitAnnouncement::new(&lock_path.with_file_name(WAITING_FILE));
     let started = Instant::now();
     let mut last_activity = started;
     loop {
-        match crate::platform::wait::lock_exclusive_for(file, policy.announce) {
+        match announcement.lock_exclusive_for(file, policy.announce) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
             Err(source) => {

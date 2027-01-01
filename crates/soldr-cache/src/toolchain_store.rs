@@ -39,11 +39,12 @@
 
 use serde::Serialize;
 use std::collections::HashSet;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use crate::core::rustup_home_lock::MutationWaitProbe;
 use crate::core::SoldrPaths;
 use crate::platform::fs::volume::VolumeKind;
 
@@ -54,6 +55,9 @@ static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Stamps newer than this are not rewritten, so recording use on every
 /// cargo invocation costs a `stat`, not a write.
 const USE_STAMP_REFRESH: Duration = Duration::from_secs(60 * 60);
+
+/// Bytes hashed between two checks for an interruption.
+const HASH_CHUNK_BYTES: u64 = 1024 * 1024;
 
 /// `(dev, index)` pair identifying a filesystem inode independently of its
 /// current hardlink count (which changes as new links are created).
@@ -77,8 +81,9 @@ pub struct LinkStats {
     pub new_objects: u64,
     /// Files that could not be linked (another filesystem, a file in use).
     pub skipped_files: u64,
-    /// Toolchain directories left untouched because a rustup mutation held
-    /// their home's lock (soldr#4839). They are linked on a later pass.
+    /// Toolchain directories left untouched, or left unfinished, because a
+    /// rustup mutation held their home's lock (soldr#4839) or was waiting for
+    /// it. They are linked on a later pass.
     pub busy_toolchains: u64,
     /// rustup record files that shared an inode with another home and were
     /// given a private copy again (soldr#4848).
@@ -121,7 +126,7 @@ pub fn link_rustup_home_until(
 
 fn link_rustup_home_with_hasher<F>(store: &Path, rustup_home: &Path, hasher: F) -> LinkStats
 where
-    F: FnMut(&Path) -> io::Result<String>,
+    F: FnMut(&Path, &dyn Fn() -> bool) -> io::Result<String>,
 {
     link_rustup_home_with_hasher_until(store, rustup_home, hasher, &|| false).0
 }
@@ -133,7 +138,7 @@ fn link_rustup_home_with_hasher_until<F>(
     should_stop: &dyn Fn() -> bool,
 ) -> (LinkStats, bool)
 where
-    F: FnMut(&Path) -> io::Result<String>,
+    F: FnMut(&Path, &dyn Fn() -> bool) -> io::Result<String>,
 {
     let mut stats = LinkStats::default();
     if should_stop() {
@@ -277,7 +282,7 @@ fn link_toolchain_dir_with_inodes<F>(
     should_stop: &dyn Fn() -> bool,
 ) -> (LinkStats, bool)
 where
-    F: FnMut(&Path) -> io::Result<String>,
+    F: FnMut(&Path, &dyn Fn() -> bool) -> io::Result<String>,
 {
     let mut stats = LinkStats::default();
     // Never follow symlinked toolchain dirs (`rustup toolchain link` or mounted
@@ -304,10 +309,15 @@ where
         .filter(|parent| parent.file_name().is_some_and(|name| name == "toolchains"))
         .and_then(Path::parent);
     let Some(home) = home else {
-        return walk_toolchain_dir(store, source, known_inodes, hasher, should_stop);
+        return walk_toolchain_dir(store, source, known_inodes, hasher, should_stop, &|| false);
     };
+    // Hashing a toolchain reads over a gigabyte. A build that needs the home
+    // must not wait for that, so the walk lets go when one is waiting.
+    let probe = MutationWaitProbe::new(home);
     let walked = crate::core::rustup_home_lock::try_with_rustup_home_shared_lock(home, || {
-        walk_toolchain_dir(store, source, known_inodes, hasher, should_stop)
+        walk_toolchain_dir(store, source, known_inodes, hasher, should_stop, &|| {
+            probe.is_waiting()
+        })
     });
     match walked {
         Ok(result) => result,
@@ -328,11 +338,13 @@ fn walk_toolchain_dir<F>(
     known_inodes: &mut HashSet<InodeKey>,
     hasher: &mut F,
     should_stop: &dyn Fn() -> bool,
+    mutation_waiting: &dyn Fn() -> bool,
 ) -> (LinkStats, bool)
 where
-    F: FnMut(&Path) -> io::Result<String>,
+    F: FnMut(&Path, &dyn Fn() -> bool) -> io::Result<String>,
 {
     let toolchain_dir = source.0;
+    let interrupted = || should_stop() || mutation_waiting();
     let mut stats = LinkStats::default();
     let mut pending = vec![toolchain_dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -343,8 +355,8 @@ where
             continue;
         };
         for entry in entries.flatten() {
-            if should_stop() {
-                return (stats, false);
+            if interrupted() {
+                return leave_unfinished(stats, should_stop);
             }
             let Ok(kind) = entry.file_type() else {
                 continue;
@@ -367,13 +379,16 @@ where
                 }
             } else if kind.is_file() {
                 stats.files += 1;
-                match link_file_with_hasher(store, &path, known_inodes, hasher) {
+                match link_file_with_hasher(store, &path, known_inodes, hasher, &interrupted) {
                     Ok(LinkOutcome::Deduplicated(bytes)) => {
                         stats.deduplicated_files += 1;
                         stats.deduplicated_bytes += bytes;
                     }
                     Ok(LinkOutcome::NewObject) => stats.new_objects += 1,
                     Ok(LinkOutcome::AlreadyLinked) => {}
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                        return leave_unfinished(stats, should_stop);
+                    }
                     Err(error) if is_cross_device_error(&error) => {
                         stats.skipped_files += 1;
                         // Hardlinks cannot cross filesystems/drives; stop
@@ -386,6 +401,16 @@ where
             }
         }
     }
+    (stats, true)
+}
+
+/// End a walk early: for good when the caller stops, or only for this
+/// toolchain, counted busy so a later pass finishes it.
+fn leave_unfinished(mut stats: LinkStats, should_stop: &dyn Fn() -> bool) -> (LinkStats, bool) {
+    if should_stop() {
+        return (stats, false);
+    }
+    stats.busy_toolchains += 1;
     (stats, true)
 }
 
@@ -469,9 +494,10 @@ fn link_file_with_hasher<F>(
     file: &Path,
     known_inodes: &mut HashSet<InodeKey>,
     hasher: &mut F,
+    interrupted: &dyn Fn() -> bool,
 ) -> io::Result<LinkOutcome>
 where
-    F: FnMut(&Path) -> io::Result<String>,
+    F: FnMut(&Path, &dyn Fn() -> bool) -> io::Result<String>,
 {
     let metadata = std::fs::metadata(file)?;
     let key = inode_key(&metadata);
@@ -480,7 +506,7 @@ where
             return Ok(LinkOutcome::AlreadyLinked);
         }
     }
-    let object = object_path(store, &hasher(file)?, is_executable(file));
+    let object = object_path(store, &hasher(file, interrupted)?, is_executable(file));
     if let Some(parent) = object.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -586,9 +612,17 @@ fn object_path(store: &Path, hash: &str, executable: bool) -> PathBuf {
     store.join("objects").join(&hash[..2]).join(name)
 }
 
-fn hash_file(file: &Path) -> io::Result<String> {
+/// Hash `file`, giving up with [`io::ErrorKind::Interrupted`] once
+/// `interrupted` says so. The compiler's own library is over 100 MB, so
+/// checking only between files could still hold a build up for many seconds.
+fn hash_file(file: &Path, interrupted: &dyn Fn() -> bool) -> io::Result<String> {
     let mut hasher = kernal_api::hash::Blake3Hasher::new();
-    io::copy(&mut std::fs::File::open(file)?, &mut hasher)?;
+    let mut file = std::fs::File::open(file)?;
+    while io::copy(&mut (&mut file).take(HASH_CHUNK_BYTES), &mut hasher)? == HASH_CHUNK_BYTES {
+        if interrupted() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+    }
     Ok(hasher.finalize().to_hex())
 }
 

@@ -4,8 +4,10 @@
 use crate::common;
 use soldr_cli::core::{CommandEnvExt as _, EnvKey};
 use std::fs;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Instant;
 
 struct Project {
     root: PathBuf,
@@ -99,7 +101,7 @@ impl Project {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.command().args(args).output().expect("run soldr")
+        output_with_live_stderr(self.command().args(args))
     }
 
     fn assert_local_artifact(&self) {
@@ -136,6 +138,37 @@ fn has_contributor_rlib(profile: &Path) -> bool {
             })
 }
 
+/// Like [`Command::output`], but also copies the child's stderr to this
+/// process's own as it arrives. Nextest keeps what a killed test wrote, so a
+/// timeout shows how far the build got and what it was waiting for.
+fn output_with_live_stderr(command: &mut Command) -> Output {
+    let started = Instant::now();
+    let mut child = command
+        .env_key(EnvKey::SoldrStartupTrace, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run soldr");
+    let pipe = child.stderr.take().expect("stderr pipe");
+    let copier = std::thread::spawn(move || {
+        let mut collected = Vec::new();
+        for line in BufReader::new(pipe).split(b'\n') {
+            let mut line = line.expect("read stderr");
+            line.push(b'\n');
+            let elapsed = started.elapsed().as_secs_f32();
+            let mut live = std::io::stderr().lock();
+            let _ = write!(live, "[{elapsed:7.2}s] ");
+            let _ = live.write_all(&line);
+            collected.extend(line);
+        }
+        collected
+    });
+    let mut output = child.wait_with_output().expect("wait for soldr");
+    output.stderr = copier.join().expect("copy stderr");
+    output
+}
+
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -158,12 +191,12 @@ fn plain_build_uses_local_cache_without_registration_or_credentials() {
 #[test]
 fn opted_in_build_warns_once_when_the_paired_worker_is_missing() {
     let project = Project::new("contributor-fallback");
-    let output = project
-        .command()
-        .args(["cargo", "build"])
-        .env_key(EnvKey::SoldrRemoteBuild, "1")
-        .output()
-        .expect("build with optional worker");
+    let output = output_with_live_stderr(
+        project
+            .command()
+            .args(["cargo", "build"])
+            .env_key(EnvKey::SoldrRemoteBuild, "1"),
+    );
     let stderr = stderr(&output);
     assert!(output.status.success(), "{stderr}");
     assert_eq!(
