@@ -18,9 +18,6 @@
     "getattr": 14,
     "hasattr": 1
   },
-  ".github/scripts/measure_libgit2_cost.py": {
-    "getattr": 4
-  },
   ".github/scripts/release_detect.py": {
     "object.__setattr__": 1
   },
@@ -69,10 +66,6 @@
   ".github/scripts/verify_owner_attestation.py": {
     "getattr": 38,
     "hasattr": 2
-  },
-  "bench/dylint_perf.py": {
-    "getattr": 2,
-    "hasattr": 1
   },
   "ci/_tools/async_docker_types.py": {
     "object.__setattr__": 4
@@ -130,11 +123,8 @@
   "tests/test_cache_budget_workflow_dsl.py": {
     "getattr": 1
   },
-  "tests/test_cacheability_memory_pressure.py": {
-    "monkeypatch.setattr": 8
-  },
   "tests/test_cacheability_miss_evidence.py": {
-    "monkeypatch.setattr": 2
+    "monkeypatch.setattr": 1
   },
   "tests/test_cancel_superseded.py": {
     "monkeypatch.setattr": 1
@@ -180,10 +170,6 @@
   "tests/test_dylint_driver_assets.py": {
     "monkeypatch.setattr": 4
   },
-  "tests/test_dylint_perf_loader.py": {
-    "hasattr": 1,
-    "monkeypatch.setattr": 5
-  },
   "tests/test_env_flag_boundary.py": {
     "monkeypatch.setattr": 3
   },
@@ -205,9 +191,6 @@
   },
   "tests/test_forge_route.py": {
     "monkeypatch.setattr": 2
-  },
-  "tests/test_gnu_linux_toolchain_e2e.py": {
-    "monkeypatch.setattr": 8
   },
   "tests/test_hosted_dylint.py": {
     "monkeypatch.setattr": 6
@@ -249,10 +232,6 @@
   },
   "tests/test_pep517_tty_echo.py": {
     "mock.patch": 2
-  },
-  "tests/test_perf_local.py": {
-    "getattr": 1,
-    "monkeypatch.setattr": 15
   },
   "tests/test_perf_stderr_fallback.py": {
     "monkeypatch.setattr": 1

@@ -48,6 +48,7 @@ import os
 import shutil
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -62,6 +63,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncBenchClient,
     AsyncBenchError,
     AsyncCommandTransport,
+    AsyncDockerClient,
     BenchCommandResult,
     ContainerName,
     ContainerPath,
@@ -439,36 +441,50 @@ def parse_args(argv: list[str]) -> _CliArgs:
     return _parse_cli_args(parser, argv)
 
 
+@dataclass(frozen=True)
+class DockerSeams:
+    """Host collaborators of the Docker path; a ``None`` field means perf_local's own."""
+
+    which: Callable[[str], str | None] = shutil.which
+    make_docker_client: Callable[[], AsyncDockerClient] | None = None
+    shared_source_root_async: Callable[[Path], Awaitable[Path]] | None = None
+    ensure_image_async: Callable[[Path, AsyncDockerClient], Awaitable[str]] | None = (
+        None
+    )
+
+
+REAL_DOCKER_SEAMS = DockerSeams()
+
+
 async def _main_async(
     argv: list[str],
     *,
     transport: AsyncCommandTransport | None = None,
+    seams: DockerSeams = REAL_DOCKER_SEAMS,
 ) -> int:
     args = parse_args(argv)
     use_docker = not args.host
     client = AsyncBenchClient(transport=transport)
 
     if use_docker:
-        if not shutil.which("docker"):
+        if not seams.which("docker"):
             print(
                 "error: docker not on PATH (use --host to skip Docker)", file=sys.stderr
             )
             return 2
         perf_local = load_perf_local()
-        source_root = perf_local.shared_source_root(REPO_ROOT)
+        shared_root = (
+            seams.shared_source_root_async or perf_local.shared_source_root_async
+        )
+        source_root = await shared_root(REPO_ROOT)
         soldr_home: str = args.soldr_home or DOCKER_DEFAULT_SOLDR_HOME
         driver_dir: str = args.dylint_driver_dir or DOCKER_DEFAULT_DYLINT_DRIVER_DIR
         with perf_local.runner_lock(source_root):
-            docker_client = perf_local._make_docker_client()
+            make_client = seams.make_docker_client or perf_local._make_docker_client
+            docker_client = make_client()
+            ensure_image = seams.ensure_image_async or perf_local.ensure_image_async
             try:
-                if getattr(perf_local, "ensure_image", None) is getattr(
-                    perf_local, "_DEFAULT_ENSURE_IMAGE", None
-                ) and hasattr(perf_local, "ensure_image_async"):
-                    image_id = await perf_local.ensure_image_async(
-                        REPO_ROOT, docker_client
-                    )
-                else:
-                    image_id = perf_local.ensure_image(REPO_ROOT)
+                image_id = await ensure_image(REPO_ROOT, docker_client)
             except RuntimeError as error:
                 print(f"error: {error}", file=sys.stderr)
                 return 1
@@ -507,8 +523,9 @@ def main(
     argv: list[str],
     *,
     transport: AsyncCommandTransport | None = None,
+    seams: DockerSeams = REAL_DOCKER_SEAMS,
 ) -> int:
-    return asyncio.run(_main_async(argv, transport=transport))
+    return asyncio.run(_main_async(argv, transport=transport, seams=seams))
 
 
 if __name__ == "__main__":

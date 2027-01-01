@@ -35,7 +35,7 @@ import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, MutableMapping
+from typing import Callable, Mapping, MutableMapping, Protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable-next=wrong-import-position
@@ -308,8 +308,32 @@ def workspace_test_plan(
     )
 
 
-def run_step(step: Step, *, repo: Path, transcript: list[str] | None = None) -> None:
-    """Run one step, streaming its output; with ``transcript``, also keep it."""
+class ProcessLauncher(Protocol):
+    """The call shape of `subprocess.run` as `run_step` uses it."""
+
+    def __call__(
+        self,
+        argv: list[str],
+        /,
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        check: bool,
+    ) -> object: ...
+
+
+def run_step(
+    step: Step,
+    *,
+    repo: Path,
+    transcript: list[str] | None = None,
+    launch: ProcessLauncher = subprocess.run,
+) -> None:
+    """Run one step, streaming its output; with ``transcript``, also keep it.
+
+    ``launch`` is the process launcher for the untranscribed route; tests pass
+    a typed fake to observe the child environment.
+    """
     env = _env.snapshot()
     for name in step.unset:
         env.pop(name, None)
@@ -317,7 +341,7 @@ def run_step(step: Step, *, repo: Path, transcript: list[str] | None = None) -> 
         env.pop(name)
     env.update((var.name, var.value) for var in step.env)
     if transcript is None:
-        subprocess.run(step.argv, cwd=repo, env=_env.child_env(env), check=True)
+        launch(step.argv, cwd=repo, env=_env.child_env(env), check=True)
         return
     # Tee, never swallow: every line still reaches the lane log as it arrives.
     with subprocess.Popen(
@@ -377,8 +401,45 @@ def rerun_filter(tests: list[TimedOutTest]) -> str:
     return " | ".join(f"(binary_id(={t.binary_id}) & test(={t.name}))" for t in tests)
 
 
+class StepRunner(Protocol):
+    """The call shape `run_step` is driven through; tests pass a typed fake."""
+
+    def __call__(
+        self, step: Step, *, repo: Path, transcript: list[str] | None = None
+    ) -> None: ...
+
+
+class PlanFactory(Protocol):
+    """The call shape of `workspace_test_plan`; tests pass a typed fake."""
+
+    def __call__(
+        self,
+        *,
+        target: Path,
+        bootstrap: Path,
+        packages: tuple[str, ...] | None = None,
+        fail_fast: bool = False,
+    ) -> WorkspaceTestPlan: ...
+
+
+@dataclass(frozen=True)
+class WorkspaceSeams:
+    """Collaborators of the workspace lane; the real ones unless a test passes fakes."""
+
+    plan: PlanFactory = workspace_test_plan
+    run: StepRunner = run_step
+    timed_out: Callable[[list[str]], list[TimedOutTest]] = timed_out_only
+
+
+REAL_WORKSPACE_SEAMS = WorkspaceSeams()
+
+
 def run_validation(
-    plan: WorkspaceTestPlan, *, repo: Path, fail_fast: bool = False
+    plan: WorkspaceTestPlan,
+    *,
+    repo: Path,
+    fail_fast: bool = False,
+    seams: WorkspaceSeams = REAL_WORKSPACE_SEAMS,
 ) -> None:
     """Run the validation step; re-check, alone, tests that only timed out.
 
@@ -392,13 +453,13 @@ def run_validation(
     """
     transcript: list[str] = []
     try:
-        run_step(plan.validation, repo=repo, transcript=transcript)
+        seams.run(plan.validation, repo=repo, transcript=transcript)
         return
     except subprocess.CalledProcessError:
         if fail_fast:
             # A stopped run can leave tests unexecuted even if a timeout rerun passes.
             raise
-        tests = timed_out_only(transcript)
+        tests = seams.timed_out(transcript)
         if not tests:
             raise
     names = ", ".join(f"{t.binary_id} {t.name}" for t in tests)
@@ -408,7 +469,7 @@ def run_validation(
         flush=True,
     )
     rerun = plan.timeout_rerun
-    run_step(
+    seams.run(
         Step(
             [*rerun.argv, "-E", rerun_filter(tests)],
             rerun.env,
@@ -423,12 +484,18 @@ def run_validation(
     )
 
 
-def cleanup(steps: list[Step], *, repo: Path, preserve_primary: bool) -> None:
+def cleanup(
+    steps: list[Step],
+    *,
+    repo: Path,
+    preserve_primary: bool,
+    seams: WorkspaceSeams = REAL_WORKSPACE_SEAMS,
+) -> None:
     """Run all source-route cleanup steps without hiding a test failure."""
     failures: list[subprocess.CalledProcessError | OSError] = []
     for step in steps:
         try:
-            run_step(step, repo=repo)
+            seams.run(step, repo=repo)
         except (subprocess.CalledProcessError, OSError) as error:
             failures.append(error)
             print(f"cleanup failed: {' '.join(step.argv)}", file=sys.stderr)
@@ -672,21 +739,37 @@ def _prune_cache_cli() -> int:
 
 
 def _run_workspace_plan(
-    plan: WorkspaceTestPlan, *, repo: Path, fail_fast: bool
+    plan: WorkspaceTestPlan,
+    *,
+    repo: Path,
+    fail_fast: bool,
+    seams: WorkspaceSeams = REAL_WORKSPACE_SEAMS,
 ) -> None:
     resolved_repo = repo.resolve()
     for step in plan.setup:
-        run_step(step, repo=resolved_repo)
+        seams.run(step, repo=resolved_repo)
     try:
-        run_step(plan.source_start, repo=resolved_repo)
-        run_validation(plan, repo=resolved_repo, fail_fast=fail_fast)
+        seams.run(plan.source_start, repo=resolved_repo)
+        run_validation(plan, repo=resolved_repo, fail_fast=fail_fast, seams=seams)
     except BaseException:
-        cleanup(list(plan.teardown), repo=resolved_repo, preserve_primary=True)
+        cleanup(
+            list(plan.teardown),
+            repo=resolved_repo,
+            preserve_primary=True,
+            seams=seams,
+        )
         raise
-    cleanup(list(plan.teardown), repo=resolved_repo, preserve_primary=False)
+    cleanup(
+        list(plan.teardown),
+        repo=resolved_repo,
+        preserve_primary=False,
+        seams=seams,
+    )
 
 
-async def _main_async(argv: list[str] | None = None) -> int:
+async def _main_async(
+    argv: list[str] | None = None, *, seams: WorkspaceSeams = REAL_WORKSPACE_SEAMS
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path("/repo"))
     parser.add_argument("--target", type=Path, default=Path("/target"))
@@ -736,21 +819,23 @@ async def _main_async(argv: list[str] | None = None) -> int:
 
         selection = select_packages(args.repo, await changed_paths(args.repo))
         print(selection.reason, flush=True)
-        plan = workspace_test_plan(
+        plan = seams.plan(
             target=args.target,
             bootstrap=args.bootstrap,
             packages=selection.packages,
             fail_fast=args.fail_fast,
         )
-        _run_workspace_plan(plan, repo=args.repo, fail_fast=args.fail_fast)
+        _run_workspace_plan(plan, repo=args.repo, fail_fast=args.fail_fast, seams=seams)
     finally:
         if host_lock is not None:
             host_lock.close()
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    return asyncio.run(_main_async(argv))
+def main(
+    argv: list[str] | None = None, *, seams: WorkspaceSeams = REAL_WORKSPACE_SEAMS
+) -> int:
+    return asyncio.run(_main_async(argv, seams=seams))
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from dataclasses import is_dataclass
 from pathlib import Path
 
 from conftest import load_script_module
@@ -30,6 +31,7 @@ for _p in (ROOT / "src", ROOT / "ci"):
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncBenchClient,
     AsyncCommandOutcome,
+    AsyncDockerClient,
     AsyncInvocationPlan,
     CleanupState,
     PartialOutputStatus,
@@ -65,7 +67,7 @@ def test_load_perf_local_survives_dataclass_annotation_resolution() -> None:
     perf_local = dylint_perf.load_perf_local()
 
     # The dataclass is the thing that actually needs sys.modules registration.
-    assert hasattr(perf_local, "Runner")
+    assert is_dataclass(perf_local.Runner)
     runner = perf_local.runner_for(Path.cwd())
     assert runner.container.startswith(perf_local.CONTAINER_PREFIX)
 
@@ -107,10 +109,9 @@ def test_docker_runner_targets_the_per_root_container_without_shell() -> None:
     )
 
 
-def test_main_drives_a_full_docker_bench_without_api_drift(monkeypatch) -> None:
+def test_main_drives_a_full_docker_bench_without_api_drift() -> None:
     """Run main() with perf_local AsyncDockerClient and AsyncCommandTransport stubbed."""
     dylint_perf = load_dylint_perf()
-    perf_local = dylint_perf.load_perf_local()
 
     async def fake_docker_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
         if plan.operation == "inspect" and "--format" not in plan.argv:
@@ -123,16 +124,48 @@ def test_main_drives_a_full_docker_bench_without_api_drift(monkeypatch) -> None:
             return _ok_outcome(stdout=b"root dir: /root/.soldr\n")
         return _ok_outcome()
 
-    from _tools import AsyncDockerClient
+    async def fake_ensure_image(_root: Path, _docker: AsyncDockerClient) -> str:
+        return "sha256:test-image"
 
-    monkeypatch.setattr(dylint_perf.shutil, "which", lambda _name: "/usr/bin/docker")
-    monkeypatch.setattr(perf_local, "shared_source_root", lambda root: root)
-    monkeypatch.setattr(perf_local, "ensure_image", lambda _root: "sha256:test-image")
-    monkeypatch.setattr(
-        perf_local,
-        "_make_docker_client",
-        lambda: AsyncDockerClient(transport=fake_docker_transport),
+    async def fake_shared_source_root(root: Path) -> Path:
+        return root
+
+    seams = dylint_perf.DockerSeams(
+        which=lambda _name: "/usr/bin/docker",
+        make_docker_client=lambda: AsyncDockerClient(transport=fake_docker_transport),
+        shared_source_root_async=fake_shared_source_root,
+        ensure_image_async=fake_ensure_image,
     )
-    monkeypatch.setattr(dylint_perf, "load_perf_local", lambda: perf_local)
 
-    assert dylint_perf.main([], transport=fake_transport) == 0
+    assert dylint_perf.main([], transport=fake_transport, seams=seams) == 0
+
+
+def test_docker_path_resolves_the_shared_root_from_inside_the_loop() -> None:
+    """The real default for the shared-root step runs inside main's event loop.
+
+    Only Docker is faked. The shared root comes from perf_local's own default,
+    which resolves the git common dir; a sync wrapper there calls asyncio.run
+    inside the running loop and fails with RuntimeError before any Docker call.
+    """
+    dylint_perf = load_dylint_perf()
+
+    async def fake_docker_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        if plan.operation == "inspect" and "--format" not in plan.argv:
+            return _ok_outcome(returncode=1)
+        return _ok_outcome()
+
+    async def fake_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        if plan.operation == "docker_soldr_status":
+            return _ok_outcome(stdout=b"root dir: /root/.soldr\n")
+        return _ok_outcome()
+
+    async def fake_ensure_image(_root: Path, _docker: AsyncDockerClient) -> str:
+        return "sha256:test-image"
+
+    seams = dylint_perf.DockerSeams(
+        which=lambda _name: "/usr/bin/docker",
+        make_docker_client=lambda: AsyncDockerClient(transport=fake_docker_transport),
+        ensure_image_async=fake_ensure_image,
+    )
+
+    assert dylint_perf.main([], transport=fake_transport, seams=seams) == 0

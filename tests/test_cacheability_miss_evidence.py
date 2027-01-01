@@ -341,9 +341,12 @@ def test_the_explainer_runs_before_the_docker_check(
             "docker_available() must not be called for container-side flags"
         )
 
-    monkeypatch.setattr(cacheability, "docker_available", fail_if_docker_checked)
+    seams = cacheability.CacheabilitySeams(docker_available=fail_if_docker_checked)
+    # The guard is live: a run without these flags does reach it.
+    with pytest.raises(AssertionError, match="docker_available"):
+        cacheability.main([], seams=seams)
 
-    rc = cacheability.main(["--explain-report", "warm", str(report_path)])
+    rc = cacheability.main(["--explain-report", "warm", str(report_path)], seams=seams)
     assert rc == 0
     out = capsys.readouterr().out
     assert "## warm report evidence" in out
@@ -354,6 +357,6 @@ def test_the_explainer_runs_before_the_docker_check(
         "memory_pressure_lines",
         lambda label: [f"## {label} memory pressure"],
     )
-    rc = cacheability.main(["--memory-pressure", "startup"])
+    rc = cacheability.main(["--memory-pressure", "startup"], seams=seams)
     assert rc == 0
     assert "## startup memory pressure" in capsys.readouterr().out

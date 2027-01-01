@@ -122,6 +122,7 @@ DEFAULT_BAR_SECONDS = 30.0
 # How many discovered journal paths the text report prints before eliding.
 PATHS_SHOWN = 10
 
+
 # The verdict metrics, declared once. `measure()` validates against this and
 # `main()` hands the same tuple to argparse's `choices`, so the API and the
 # CLI cannot drift into accepting different sets -- CLAUDE.md's soldr#2945
@@ -129,17 +130,23 @@ PATHS_SHOWN = 10
 # inputs through one implementation or they drift. Deliberately excludes the
 # `*_records` counts in `totals`: comparing a record count against a bar
 # measured in seconds is never what a caller means.
-BAR_METRICS = (
-    "miss_wall_seconds",
-    "miss_union_wall_seconds",
-    "hit_wall_seconds",
-    "hit_union_wall_seconds",
-    "all_wall_seconds",
-    "all_union_wall_seconds",
-)
+class BarMetric(Enum):
+    """A verdict metric; `value` is its CLI spelling."""
 
-_KINDS = ("cc", "rustc")
-_OUTCOMES = ("hit", "miss")
+    MISS_WALL = "miss_wall_seconds"
+    MISS_UNION_WALL = "miss_union_wall_seconds"
+    HIT_WALL = "hit_wall_seconds"
+    HIT_UNION_WALL = "hit_union_wall_seconds"
+    ALL_WALL = "all_wall_seconds"
+    ALL_UNION_WALL = "all_union_wall_seconds"
+
+
+# stringly: edge
+def _bar_metric_names() -> tuple[str, ...]:
+    return tuple(metric.value for metric in BarMetric)
+
+
+BAR_METRICS = _bar_metric_names()
 
 
 def is_libgit2_record(record: Any) -> bool:
@@ -187,6 +194,33 @@ def parse_compile_outcome(raw: str) -> CompileOutcome | None:
 
 
 @dataclass(frozen=True)
+class KindLabel:
+    """A compiler kind and its CLI spelling."""
+
+    kind: CompilerKind
+    text: str
+
+
+@dataclass(frozen=True)
+class OutcomeLabel:
+    """A compile outcome and its CLI spelling."""
+
+    outcome: CompileOutcome
+    text: str
+
+
+# The report's kind and outcome rows, in report order.
+_KIND_LABELS = (
+    KindLabel(CompilerKind.CC, "cc"),
+    KindLabel(CompilerKind.RUSTC, "rustc"),
+)
+_OUTCOME_LABELS = (
+    OutcomeLabel(CompileOutcome.HIT, "hit"),
+    OutcomeLabel(CompileOutcome.MISS, "miss"),
+)
+
+
+@dataclass(frozen=True)
 class Slot:
     """One `(kind, outcome)` accumulator key."""
 
@@ -218,11 +252,10 @@ class ByKind:
     cc: KindBuckets
     rustc: KindBuckets
 
-    def bucket(self, kind: str, outcome: str) -> KindOutcome:
+    def bucket(self, kind: CompilerKind, outcome: CompileOutcome) -> KindOutcome:
         """Return the bucket for `kind` (cc/rustc) and `outcome` (hit/miss)."""
-        buckets: KindBuckets = getattr(self, kind)
-        result: KindOutcome = getattr(buckets, outcome)
-        return result
+        buckets = self.cc if kind is CompilerKind.CC else self.rustc
+        return buckets.hit if outcome is CompileOutcome.HIT else buckets.miss
 
 
 @dataclass(frozen=True)
@@ -264,6 +297,22 @@ class Totals:
     all_wall_seconds: float
     all_union_wall_seconds: float
 
+    def bar_seconds_for(self, metric: BarMetric) -> float:
+        """The seconds value a verdict bar is judged against."""
+        match metric:
+            case BarMetric.MISS_WALL:
+                return self.miss_wall_seconds
+            case BarMetric.MISS_UNION_WALL:
+                return self.miss_union_wall_seconds
+            case BarMetric.HIT_WALL:
+                return self.hit_wall_seconds
+            case BarMetric.HIT_UNION_WALL:
+                return self.hit_union_wall_seconds
+            case BarMetric.ALL_WALL:
+                return self.all_wall_seconds
+            case BarMetric.ALL_UNION_WALL:
+                return self.all_union_wall_seconds
+
 
 @dataclass(frozen=True)
 class Verdict:
@@ -298,11 +347,8 @@ class Measurement:
     def to_dict(self) -> dict:
         """JSON-ready dict: the stable schema, keyed by name where named."""
         wire = asdict(self)
-        for field in ("by_source", "by_tree"):
-            wire[field] = {
-                row.name: {"hit": row.hit, "miss": row.miss}
-                for row in getattr(self, field)
-            }
+        for field, rows in (("by_source", self.by_source), ("by_tree", self.by_tree)):
+            wire[field] = {row.name: {"hit": row.hit, "miss": row.miss} for row in rows}
         wire["miss_reasons"] = {row.detail: row.count for row in self.miss_reasons}
         return wire
 
@@ -459,7 +505,7 @@ def measure(
 
     cc_records = counts[cc_hit] + counts[cc_miss]
     data_available = bool(attributed) and cc_records > 0
-    measured_seconds = float(getattr(totals, bar_metric))
+    measured_seconds = totals.bar_seconds_for(BarMetric(bar_metric))
     under_bar = data_available and measured_seconds <= bar_seconds
 
     return Measurement(
@@ -520,11 +566,11 @@ def render_text(summary: Measurement) -> str:  # noqa: C901
 
     lines.append("")
     lines.append("kind/outcome  count  wall_s  union_wall_s")
-    for kind in _KINDS:
-        for outcome in _OUTCOMES:
-            bucket = summary.by_kind.bucket(kind, outcome)
+    for kind_row in _KIND_LABELS:
+        for outcome_row in _OUTCOME_LABELS:
+            bucket = summary.by_kind.bucket(kind_row.kind, outcome_row.outcome)
             lines.append(
-                f"{kind}/{outcome:<4}  {bucket.count:>5}  "
+                f"{kind_row.text}/{outcome_row.text:<4}  {bucket.count:>5}  "
                 f"{bucket.wall_seconds:>7.2f}  {bucket.union_wall_seconds:>7.2f}"
             )
 

@@ -174,9 +174,7 @@ def test_bosn_workspace_test_hands_off_from_bootstrap_to_source() -> None:
     assert validation.unset_prefixes == ("CARGO_PROFILE_",)
 
 
-def test_bosn_workspace_test_cleans_up_source_route_after_validation_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_bosn_workspace_test_cleans_up_source_route_after_validation_failure() -> None:
     handoff = load_script_module(
         Path(__file__).parents[1] / "ci" / "workspace_test.py",
         "bosn_workspace_test_failure",
@@ -193,19 +191,16 @@ def test_bosn_workspace_test_cleans_up_source_route_after_validation_failure(
         if argv == plan.validation.argv:
             raise subprocess.CalledProcessError(101, argv)
 
-    monkeypatch.setattr(handoff, "workspace_test_plan", lambda **_: plan)
-    monkeypatch.setattr(handoff, "run_step", fake_run)
+    seams = handoff.WorkspaceSeams(plan=lambda **_: plan, run=fake_run)
 
     with pytest.raises(subprocess.CalledProcessError) as error:
-        handoff.main([])
+        handoff.main([], seams=seams)
 
     assert error.value.cmd == plan.validation.argv
     assert calls == [step.argv for step in plan.steps]
 
 
-def test_workspace_fail_fast_does_not_retry_only_timeouts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_workspace_fail_fast_does_not_retry_only_timeouts() -> None:
     handoff = load_script_module(
         Path(__file__).parents[1] / "ci" / "workspace_test.py",
         "workspace_test_fail_fast",
@@ -220,18 +215,15 @@ def test_workspace_fail_fast_does_not_retry_only_timeouts(
         calls.append(step.argv)
         raise subprocess.CalledProcessError(101, step.argv)
 
-    monkeypatch.setattr(handoff, "run_step", fail)
-    monkeypatch.setattr(
-        handoff, "timed_out_only", lambda _: pytest.fail("unexpected retry")
+    seams = handoff.WorkspaceSeams(
+        run=fail, timed_out=lambda _: pytest.fail("unexpected retry")
     )
     with pytest.raises(subprocess.CalledProcessError):
-        handoff.run_validation(plan, repo=Path("/repo"), fail_fast=True)
+        handoff.run_validation(plan, repo=Path("/repo"), fail_fast=True, seams=seams)
     assert calls == [plan.validation.argv]
 
 
-def test_bosn_workspace_test_cleans_up_source_route_after_start_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_bosn_workspace_test_cleans_up_source_route_after_start_failure() -> None:
     handoff = load_script_module(
         Path(__file__).parents[1] / "ci" / "workspace_test.py",
         "bosn_workspace_test_start_failure",
@@ -248,11 +240,10 @@ def test_bosn_workspace_test_cleans_up_source_route_after_start_failure(
         if argv == plan.source_start.argv:
             raise subprocess.CalledProcessError(101, argv)
 
-    monkeypatch.setattr(handoff, "workspace_test_plan", lambda **_: plan)
-    monkeypatch.setattr(handoff, "run_step", fake_run)
+    seams = handoff.WorkspaceSeams(plan=lambda **_: plan, run=fake_run)
 
     with pytest.raises(subprocess.CalledProcessError) as error:
-        handoff.main([])
+        handoff.main([], seams=seams)
 
     assert error.value.cmd == plan.source_start.argv
     assert calls == [
@@ -260,9 +251,7 @@ def test_bosn_workspace_test_cleans_up_source_route_after_start_failure(
     ]
 
 
-def test_bosn_workspace_test_preserves_validation_error_when_cleanup_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_bosn_workspace_test_preserves_validation_error_when_cleanup_fails() -> None:
     handoff = load_script_module(
         Path(__file__).parents[1] / "ci" / "workspace_test.py",
         "bosn_workspace_test_cleanup_failure",
@@ -279,19 +268,18 @@ def test_bosn_workspace_test_preserves_validation_error_when_cleanup_fails(
         if argv in (plan.validation.argv, plan.teardown[0].argv):
             raise subprocess.CalledProcessError(101, argv)
 
-    monkeypatch.setattr(handoff, "workspace_test_plan", lambda **_: plan)
-    monkeypatch.setattr(handoff, "run_step", fake_run)
+    seams = handoff.WorkspaceSeams(plan=lambda **_: plan, run=fake_run)
 
     with pytest.raises(subprocess.CalledProcessError) as error:
-        handoff.main([])
+        handoff.main([], seams=seams)
 
     assert error.value.cmd == plan.validation.argv
     assert calls == [step.argv for step in plan.steps]
 
 
-def test_bosn_workspace_test_preserves_validation_error_when_cleanup_launch_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_bosn_workspace_test_preserves_validation_error_when_cleanup_launch_fails() -> (
+    None
+):
     """A teardown launch error must not hide validation's primary failure."""
     handoff = load_script_module(
         Path(__file__).parents[1] / "ci" / "workspace_test.py",
@@ -311,11 +299,10 @@ def test_bosn_workspace_test_preserves_validation_error_when_cleanup_launch_fail
         if argv == plan.teardown[0].argv:
             raise FileNotFoundError("source cache shutdown unavailable")
 
-    monkeypatch.setattr(handoff, "workspace_test_plan", lambda **_: plan)
-    monkeypatch.setattr(handoff, "run_step", fake_run)
+    seams = handoff.WorkspaceSeams(plan=lambda **_: plan, run=fake_run)
 
     with pytest.raises(subprocess.CalledProcessError) as error:
-        handoff.main([])
+        handoff.main([], seams=seams)
 
     assert error.value.cmd == plan.validation.argv
     assert calls == [step.argv for step in plan.steps]
@@ -418,13 +405,10 @@ def test_runner_storage_budget_is_a_hard_ceiling() -> None:
     assert perf_local.runner_over_budget(perf_local.RUNNER_VOLUME_BUDGET_BYTES + 1)
 
 
-def test_activity_marker_lives_in_soldr_state_not_the_checkout(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_activity_marker_lives_in_soldr_state_not_the_checkout(tmp_path: Path) -> None:
     state = tmp_path / "state"
     checkout = tmp_path / "checkout"
-    monkeypatch.setattr(perf_local, "GC_STATE_DIR", state)
-    marker = perf_local.activity_marker(checkout)
+    marker = perf_local.activity_marker(checkout, state)
     assert marker.parent == state
     assert checkout not in marker.parents
 
@@ -592,9 +576,7 @@ def test_debug_trace_is_the_only_checkout_relative_managed_output(
     )
 
 
-def test_debug_trace_retention_uses_explicit_host_copy(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_debug_trace_retention_uses_explicit_host_copy(tmp_path: Path) -> None:
     runner = perf_local.runner_for(tmp_path)
     output_dir = perf_local.debug_trace_output_dir(runner)
     calls: list[list[str]] = []
@@ -607,12 +589,7 @@ def test_debug_trace_retention_uses_explicit_host_copy(
             (output_dir / "trace.jsonl").write_text("{}\n", encoding="utf-8")
         return _ok_outcome(0)
 
-    monkeypatch.setattr(
-        perf_local,
-        "_make_docker_client",
-        lambda: AsyncDockerClient(transport=fake_transport),
-    )
-    perf_local.retain_debug_trace(runner)
+    perf_local.retain_debug_trace(runner, AsyncDockerClient(transport=fake_transport))
 
     assert (output_dir / "trace.jsonl").is_file()
     assert [
@@ -653,10 +630,10 @@ def test_source_handoff_preserves_jobs_and_removes_profile_overrides(
     monkeypatch.setenv("CARGO_PROFILE_TEST_DEBUG", "0")
     monkeypatch.setenv("CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS", "256")
     monkeypatch.setenv("BUILD_UNRELATED_SETTING", "preserved")
+    steps = {"source_start": plan.source_start, "validation": plan.validation}
     launch = Mock()
-    monkeypatch.setattr(handoff.subprocess, "run", launch)
 
-    handoff.run_step(getattr(plan, phase), repo=tmp_path)
+    handoff.run_step(steps[phase], repo=tmp_path, launch=launch)
 
     child_env = launch.call_args.kwargs["env"]
     # soldr#4210: explicit host job bounds stay intact across source handoff.
@@ -690,7 +667,7 @@ def test_the_source_route_never_runs_the_image_nextest_relinks() -> None:
     assert len(snapshot) == 1 and plan.setup.index(snapshot[0]) == 1
 
 
-def test_job_end_removes_runner_volumes_builder_and_image(monkeypatch) -> None:
+def test_job_end_removes_runner_volumes_builder_and_image() -> None:
     """soldr#4995: a CI job must not leave its harness on the job daemon."""
     runner = perf_local.runner_for(Path("/work/soldr"))
     calls: list[list[str]] = []
@@ -702,13 +679,9 @@ def test_job_end_removes_runner_volumes_builder_and_image(monkeypatch) -> None:
             return _ok_outcome(0, stdout=b"present\n")
         return _ok_outcome(0)
 
-    monkeypatch.setattr(
-        perf_local,
-        "_make_docker_client",
-        lambda: AsyncDockerClient(transport=fake_transport),
-    )
+    docker = AsyncDockerClient(transport=fake_transport)
 
-    assert perf_local.job_end(runner) == 0
+    assert perf_local.job_end(runner, docker) == 0
 
     assert ["docker", "rm", "-f", runner.container] in calls
     assert ["docker", "volume", "rm", "--force", *runner.volumes] in calls
@@ -716,7 +689,7 @@ def test_job_end_removes_runner_volumes_builder_and_image(monkeypatch) -> None:
     assert ["docker", "image", "rm", "--force", perf_local.IMAGE] in calls
 
 
-def test_job_end_keeps_going_when_a_step_fails(monkeypatch) -> None:
+def test_job_end_keeps_going_when_a_step_fails() -> None:
     """A missing builder must not stop the image from being removed."""
     runner = perf_local.runner_for(Path("/work/soldr"))
     calls: list[list[str]] = []
@@ -728,13 +701,9 @@ def test_job_end_keeps_going_when_a_step_fails(monkeypatch) -> None:
             return _ok_outcome(0, stdout=b"present\n")
         return _ok_outcome(1 if "buildx" in argv else 0)
 
-    monkeypatch.setattr(
-        perf_local,
-        "_make_docker_client",
-        lambda: AsyncDockerClient(transport=fake_transport),
-    )
+    docker = AsyncDockerClient(transport=fake_transport)
 
-    assert perf_local.job_end(runner) == 0
+    assert perf_local.job_end(runner, docker) == 0
     assert ["docker", "image", "rm", "--force", perf_local.IMAGE] in calls
 
 
