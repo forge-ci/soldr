@@ -241,7 +241,10 @@ fn broker_stop_does_not_report_a_broker_stopped_while_it_lives() {
         )
         .stdin(Stdio::null());
     let mut broker = common::tracked_child::spawn_tracked(&mut command).expect("spawn broker");
-    assert!(broker.wait_for_stdout("stable endpoint bound at", Instant::now() + READY_TIMEOUT));
+    // Under a long home the broker binds a short fallback path instead.
+    let socket = broker
+        .wait_for_broker_socket(Instant::now() + READY_TIMEOUT)
+        .expect("the broker binds its endpoint");
     // A client that says nothing holds the cooperative drain open.
     let _held = connect_unix(&socket, budget, budget).expect("hold one broker connection");
 

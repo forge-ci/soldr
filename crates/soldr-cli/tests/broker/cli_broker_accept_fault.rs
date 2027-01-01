@@ -36,7 +36,6 @@ fn the_broker_keeps_serving_after_accept_fails() {
     let broker_dir = home.join(".soldr").join("broker");
     std::fs::create_dir_all(&broker_dir).expect("create broker directory");
     let image = broker_dir.join("soldr-broker");
-    let socket = broker_dir.join("soldr-broker.sock");
     std::fs::copy(common::soldr_bin(), &image).expect("stage broker image");
     let mut command = Command::new(&image);
     common::scrub_outer_soldr_env(&mut command);
@@ -45,7 +44,9 @@ fn the_broker_keeps_serving_after_accept_fails() {
         .env_key(soldr_cli::core::EnvKey::Home, &home)
         .stdin(Stdio::null());
     let mut broker = common::tracked_child::spawn_tracked(&mut command).expect("spawn broker");
-    assert!(broker.wait_for_stdout("stable endpoint bound at", Instant::now() + READY_TIMEOUT));
+    let socket = broker
+        .wait_for_broker_socket(Instant::now() + READY_TIMEOUT)
+        .expect("the broker binds its endpoint");
     let pid = broker.pid();
     let Some((soft, hard)) = open_file_limits_of(pid) else {
         return;

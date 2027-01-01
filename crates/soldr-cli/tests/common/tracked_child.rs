@@ -15,7 +15,7 @@
 //!    enforced by `guards/piped_child_drain_lint.rs`.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -207,6 +207,18 @@ impl TrackedChild {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// The socket a `soldr broker serve` child bound, read from its own output.
+    /// Under a long home it binds a short fallback, not `~/.soldr/broker`.
+    pub(crate) fn wait_for_broker_socket(&mut self, deadline: Instant) -> Option<PathBuf> {
+        if !self.wait_for_stdout(" (admin+hello+session)", deadline) {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&self.stdout.snapshot()).into_owned();
+        let (_, bound) = stdout.split_once("stable endpoint bound at ")?;
+        let (socket, _) = bound.split_once(" (admin+hello+session)")?;
+        Some(PathBuf::from(socket))
     }
 
     /// Wait up to `timeout` for the child, then return regardless.
