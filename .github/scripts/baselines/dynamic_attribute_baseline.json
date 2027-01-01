@@ -171,9 +171,6 @@
   "tests/test_indirect_launch_ratchet.py": {
     "mock.patch": 1
   },
-  "tests/test_lint_bootstrap_retention.py": {
-    "monkeypatch.setattr": 4
-  },
   "tests/test_local_gate.py": {
     "monkeypatch.setattr": 29
   },
@@ -221,11 +218,8 @@
   "tests/test_push_lint_fail_fast.py": {
     "monkeypatch.setattr": 3
   },
-  "tests/test_push_rust_lint.py": {
-    "monkeypatch.setattr": 29
-  },
   "tests/test_push_script.py": {
-    "monkeypatch.setattr": 15
+    "monkeypatch.setattr": 12
   },
   "tests/test_pypi_preflight.py": {
     "monkeypatch.setattr": 2

@@ -6,8 +6,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
-from unittest.mock import AsyncMock
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from conftest import fake_tool_transport, load_script_module
@@ -19,6 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 DAY = 24 * 3600.0
 CURRENT = "0" * 16
 OTHER = "a" * 16
+
+if TYPE_CHECKING:
+    import push_rust_lint as runner
+else:
+    runner = load_script_module(
+        ROOT / "ci" / "push_rust_lint.py", "soldr_push_rust_lint_5167"
+    )
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="retention needs flock; Windows never prunes"
@@ -182,9 +188,6 @@ def test_run_rust_lint_holds_its_root_and_prunes_siblings(
         "SOLDR_SIGNED_MAIN_LINT",
     ):
         monkeypatch.delenv(key, raising=False)
-    runner = load_script_module(
-        ROOT / "ci" / "push_rust_lint.py", "soldr_push_rust_lint_5167"
-    )
     stale = _make(base, OTHER, 30)
     batch = runner.RustLintCheck(
         runner.LintTool.CLIPPY, "h", ("soldr", "cargo"), batch_targets=("t",)
@@ -194,7 +197,11 @@ def test_run_rust_lint_holds_its_root_and_prunes_siblings(
         returncode = 0
         output = "host: h\n"
 
-    def run_checks(*_args: object) -> int:
+    def run_checks(
+        _checks: tuple[runner.RustLintCheck, ...],
+        _host: str,
+        _deps: runner.RustLintDeps,
+    ) -> int:
         root = Path(_env.require(EnvKey.SOLDR_CACHE_DIR))
         record = (root / ".lint-bootstrap-owner").read_text(encoding="utf-8")
         assert Path(record.strip()).is_dir()
@@ -206,18 +213,41 @@ def test_run_rust_lint_holds_its_root_and_prunes_siblings(
     fake_tool_transport(
         monkeypatch, "soldr", lambda plan: (lambda *_a, **_k: Done())(list(plan.argv))
     )
-    monkeypatch.setattr(
-        runner, "_source_soldr", AsyncMock(side_effect=lambda *_a: tmp_path / "soldr")
+
+    async def fake_source_soldr(_host: str, _target_dir: Path) -> Path:
+        return tmp_path / "soldr"
+
+    async def no_changed_paths(
+        _root: Path, *, config: runner.BaseRefConfig | None = None
+    ) -> list[str] | None:
+        return None
+
+    def fake_select_checks(
+        _targets: list[str],
+        _host: str,
+        _root: Path,
+        _changed: list[str] | None,
+        *,
+        lint_scope: runner.RustLintScope | None = None,
+    ) -> runner.SelectedChecks:
+        return runner.SelectedChecks((batch,), None, 0)
+
+    real = runner.default_deps()
+    deps = runner.RustLintDeps(
+        source_soldr=fake_source_soldr,
+        changed_paths=no_changed_paths,
+        select_checks=fake_select_checks,
+        run_checks=run_checks,
+        run_one=real.run_one,
+        declared_targets=real.declared_targets,
+        cpu_count=real.cpu_count,
+        available_memory_bytes=real.available_memory_bytes,
+        cgroup_cpu_quota_cpus=real.cgroup_cpu_quota_cpus,
+        resolve_dylint_concurrency=real.resolve_dylint_concurrency,
+        process_run=real.process_run,
     )
-    monkeypatch.setattr(runner, "changed_paths", AsyncMock(side_effect=lambda _r: None))
-    monkeypatch.setattr(
-        runner,
-        "select_checks",
-        lambda *_a: runner.SelectedChecks((batch,), None, 0),
-    )
-    monkeypatch.setattr(runner, "_run_checks", run_checks)
     try:
-        assert runner.run_rust_lint() == 0
+        assert runner.run_rust_lint(deps=deps) == 0
     finally:
         _env.unset(EnvKey.SOLDR_CACHE_DIR)
     assert not stale.exists()
