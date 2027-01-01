@@ -9,6 +9,8 @@
 use crate::cargo_metadata_soldr::{DylintTarget, LintConfig, LintStep};
 use crate::core::{CommandEnvExt as _, EnvKey, NormalizedPath, SoldrError};
 use crate::fetch::DylintDriverVersion;
+use crate::lint_cmd::attest_plan::scope::RustLintTool;
+use crate::lint_steps::PlannedStep;
 use soldr_core::cargo_args::DYLINT_WITH_CLIPPY;
 use std::path::Path;
 
@@ -207,21 +209,27 @@ pub(crate) fn clippy_pass(config: &LintConfig) -> ClippyPass {
 struct Selection {
     args: Vec<String>,
     kinds: Vec<DylintTarget>,
-    rest: Vec<String>,
+    /// Every other flag with its value, sorted: the plans build Clippy's and
+    /// Dylint's arguments in different orders, which Cargo does not care about.
+    rest: Vec<Vec<String>>,
 }
 
 impl Selection {
     fn new(args: &[String]) -> Self {
-        let (mut kinds, mut rest) = (Vec::new(), Vec::new());
+        let (mut kinds, mut rest) = (Vec::new(), Vec::<Vec<String>>::new());
         for arg in args {
             match DylintTarget::ALL
                 .into_iter()
                 .find(|kind| kind.cargo_flag() == arg)
             {
                 Some(kind) => kinds.push(kind),
-                None => rest.push(arg.clone()),
+                None => match rest.last_mut() {
+                    Some(flag) if !arg.starts_with('-') => flag.push(arg.clone()),
+                    _ => rest.push(vec![arg.clone()]),
+                },
             }
         }
+        rest.sort();
         Self {
             args: args.to_vec(),
             kinds,
@@ -300,14 +308,25 @@ pub(crate) fn fold_pairs<T>(
     slots.into_iter().flatten().collect()
 }
 
-/// [`fold_pairs`] for the steps `soldr lint` runs.
-pub(crate) fn fold_lint_steps(
-    steps: Vec<(LintStep, String, Vec<String>)>,
-) -> Vec<(LintStep, String, Vec<String>)> {
+/// [`fold_pairs`] for the steps `soldr lint` runs, after `--only` and `--skip`
+/// have chosen them: a pass the caller left out must not come back with its
+/// partner, and one the caller asked for must not leave with it.
+pub(crate) fn fold_lint_steps(steps: Vec<PlannedStep>) -> Vec<PlannedStep> {
     fold_pairs(
         steps,
-        |(kind, _, args)| Some((*kind, args.as_slice())),
-        |(kind, label, _), _, argv| (kind, combined_label(&label), argv),
+        |step| match step {
+            PlannedStep::Cargo { args, .. } => {
+                Some((RustLintTool::step_kind(args.first()?)?, args.as_slice()))
+            }
+            PlannedStep::Extra(_)
+            | PlannedStep::Python(_)
+            | PlannedStep::Ci(_)
+            | PlannedStep::Check(_) => None,
+        },
+        |dylint, _, args| PlannedStep::Cargo {
+            label: combined_label(dylint.label()),
+            args,
+        },
     )
 }
 

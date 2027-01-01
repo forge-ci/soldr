@@ -26,6 +26,15 @@ fn a_pair_over_the_same_targets_becomes_one_pass() {
         .as_deref(),
         Some("dylint --with-clippy --all -- -p a --lib --target t"),
     );
+    // The same flags in another order.
+    assert_eq!(
+        folded(
+            "clippy --all-targets --target t --workspace -- -D warnings",
+            "dylint --all -- --workspace --lib --bins --target t",
+        )
+        .as_deref(),
+        Some("dylint --with-clippy=lib,bins --all -- --all-targets --target t --workspace"),
+    );
 }
 
 #[test]
@@ -49,6 +58,10 @@ fn passes_that_check_different_things_stay_apart() {
             "clippy --workspace --lib --all-features -- -D warnings",
             "dylint --all -- --workspace --lib",
         ),
+        (
+            "clippy -p a --lib --target b -- -D warnings",
+            "dylint --all -- -p b --lib --target a",
+        ),
         // A warning policy the combined pass does not reproduce.
         (
             "clippy --workspace --lib -- -W clippy::pedantic",
@@ -61,26 +74,20 @@ fn passes_that_check_different_things_stay_apart() {
 
 #[test]
 fn only_matching_steps_fold_and_the_rest_keep_their_order() {
-    let step = |kind, label: &str, args: &str| (kind, label.to_owned(), argv(args));
+    let step = |label: &str, args: &str| PlannedStep::Cargo {
+        label: label.to_owned(),
+        args: argv(args),
+    };
     let steps = fold_lint_steps(vec![
-        step(LintStep::Fmt, "fmt", "fmt --all -- --check"),
+        step("fmt", "fmt --all -- --check"),
+        step("dylint", "dylint --all -- --workspace --lib"),
         step(
-            LintStep::Dylint,
-            "dylint",
-            "dylint --all -- --workspace --lib",
-        ),
-        step(
-            LintStep::Clippy,
             "clippy --target t",
             "clippy --workspace --lib --target t -- -D warnings",
         ),
-        step(
-            LintStep::Clippy,
-            "clippy",
-            "clippy --workspace --all-targets -- -D warnings",
-        ),
+        step("clippy", "clippy --workspace --all-targets -- -D warnings"),
     ]);
-    let labels: Vec<_> = steps.iter().map(|(_, label, _)| label.as_str()).collect();
+    let labels: Vec<_> = steps.iter().map(PlannedStep::label).collect();
     assert_eq!(labels, ["fmt", "clippy+dylint", "clippy --target t"]);
 }
 
