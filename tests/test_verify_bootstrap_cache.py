@@ -57,14 +57,18 @@ def test_warm_zero_hits_rejected_without_breaking_cold_or_fresh(tmp_path, capsys
     assert guard.main(log, matched_key="exact") == 0
 
 
-def test_trusted_seed_requires_real_object_files(tmp_path):
+def test_trusted_seed_requires_a_published_payload(tmp_path):
     store = tmp_path / "daemon-state"
     root = store / "embedded-v1-schema-p26-c1/v1.15.29"
-    objects = root / "artifacts/objects"
-    objects.mkdir(parents=True)
+    staged = root / "artifacts/.staged-v2"
+    generation = staged / "0000868d/0004620f"
+    generation.mkdir(parents=True)
+    (root / "artifacts/objects/00").mkdir(parents=True)
     (root / "index.bin").write_bytes(b"index")
+    (staged / "0000868d.current").write_bytes(b"0004620f")
+    (generation / "manifest.bin").write_bytes(b"manifest")
     assert not guard.seed_ready(store)
-    (objects / "object").touch()
+    (generation / "output-0").touch()
     assert not guard.seed_ready(store)
-    (objects / "object").write_bytes(b"cached")
+    (generation / "output-1").write_bytes(b"cached")
     assert guard.seed_ready(store)
