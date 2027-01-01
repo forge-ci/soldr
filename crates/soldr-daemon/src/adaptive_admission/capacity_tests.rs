@@ -606,3 +606,165 @@ async fn small_waiter_backfills_behind_heavy_waiter_while_preserving_heavy_progr
     drop((after_heavy, holders));
     assert_eq!(capacity.status().unwrap().held_units, 0);
 }
+
+fn fixed(slots: usize) -> Arc<Capacity> {
+    Arc::new(Capacity::new(Target {
+        floor: slots,
+        ceiling: slots,
+        memory: Default::default(),
+        logical_cpus: slots,
+    }))
+}
+
+/// Queue a compile that has already waited `age_secs`, as in a deep backlog.
+async fn queue_aged(
+    capacity: &Arc<Capacity>,
+    units: usize,
+    session: &str,
+    age_secs: u64,
+) -> kernal_api::rt::tokio::task::JoinHandle<Permit> {
+    let before = capacity.state.lock().compile_waiters.len();
+    let task = kernal_api::rt::tokio::spawn({
+        let capacity = capacity.clone();
+        let session = session.to_owned();
+        async move {
+            let mut ticket = WaiterTicket::with_age(Duration::from_secs(age_secs), 0);
+            capacity
+                .acquire_compile_with_ticket(units, Some(&session), false, &mut ticket)
+                .await
+        }
+    });
+    while capacity.state.lock().compile_waiters.len() == before {
+        kernal_api::rt::tokio::task::yield_now().await;
+    }
+    task
+}
+
+/// A unit is free and the oldest waiter fits in it, so a younger, larger
+/// waiter must not hold the queue for itself.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn a_younger_heavy_waiter_cannot_hold_free_budget_against_the_oldest() {
+    let capacity = fixed(4);
+    let mut running = Vec::new();
+    for _ in 0..4 {
+        running.push(capacity.acquire_for_session(1, false, Some("busy")).await);
+    }
+    let oldest = queue_aged(&capacity, 1, "busy", 30).await;
+    let heavy = queue_aged(&capacity, 4, "idle", 20).await;
+
+    running.pop();
+    let permit = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), oldest)
+        .await
+        .expect("one unit is free and the oldest waiter needs one")
+        .expect("task ok");
+    assert!(!heavy.is_finished());
+    heavy.abort();
+    drop((permit, running));
+}
+
+/// A stream of new sessions, each holding nothing, wins every fair-share
+/// comparison against a session that has a long compile running. The oldest
+/// waiter must still get a turn after a bounded number of grants.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn the_oldest_waiter_is_overtaken_a_bounded_number_of_times() {
+    let capacity = fixed(2);
+    let _long = capacity.acquire_for_session(1, false, Some("long")).await;
+    let mut current = capacity.acquire_for_session(1, false, Some("new-0")).await;
+    let oldest = queue_aged(&capacity, 1, "long", 30).await;
+
+    let mut overtaken = 0;
+    for turn in 1..=20 {
+        let newcomer = queue_aged(&capacity, 1, &format!("new-{turn}"), 20).await;
+        drop(current);
+        for _ in 0..10 {
+            kernal_api::rt::tokio::task::yield_now().await;
+        }
+        if oldest.is_finished() {
+            newcomer.abort();
+            break;
+        }
+        current = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), newcomer)
+            .await
+            .expect("someone takes the free unit")
+            .expect("task ok");
+        overtaken += 1;
+    }
+    assert!(
+        oldest.is_finished() && overtaken <= 4,
+        "oldest waiter overtaken {overtaken} times"
+    );
+}
+
+/// Synthetic backlog for comparing waiter selection, in real time with fake
+/// compilers that only sleep. 66 slots (132 units), 400 requests from four
+/// large builds and twenty small ones, then a new one-request build every
+/// 2 ms. One unit in 25 needs 40 units. Run with `--ignored --nocapture`.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+#[ignore = "load measurement, not a check"]
+async fn measure_synthetic_backlog() {
+    let capacity = Arc::new(Capacity::new(Target {
+        floor: 66,
+        ceiling: 512,
+        memory: Default::default(),
+        logical_cpus: 128,
+    }));
+    let stats = Arc::new(Mutex::new((Vec::<Duration>::new(), 0u128, 0u128)));
+    let compile = |session: String, i: u64| {
+        let (capacity, stats) = (capacity.clone(), stats.clone());
+        let units = match i % 25 {
+            0 => 40,
+            n if n % 3 == 0 => 1,
+            _ => 4,
+        };
+        // 20 to 200 ms, and every 97th compile takes 2 s.
+        let run = Duration::from_millis(if i % 97 == 0 {
+            2000
+        } else {
+            20 + i * 37 % 181
+        });
+        kernal_api::rt::tokio::spawn(async move {
+            let queued = Instant::now();
+            let mut ticket = WaiterTicket::with_age(Duration::from_secs(20), 0);
+            let permit = capacity
+                .acquire_compile_with_ticket(units, Some(&session), false, &mut ticket)
+                .await;
+            let waited = queued.elapsed();
+            kernal_api::rt::tokio::time::sleep(run).await;
+            let mut stats = stats.lock();
+            stats.0.push(waited);
+            stats.1 += run.as_millis();
+            stats.2 += run.as_millis() * permit.units as u128;
+        })
+    };
+    let started = Instant::now();
+    let mut tasks = Vec::new();
+    for i in 0..400u64 {
+        let session = if i % 20 == 7 {
+            format!("small-{}", i / 20)
+        } else {
+            format!("big-{}", i % 4)
+        };
+        tasks.push(compile(session, i + 1));
+    }
+    for i in 0..600u64 {
+        kernal_api::rt::tokio::time::sleep(Duration::from_millis(2)).await;
+        tasks.push(compile(format!("new-{i}"), 401 + i));
+    }
+    for task in tasks {
+        task.await.expect("compile task");
+    }
+    let wall = started.elapsed().as_millis();
+    let mut stats = stats.lock();
+    stats.0.sort();
+    let done = stats.0.len();
+    println!(
+        "completed={done} wall_ms={wall} per_min={} wait_p50_ms={} wait_p99_ms={} \
+         wait_max_ms={} mean_running={:.1} mean_units={:.1}",
+        done as u128 * 60_000 / wall,
+        stats.0[done / 2].as_millis(),
+        stats.0[done * 99 / 100].as_millis(),
+        stats.0[done - 1].as_millis(),
+        stats.1 as f64 / wall as f64,
+        stats.2 as f64 / wall as f64,
+    );
+}
