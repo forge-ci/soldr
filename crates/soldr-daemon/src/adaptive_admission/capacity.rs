@@ -19,11 +19,15 @@ const MAX_CONSECUTIVE_LINT_GRANTS: u32 = 3;
 /// tier so ordinary builds can never starve behind lint bursts (soldr#5768, T6-9).
 const ORDINARY_PROMOTION_AGE: Duration = Duration::from_secs(15);
 
-/// Maximum smaller backfill grants that may bypass a blocked heavy head waiter
-/// before holding free units to guarantee bounded progress (soldr#5768, T6-9).
+/// Grants to younger waiters after which the oldest waiter is selected next,
+/// whatever its session or tier.
+const MAX_OVERTAKES_OF_OLDEST: u32 = 3;
+
+/// Maximum grants that may bypass a blocked heavy oldest waiter before it
+/// holds free units to guarantee bounded progress (soldr#5768, T6-9).
 const MAX_BACKFILLS_PER_HEAD: u32 = 8;
 
-/// Wait age after which a blocked heavy head waiter reserves free capacity so
+/// Wait age after which a blocked heavy oldest waiter reserves free capacity so
 /// running compiles drain and admit it promptly (soldr#5768, T6-9).
 const HEAVY_RESERVATION_AGE: Duration = Duration::from_secs(10);
 
@@ -170,6 +174,16 @@ impl State {
     }
 }
 
+/// The waiter that has waited longest. A host-slot retry re-queues at the back
+/// of the list, so list order is not age order.
+fn oldest_waiter_index(waiters: &[CompileWaiter]) -> Option<usize> {
+    waiters
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, waiter)| (waiter.enqueued_at, waiter.id))
+        .map(|(idx, _)| idx)
+}
+
 struct CompileWaiterGuard {
     capacity: Arc<Capacity>,
     id: u64,
@@ -242,13 +256,19 @@ impl Capacity {
     ///    ordinary waiter is queued — or once an ordinary waiter has waited
     ///    `>= ORDINARY_PROMOTION_AGE` — ordinary work is promoted so it can
     ///    never starve.
-    /// 2. Per-session fair share within each tier (soldr#3814).
-    /// 3. Non-HOL backfilling (soldr#5768 T6-9): if the highest-priority head
-    ///    waiter does not fit in currently free units and has not yet hit its
-    ///    reservation threshold ([`MAX_BACKFILLS_PER_HEAD`] or
-    ///    [`HEAVY_RESERVATION_AGE`]), select the highest-priority waiter that
-    ///    fits, returning `Some(head.id)` so its bypass counter advances on
-    ///    admission and heavy waiters retain bounded progress.
+    /// 2. Per-session fair share within each tier (soldr#3814), except that the
+    ///    oldest waiter is the head once [`MAX_OVERTAKES_OF_OLDEST`] grants
+    ///    have passed it. Neither rule above bounds its wait: a stream of new
+    ///    sessions, each holding nothing, always wins the fair share.
+    /// 3. Non-HOL backfilling (soldr#5768 T6-9): if the head does not fit in
+    ///    the free units, select the highest-priority waiter that does. Only
+    ///    the oldest waiter may instead reserve the free units, after
+    ///    [`MAX_BACKFILLS_PER_HEAD`] or [`HEAVY_RESERVATION_AGE`]. Under a
+    ///    backlog every waiter is old, so a reservation by any head would stop
+    ///    all admissions while budget was free.
+    ///
+    /// The second value is the oldest waiter's id when the selection is a
+    /// younger one, so its overtake count advances on admission.
     fn pick_next_waiter_index_locked(
         &self,
         state: &State,
@@ -301,24 +321,31 @@ impl Capacity {
             best.map(|(idx, _)| idx)
         };
 
-        let head_idx = pick_tier(true, false).or_else(|| pick_tier(false, false))?;
+        let oldest_idx = oldest_waiter_index(&state.compile_waiters)?;
+        let oldest = &state.compile_waiters[oldest_idx];
+        let selected = |idx: usize| Some((idx, (idx != oldest_idx).then_some(oldest.id)));
+        let head_idx = if oldest.backfills_bypassed >= MAX_OVERTAKES_OF_OLDEST {
+            oldest_idx
+        } else {
+            pick_tier(true, false).or_else(|| pick_tier(false, false))?
+        };
         if !can_admit {
-            return Some((head_idx, None));
+            return selected(head_idx);
         }
         let head = &state.compile_waiters[head_idx];
-        let head_units = self.effective_compile_units(state, head.demand);
-        if head_units <= free_units {
-            return Some((head_idx, None));
+        if self.effective_compile_units(state, head.demand) <= free_units {
+            return selected(head_idx);
         }
-        let head_reserving = head.backfills_bypassed >= MAX_BACKFILLS_PER_HEAD
-            || now.saturating_duration_since(head.enqueued_at) >= HEAVY_RESERVATION_AGE;
+        let head_reserving = head_idx == oldest_idx
+            && (head.backfills_bypassed >= MAX_BACKFILLS_PER_HEAD
+                || now.saturating_duration_since(head.enqueued_at) >= HEAVY_RESERVATION_AGE);
         if head_reserving {
-            return Some((head_idx, None));
+            return selected(head_idx);
         }
-        if let Some(fit_idx) = pick_tier(true, true).or_else(|| pick_tier(false, true)) {
-            return Some((fit_idx, Some(head.id)));
+        match pick_tier(true, true).or_else(|| pick_tier(false, true)) {
+            Some(fit_idx) => selected(fit_idx),
+            None => selected(head_idx),
         }
-        Some((head_idx, None))
     }
 
     fn wake_next_compile_waiter_locked(&self, state: &State, now: Instant) {
@@ -519,9 +546,7 @@ impl Capacity {
             {
                 let mut state = self.state.lock();
                 let now = Instant::now();
-                if let Some((idx, bypassed_head_id)) =
-                    self.pick_next_waiter_index_locked(&state, now)
-                {
+                if let Some((idx, overtaken_id)) = self.pick_next_waiter_index_locked(&state, now) {
                     if state.compile_waiters[idx].id == waiter_id {
                         if let Some(permit) =
                             self.try_acquire_locked(&mut state, demand, false, &session_key)
@@ -532,7 +557,7 @@ impl Capacity {
                                 &mut state,
                                 waiter_id,
                                 lint,
-                                bypassed_head_id,
+                                overtaken_id,
                                 now,
                             );
                             guard.armed = false;
@@ -550,12 +575,12 @@ impl Capacity {
         state: &mut State,
         waiter_id: u64,
         lint: bool,
-        bypassed_head_id: Option<u64>,
+        overtaken_id: Option<u64>,
         now: Instant,
     ) {
-        if let Some(head_id) = bypassed_head_id {
-            if let Some(head) = state.compile_waiters.iter_mut().find(|w| w.id == head_id) {
-                head.backfills_bypassed = head.backfills_bypassed.saturating_add(1);
+        if let Some(id) = overtaken_id {
+            if let Some(oldest) = state.compile_waiters.iter_mut().find(|w| w.id == id) {
+                oldest.backfills_bypassed = oldest.backfills_bypassed.saturating_add(1);
             }
         }
         let other_ordinary_waiting = state
