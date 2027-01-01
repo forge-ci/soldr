@@ -1,0 +1,21 @@
+error: undeclared environment read in a proc macro: `std::env::var` used as a value hides which variable is read
+  --> $DIR/disallowed_function_reference.rs:9:72
+   |
+LL |     let read: fn(&'static str) -> Result<String, std::env::VarError> = std::env::var;
+   |                                                                        ^^^^^^^^^^^^^
+   |
+   = note: a proc macro runs inside the compiler, where rustc cannot see this read, so a cached result can be wrong (forge-ci/zccache#1806)
+   = help: take the value as macro input, or get the name approved in dylints/soldr_dylints/src/proc_macro_env_approved.txt
+   = note: `#[deny(ban_proc_macro_env_read)]` on by default
+
+error: undeclared environment read in a proc macro: `std::env::var_os` used as a value hides which variable is read
+  --> $DIR/disallowed_function_reference.rs:11:36
+   |
+LL |     let _ = ["CARGO_PKG_NAME"].map(std::env::var_os);
+   |                                    ^^^^^^^^^^^^^^^^
+   |
+   = note: a proc macro runs inside the compiler, where rustc cannot see this read, so a cached result can be wrong (forge-ci/zccache#1806)
+   = help: take the value as macro input, or get the name approved in dylints/soldr_dylints/src/proc_macro_env_approved.txt
+
+error: aborting due to 2 previous errors
+

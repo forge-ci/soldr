@@ -15,11 +15,12 @@ use rustc_lint::{LateContext, LateLintPass, LintContext, LintPass, LintVec};
 use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents, Span};
 
 use crate::{
-    ban_direct_rustc_wrapper_env_mutation, ban_direct_state_db_open_in_cli, ban_raw_command_new,
-    ban_raw_ipc_transport, ban_raw_local_socket_name, ban_raw_network_access, ban_raw_pid_signal,
-    ban_raw_process_creation, ban_raw_std_env_consts_cmp, ban_raw_sync_primitive,
-    ban_raw_target_triple_string_ops, ban_result_err_string, ban_sqlite_open_in_loop,
-    ban_std_pathbuf, ban_stringly_closed_set_struct_field, ban_swallowed_child_stdio,
+    ban_direct_rustc_wrapper_env_mutation, ban_direct_state_db_open_in_cli,
+    ban_proc_macro_env_read, ban_raw_command_new, ban_raw_ipc_transport, ban_raw_local_socket_name,
+    ban_raw_network_access, ban_raw_pid_signal, ban_raw_process_creation,
+    ban_raw_std_env_consts_cmp, ban_raw_sync_primitive, ban_raw_target_triple_string_ops,
+    ban_result_err_string, ban_sqlite_open_in_loop, ban_std_pathbuf,
+    ban_stringly_closed_set_struct_field, ban_swallowed_child_stdio,
     ban_tool_argv_outside_manifest, ban_unleased_remove_dir_all,
 };
 
@@ -29,6 +30,7 @@ pub(crate) fn late_lints() -> LintVec {
     vec![
         ban_direct_rustc_wrapper_env_mutation::BAN_DIRECT_RUSTC_WRAPPER_ENV_MUTATION,
         ban_direct_state_db_open_in_cli::BAN_DIRECT_STATE_DB_OPEN_IN_CLI,
+        ban_proc_macro_env_read::BAN_PROC_MACRO_ENV_READ,
         ban_raw_command_new::BAN_RAW_COMMAND_NEW,
         ban_raw_ipc_transport::BAN_RAW_IPC_TRANSPORT,
         ban_raw_local_socket_name::BAN_RAW_LOCAL_SOCKET_NAME,
@@ -132,6 +134,8 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
             is_test_crate: cx.sess().is_test_crate(),
             def_path: OnceCell::new(),
         };
+        // Before the vendored return: this ban covers zccache's macros too.
+        ban_proc_macro_env_read::check_expr(&ctx);
         if is_vendored_zccache_file(&ctx.file) {
             ban_std_pathbuf::check_expr(&ctx);
             return;
@@ -240,6 +244,7 @@ pub(crate) fn path_ends_with(path: &[Symbol], expected: &[&str]) -> bool {
 const LATE_LINT_MODULES: &[&str] = &[
     "ban_direct_rustc_wrapper_env_mutation",
     "ban_direct_state_db_open_in_cli",
+    "ban_proc_macro_env_read",
     "ban_raw_command_new",
     "ban_raw_ipc_transport",
     "ban_raw_local_socket_name",

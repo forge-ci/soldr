@@ -1,0 +1,13 @@
+error: undeclared environment read in a proc macro: `MY_SETTING` is not an approved variable
+  --> $DIR/disallowed_external_macro.rs:13:13
+   |
+LL |     let _ = env_macros::read_setting!();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: a proc macro runs inside the compiler, where rustc cannot see this read, so a cached result can be wrong (forge-ci/zccache#1806)
+   = help: take the value as macro input, or get the name approved in dylints/soldr_dylints/src/proc_macro_env_approved.txt
+   = note: `#[deny(ban_proc_macro_env_read)]` on by default
+   = note: this error originates in the macro `env_macros::read_setting` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: aborting due to 1 previous error
+

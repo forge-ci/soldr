@@ -1,0 +1,39 @@
+error: undeclared environment read in a proc macro: `MY_SETTING` is not an approved variable
+  --> $DIR/disallowed_unlisted_name.rs:10:13
+   |
+LL |     let _ = std::env::var("MY_SETTING");
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: a proc macro runs inside the compiler, where rustc cannot see this read, so a cached result can be wrong (forge-ci/zccache#1806)
+   = help: take the value as macro input, or get the name approved in dylints/soldr_dylints/src/proc_macro_env_approved.txt
+   = note: `#[deny(ban_proc_macro_env_read)]` on by default
+
+error: undeclared environment read in a proc macro: `MY_SETTING` is not an approved variable
+  --> $DIR/disallowed_unlisted_name.rs:11:13
+   |
+LL |     let _ = env::var_os("MY_SETTING");
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: a proc macro runs inside the compiler, where rustc cannot see this read, so a cached result can be wrong (forge-ci/zccache#1806)
+   = help: take the value as macro input, or get the name approved in dylints/soldr_dylints/src/proc_macro_env_approved.txt
+
+error: undeclared environment read in a proc macro: `CARGO_PKGNAME` is not an approved variable
+  --> $DIR/disallowed_unlisted_name.rs:13:13
+   |
+LL |     let _ = env::var("CARGO_PKGNAME");
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: a proc macro runs inside the compiler, where rustc cannot see this read, so a cached result can be wrong (forge-ci/zccache#1806)
+   = help: take the value as macro input, or get the name approved in dylints/soldr_dylints/src/proc_macro_env_approved.txt
+
+error: undeclared environment read in a proc macro: `CARGO_CRATE_NAME_EXTRA` is not an approved variable
+  --> $DIR/disallowed_unlisted_name.rs:14:13
+   |
+LL |     let _ = env::var("CARGO_CRATE_NAME_EXTRA");
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: a proc macro runs inside the compiler, where rustc cannot see this read, so a cached result can be wrong (forge-ci/zccache#1806)
+   = help: take the value as macro input, or get the name approved in dylints/soldr_dylints/src/proc_macro_env_approved.txt
+
+error: aborting due to 4 previous errors
+

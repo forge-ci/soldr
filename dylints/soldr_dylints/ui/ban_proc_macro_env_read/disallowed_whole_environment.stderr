@@ -1,0 +1,21 @@
+error: undeclared environment read in a proc macro: `std::env::vars` reads every variable
+  --> $DIR/disallowed_whole_environment.rs:8:13
+   |
+LL |     let _ = std::env::vars().count();
+   |             ^^^^^^^^^^^^^^^^
+   |
+   = note: a proc macro runs inside the compiler, where rustc cannot see this read, so a cached result can be wrong (forge-ci/zccache#1806)
+   = help: take the value as macro input, or get the name approved in dylints/soldr_dylints/src/proc_macro_env_approved.txt
+   = note: `#[deny(ban_proc_macro_env_read)]` on by default
+
+error: undeclared environment read in a proc macro: `std::env::vars_os` reads every variable
+  --> $DIR/disallowed_whole_environment.rs:9:13
+   |
+LL |     let _ = std::env::vars_os().count();
+   |             ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: a proc macro runs inside the compiler, where rustc cannot see this read, so a cached result can be wrong (forge-ci/zccache#1806)
+   = help: take the value as macro input, or get the name approved in dylints/soldr_dylints/src/proc_macro_env_approved.txt
+
+error: aborting due to 2 previous errors
+
