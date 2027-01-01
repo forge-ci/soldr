@@ -118,7 +118,8 @@ fn stop_owner(owner: &RootOwner, grace: Duration, force: bool) -> Result<(), Sol
         "soldr-daemon: pid {pid} holds this root; waiting up to {}s for it to exit",
         grace.as_secs()
     );
-    if client::shutdown_direct(owner.control.as_path()).is_ok() && gone_within(pid, identity, grace) {
+    if client::shutdown_direct(owner.control.as_path()).is_ok() && gone_within(pid, identity, grace)
+    {
         println!("soldr-daemon: stopped (pid {pid})");
         return Ok(());
     }
