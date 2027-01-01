@@ -30,8 +30,6 @@ import json
 import re
 import sys
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -46,7 +44,7 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
     )
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
-for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -60,6 +58,14 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     RemoteName,
     RepositoryTrust,
     Revision,
+)
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpRequest,
+    NetworkFailure,
+    RetryPolicy,
+    parse_json_body,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -282,27 +288,39 @@ class _ProofSigningLike(Protocol):
     def SigstoreSigner(self) -> _SignerLike: ...
 
 
+HTTP = HttpClient()
+NO_ANSWER_STATUS = 0
+
+
 def github_api_fetch(url: str, token: str, *, timeout: float = 20.0) -> ApiResponse:
-    """Perform a single GitHub REST GET request returning an `ApiResponse`."""
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "Cache-Control": "no-cache",
-    }
+    """GET from the GitHub REST API.
+
+    `NO_ANSWER_STATUS` means the server gave no usable answer. Callers accept
+    only 200, so it can never count as proof. The client logs the cause.
+    """
+    headers = HttpHeaders(
+        {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Cache-Control": "no-cache",
+        }
+    )
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers)
+    request = HttpRequest(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return ApiResponse(int(resp.status), json.load(resp))
-    except urllib.error.HTTPError as exc:
+        response = HTTP.fetch(request, policy=RetryPolicy.within(timeout))
+        return ApiResponse(response.http_status, parse_json_body(response.body).value)
+    except NetworkFailure as failure:
+        if failure.http_status is None:
+            return ApiResponse(NO_ANSWER_STATUS, {})
         try:
-            body: object = json.loads(exc.read().decode("utf-8", errors="replace"))
+            said = parse_json_body(failure.answer_body).value
         except ValueError:
-            body = {}
-        return ApiResponse(int(exc.code), body)
-    except (urllib.error.URLError, OSError, ValueError):
-        return ApiResponse(0, {})
+            said = cast(object, {})
+        return ApiResponse(failure.http_status, said)
+    except ValueError:
+        return ApiResponse(NO_ANSWER_STATUS, {})
 
 
 def _api_get_dict(fetch: ApiFetchFn, token: str, path: str) -> _WireJsonMap | None:

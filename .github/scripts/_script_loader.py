@@ -56,3 +56,14 @@ def load_sibling_script(name: str) -> ModuleType:
     """
 
     return load_script_module(Path(__file__).with_name(f"{name}.py"), name)
+
+
+def _load_network_faults() -> ModuleType:
+    loaded = sys.modules.get("network_faults")
+    return loaded or load_script_module(
+        Path(__file__).resolve().parents[2] / "tests" / "network_faults.py"
+    )
+
+
+network_faults = _load_network_faults()
+"""The scripted HTTP server that the tests in `tests/` use."""

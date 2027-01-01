@@ -7,6 +7,7 @@ that `catalogue_http.py` re-exports.
 
 - `HttpClient.fetch` sends one request. `HttpClient.fetch_first` tries several
   URLs for the same content. Both stay inside one time budget.
+- `HttpClient.download` streams into a file and resumes it after a failure.
 - Only GET and HEAD are retried, unless the request says why repeating it is
   safe. A permanent answer such as 404 is never retried.
 - Callers check digests and sizes on the returned body, outside the retry loop,
@@ -28,16 +29,27 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timezone
 from email.message import Message
 from email.utils import parsedate_to_datetime
 from enum import Enum
-from typing import Any, Callable, Mapping, Protocol, Sequence, cast
+from pathlib import Path
+from typing import Any, BinaryIO, Callable, Mapping, Protocol, Sequence, TypeVar, cast
 from urllib.parse import urlsplit, urlunsplit
 
+T = TypeVar("T")
+
 MAX_URL_BYTES = 8192
-_READ_CHUNK_BYTES = 1024 * 1024
+
+
+@dataclass(frozen=True)
+class _ReadLimits:
+    chunk_bytes: int = 1024 * 1024
+    answer_body_bytes: int = 64 * 1024
+
+
+_READ = _ReadLimits()
 
 
 # --- URL policy -------------------------------------------------------------
@@ -133,6 +145,14 @@ def open_url(request: urllib.request.Request, *, timeout: float) -> Any:
     return SAFE_URL_OPENER.open(request, timeout=timeout)
 
 
+def open_lan_url(request: urllib.request.Request, *, timeout: float) -> Any:
+    """Plain HTTP for a service on the runner's own network, such as a mirror.
+
+    Never send a token through it.
+    """
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
 # --- Failure types ----------------------------------------------------------
 
 
@@ -149,6 +169,10 @@ class NetworkFailureKind(Enum):
     SERVER_ERROR = "server-error"
     CLIENT_ERROR = "client-error"
     OTHER = "other"
+
+    # stringly: edge
+    def __str__(self) -> str:
+        return self.value
 
 
 _RESET_ERRNOS = frozenset({errno.ECONNRESET, errno.ECONNABORTED, errno.EPIPE})
@@ -272,8 +296,10 @@ class NetworkFailure(OSError):
     holds it) from every failure to get an answer.
     """
 
-    def __init__(self, record: FailureRecord) -> None:
+    def __init__(self, record: FailureRecord, *, answer_body: bytes = b"") -> None:
         self.record = record
+        self.answer_body = answer_body
+        """What the server said with its "no". It is not in the message."""
         verdict = (
             "the server answered no, which is not a network problem"
             if self.is_answer
@@ -326,6 +352,8 @@ class HttpRequest:
     """Why sending a write twice is harmless. Without it a write is sent once."""
     max_body_bytes: float = math.inf
     """Stop reading and raise `BodyTooLarge` beyond this size."""
+    keep_body_bytes: float = math.inf
+    """Stop reading at this size and return that much, as for a long log."""
 
     @property
     def repeatable(self) -> bool:
@@ -381,6 +409,15 @@ class RetryPolicy:
             budget_secs=timeout_secs,
             single_attempt_because=because,
         )
+
+    @classmethod
+    def within(cls, secs: float) -> RetryPolicy:
+        """Retry only inside the time that one attempt may take.
+
+        A server that hangs costs no more than a single attempt would. A reset
+        or a 502 comes back fast and is repeated.
+        """
+        return cls(attempts=3, timeout_secs=secs, budget_secs=secs)
 
 
 DEFAULT_RETRY_POLICY = RetryPolicy()
@@ -448,6 +485,14 @@ def _log_to_stderr(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+class _LocalFileError(Exception):
+    """Carries a disk error past the retry loop, which is only for the network."""
+
+    def __init__(self, cause: OSError) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+
+
 @dataclass(frozen=True)
 class HttpClient:
     """Sends requests under a `RetryPolicy`.
@@ -474,17 +519,58 @@ class HttpClient:
         `deadline` is a `monotonic()` time that can only shorten the policy's
         budget. It lets several fetches share one budget.
         """
-        if isinstance(request, str):
-            request = HttpRequest(request)
+        sent = HttpRequest(request) if isinstance(request, str) else request
+        return self._repeat(
+            sent,
+            lambda timeout, limit: self._attempt(sent, timeout, limit),
+            policy=policy,
+            deadline=deadline,
+        )
+
+    def download(
+        self,
+        url: str,
+        destination: Path,
+        *,
+        policy: RetryPolicy,
+        expected_bytes: int | None = None,
+    ) -> None:
+        """Stream `url` into a new file. A retry resumes the part already there.
+
+        The caller checks the digest. Fewer than `expected_bytes` is a network
+        failure; more is left for the caller to reject.
+        """
+        request = HttpRequest(url)
+        try:
+            destination.unlink(missing_ok=True)
+            self._repeat(
+                request,
+                lambda timeout, limit: self._transfer(
+                    request, destination, expected_bytes, timeout, limit
+                ),
+                policy=policy,
+                deadline=math.inf,
+            )
+        except _LocalFileError as error:
+            raise error.cause from None
+
+    def _repeat(
+        self,
+        request: HttpRequest,
+        attempt_once: Callable[[float, float], T],
+        *,
+        policy: RetryPolicy,
+        deadline: float,
+    ) -> T:
         started = self.monotonic()
         limit = min(started + policy.budget_secs, deadline)
         max_attempts = policy.attempts if request.repeatable else 1
 
         def failed(attempt: int, error: BaseException) -> NetworkFailure:
+            elapsed = self.monotonic() - started
             return NetworkFailure(
-                _record(
-                    request, error, attempt, max_attempts, self.monotonic() - started
-                )
+                _record(request, error, attempt, max_attempts, elapsed),
+                answer_body=_take_answer_body(error),
             )
 
         attempt = 0
@@ -494,9 +580,7 @@ class HttpClient:
                 raise failed(attempt, TimeoutError())
             attempt += 1
             try:
-                response = self._attempt(
-                    request, min(policy.timeout_secs, remaining), limit
-                )
+                result = attempt_once(min(policy.timeout_secs, remaining), limit)
             except (OSError, http.client.HTTPException) as error:
                 failure = failed(attempt, error)
                 delay = self._delay(policy, attempt, _requested_wait(error))
@@ -509,7 +593,7 @@ class HttpClient:
                         f"attempt={attempt}/{max_attempts} "
                         f"elapsed={self.monotonic() - started:.1f}s"
                     )
-                return response
+                return result
             will_retry = (
                 failure.record.retryable
                 and attempt < max_attempts
@@ -559,14 +643,69 @@ class HttpClient:
         finally:
             opened.close()
 
+    def _transfer(
+        self,
+        request: HttpRequest,
+        destination: Path,
+        expected_bytes: int | None,
+        timeout: float,
+        limit: float,
+    ) -> None:
+        offset = destination.stat().st_size if destination.exists() else 0
+        if expected_bytes is not None and offset >= expected_bytes:
+            offset = 0
+        headers = HttpHeaders({"Range": f"bytes={offset}-"} if offset else {})
+        wire = _wire_request(replace(request, headers=headers))
+        try:
+            opened = self.transport(wire, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            if error.code != 416 or not offset:
+                raise
+            # The part on disk does not match what the server has: start over.
+            error.close()
+            destination.unlink()
+            raise http.client.IncompleteRead(b"") from None
+        try:
+            served = str(opened.headers.get("Content-Range") or "")
+            resumed = opened.status == 206 and served.startswith(f"bytes {offset}-")
+            received = self._copy(opened, destination, limit, append=resumed)
+            declared = str(opened.headers.get("Content-Length") or "")
+            total = received + (offset if resumed else 0)
+            missing = max(
+                int(declared) - received if declared.isdigit() else 0,
+                (expected_bytes or 0) - total,
+            )
+            if missing > 0:
+                raise http.client.IncompleteRead(b"", missing)
+        finally:
+            opened.close()
+
+    def _copy(
+        self, opened: OpenedResponse, destination: Path, limit: float, *, append: bool
+    ) -> int:
+        received = 0
+        with _local_file(destination, append=append) as handle:
+            while chunk := opened.read1(_READ.chunk_bytes):
+                try:
+                    handle.write(chunk)
+                    handle.flush()
+                except OSError as error:
+                    raise _LocalFileError(error) from error
+                received += len(chunk)
+                if self.monotonic() > limit:
+                    raise TimeoutError
+        return received
+
     def _read_body(
         self, request: HttpRequest, opened: OpenedResponse, limit: float
     ) -> bytes:
         """Read to the end, enforcing the budget and the declared length."""
         body = bytearray()
         # `read1` returns after one socket read, so a slow trickle is noticed.
-        while chunk := opened.read1(_READ_CHUNK_BYTES):
+        while chunk := opened.read1(_READ.chunk_bytes):
             body += chunk
+            if len(body) >= request.keep_body_bytes:
+                return bytes(body[: int(request.keep_body_bytes)])
             if len(body) > request.max_body_bytes:
                 raise BodyTooLarge(f"body exceeds {request.max_body_bytes} bytes")
             if self.monotonic() > limit:
@@ -605,6 +744,27 @@ def _endpoint(url: str) -> _Endpoint:
         return _Endpoint(parsed.hostname or "<invalid-url>", parsed.path)
     except ValueError:
         return _Endpoint("<invalid-url>", "")
+
+
+def _local_file(path: Path, *, append: bool) -> BinaryIO:
+    try:
+        return path.open("ab" if append else "wb")
+    except OSError as error:
+        raise _LocalFileError(error) from error
+
+
+def _take_answer_body(error: BaseException) -> bytes:
+    """Close a refused response, keeping a bounded copy of a definite "no"."""
+    if not isinstance(error, urllib.error.HTTPError):
+        return b""
+    try:
+        if classify_failure(error) is NetworkFailureKind.CLIENT_ERROR:
+            return error.read(_READ.answer_body_bytes)
+        return b""
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        return b""
+    finally:
+        error.close()
 
 
 # stringly: edge

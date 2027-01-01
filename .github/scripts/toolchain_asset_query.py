@@ -21,12 +21,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import http.client
 import json
 import sys
-import time
-import urllib.error
-import urllib.request
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -44,15 +40,15 @@ from _ci_domain import (  # noqa: E402
 from catalogue_http import (
     OriginFetchError,
     display_url,
-    open_url,
-    status_fails_over,
+    is_failover_error,
     toolchain_origins,
     validate_https_url,
     with_origin_failover,
 )
+from network_client import HttpClient, NetworkFailure, RetryPolicy
 
-FETCH_ATTEMPTS = 3
-RETRY_BASE_DELAY_SECS = 0.5
+HTTP = HttpClient()
+FETCH_POLICY = RetryPolicy(attempts=3, budget_secs=95, base_delay_secs=0.5)
 
 
 class NetworkFetchError(OriginFetchError):
@@ -313,32 +309,13 @@ def parse_manifest(payload: Any, url: str) -> ToolManifest:
 
 def fetch_bytes(url: str) -> bytes:
     validate_https_url(url, label="tool manifest")
-    shown_url = display_url(url)
-    request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
-    for attempt in range(1, FETCH_ATTEMPTS + 1):
-        try:
-            with open_url(request, timeout=30) as resp:
-                return resp.read()
-        except urllib.error.HTTPError as exc:
-            if attempt == FETCH_ATTEMPTS:
-                raise NetworkFetchError(
-                    f"HTTP {exc.code} fetching {shown_url}",
-                    failover=status_fails_over(exc.code),
-                ) from None
-            time.sleep(RETRY_BASE_DELAY_SECS * (2 ** (attempt - 1)))
-        except (
-            urllib.error.URLError,
-            TimeoutError,
-            ConnectionError,
-            http.client.IncompleteRead,
-        ) as exc:
-            if attempt == FETCH_ATTEMPTS:
-                raise NetworkFetchError(
-                    f"network error fetching {shown_url}: {type(exc).__name__}",
-                    failover=True,
-                ) from None
-            time.sleep(RETRY_BASE_DELAY_SECS * (2 ** (attempt - 1)))
-    raise AssertionError("retry loop exhausted without returning or raising")
+    try:
+        return HTTP.fetch(url, policy=FETCH_POLICY).body
+    except NetworkFailure as failure:
+        raise NetworkFetchError(
+            f"network error fetching the tool manifest: {failure}",
+            failover=is_failover_error(failure),
+        ) from None
 
 
 def decode_json(raw: bytes, url: str) -> Any:

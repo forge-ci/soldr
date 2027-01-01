@@ -151,7 +151,16 @@ class FaultServer:
         self, request: urllib.request.Request, *, timeout: float
     ) -> OpenedResponse:
         """Keep the production HTTPS rule, then connect to this server."""
-        parsed = urlsplit(validate_https_url(request.full_url, label="request URL"))
+        validate_https_url(request.full_url, label="request URL")
+        opened = self.urlopen(request, timeout=timeout)
+        return _SignallingResponse(opened, self._halves_read.release)
+
+    def urlopen(
+        self, target: urllib.request.Request | str, timeout: float
+    ) -> OpenedResponse:
+        """Stands in for `urllib.request.urlopen` in a self-contained script."""
+        request = urllib.request.Request(target) if isinstance(target, str) else target
+        parsed = urlsplit(request.full_url)
         port = self._listener.getsockname()[1]
         local = urllib.request.Request(
             parsed._replace(scheme="http", netloc=f"127.0.0.1:{port}").geturl(),
@@ -160,9 +169,7 @@ class FaultServer:
             headers={**dict(request.header_items()), "Host": parsed.netloc},
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        return _SignallingResponse(
-            opener.open(local, timeout=timeout), self._halves_read.release
-        )
+        return opener.open(local, timeout=timeout)
 
     def client(self) -> HttpClient:
         return HttpClient(
@@ -195,7 +202,7 @@ class _CannedResponse:
     def __init__(self, reply: Reply) -> None:
         self._body = io.BytesIO(reply.body)
         self.status = reply.http_status
-        self.headers = Message()
+        self.headers = _message(reply.headers)
 
     def read1(self, n: int = -1, /) -> bytes:
         return self._body.read(n)
@@ -204,15 +211,40 @@ class _CannedResponse:
         self._body.close()
 
 
-def canned_client(result: Reply | Exception) -> HttpClient:
-    """A client that gets `result` for every request, without any connection."""
+def _message(headers: HttpHeaders) -> Message:
+    message = Message()
+    for name, value in headers.items():
+        message[name] = value
+    return message
+
+
+@dataclass(frozen=True)
+class Sent:
+    """One request as it reached the transport."""
+
+    request: urllib.request.Request
+    timeout: float
+
+
+def canned_client(
+    *results: Reply | Exception, sent: list[Sent] | None = None
+) -> HttpClient:
+    """Plays `results` in order and repeats the last, without any connection."""
+    remaining = list(results)
 
     def answer(request: urllib.request.Request, *, timeout: float) -> OpenedResponse:
+        if sent is not None:
+            sent.append(Sent(request, timeout))
+        result = remaining.pop(0) if len(remaining) > 1 else remaining[0]
         if isinstance(result, Exception):
             raise result
         if result.http_status >= 400:
             raise urllib.error.HTTPError(
-                request.full_url, result.http_status, "", Message(), io.BytesIO()
+                request.full_url,
+                result.http_status,
+                "",
+                _message(result.headers),
+                io.BytesIO(result.body),
             )
         return _CannedResponse(result)
 

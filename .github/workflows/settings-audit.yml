@@ -46,6 +46,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/settings_audit.py
+            .github/scripts/network_client.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py

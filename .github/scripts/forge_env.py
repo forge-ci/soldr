@@ -44,7 +44,6 @@ from __future__ import annotations
 import argparse
 import errno
 import hashlib
-import http.client
 import json
 import os
 import re
@@ -54,9 +53,7 @@ import stat
 import sys
 import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -77,6 +74,14 @@ from forge_mounts import (  # noqa: E402
     mount_sharing,
     read_mountinfo,
     runner_slot_root,
+)
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpMethod,
+    HttpRequest,
+    NetworkFailure,
+    RetryPolicy,
+    open_lan_url,
 )
 
 STDLIB_PYTHON_FLOOR = (3, 10)
@@ -1692,6 +1697,8 @@ def _probe_impl(
 
 
 MIRROR_PROBE_TIMEOUT_SECONDS = 2.0
+# The mirror is plain HTTP on the runner's network.
+MIRROR_HTTP = HttpClient(transport=open_lan_url)
 _MIRROR_URL_RE = re.compile(r"(?:sparse\+)?(https?://[^\s\"'#,}]+)")
 
 
@@ -1722,15 +1729,14 @@ def _probe_mirror_url(
             pass
     except OSError:
         return False
-    req = urllib.request.Request(url, method="HEAD")
+    policy = RetryPolicy.once(
+        "a mirror that is slow to answer is not worth using", timeout_secs=timeout
+    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status = getattr(resp, "status", 200)
-            return isinstance(status, int) and status < 500
-    except urllib.error.HTTPError as exc:
-        return exc.code < 500
-    except (OSError, http.client.HTTPException, urllib.error.URLError):
-        return False
+        MIRROR_HTTP.fetch(HttpRequest(url, method=HttpMethod.HEAD), policy=policy)
+    except NetworkFailure as failure:
+        return failure.http_status is not None and failure.http_status < 500
+    return True
 
 
 def check_cargo_mirror_health(

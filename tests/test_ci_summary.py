@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 from conftest import load_script_module
+from network_faults import Reply, canned_client
 
 from soldr._env import EnvKey
 
@@ -987,8 +988,6 @@ def test_empty_snapshot_exhaustion_fails_closed(monkeypatch):
 
 
 def test_pagination_does_not_trust_stale_total_count(monkeypatch):
-    from io import BytesIO
-
     pages = []
     # A full page with a stale total_count must not hide the next page's failure.
     batches = [
@@ -997,17 +996,15 @@ def test_pagination_does_not_trust_stale_total_count(monkeypatch):
         [],
     ]
 
-    def fetch(request, timeout):
-        pages.append(request.full_url)
-        return BytesIO(
-            json.dumps({"total_count": 100, "jobs": batches[len(pages) - 1]}).encode()
-        )
-
-    monkeypatch.setattr(SUMMARY.urllib.request, "urlopen", fetch)
+    replies = [
+        Reply(json.dumps({"total_count": 100, "jobs": jobs}).encode())
+        for jobs in batches
+    ]
+    monkeypatch.setattr(SUMMARY, "HTTP", canned_client(*replies, sent=pages))
     jobs = SUMMARY.list_run_attempt_jobs("owner/repo", "123", "1", "token")
     assert len(jobs) == 101
     assert SUMMARY.run_attempt_failures(jobs) == ["job 'Linux' concluded failure"]
-    assert pages[-1].endswith("page=2")
+    assert pages[-1].request.full_url.endswith("page=2")
 
 
 def test_settled_run_attempt_jobs_respects_shared_deadline_and_fails_closed(

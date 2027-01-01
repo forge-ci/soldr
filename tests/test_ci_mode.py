@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import re
 from pathlib import Path
@@ -10,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 from conftest import load_script_module
+from network_faults import HttpHeaders, Reply, canned_client
 
 ROOT = Path(__file__).parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
@@ -20,14 +20,9 @@ COVERAGE = load_script_module(
 SHA = "a" * 40
 
 
-class _MockHttpResponse(io.BytesIO):
-    def __init__(self, body: bytes, headers: dict[str, str]) -> None:
-        super().__init__(body)
-        self.headers = headers
-
-
-def _mock_http_response(payload: object, date: str) -> _MockHttpResponse:
-    return _MockHttpResponse(json.dumps(payload).encode(), {"Date": date})
+def _reply(payload: object) -> Reply:
+    headers = HttpHeaders({"Date": "Thu, 01 Oct 2026 17:00:00 GMT"})
+    return Reply(json.dumps(payload).encode(), headers=headers)
 
 
 def _job(name: str) -> str:
@@ -815,26 +810,19 @@ def test_live_lookup_is_bound_to_base_repo_and_requests_fresh_data(monkeypatch) 
         }
     }
     requests = []
-
-    def respond(request, timeout):
-        requests.append((request, timeout))
-        return _mock_http_response(
-            {"permission": "write", "user": {"login": "writer"}},
-            "Thu, 01 Oct 2026 17:00:00 GMT",
-        )
-
-    monkeypatch.setattr(MODE.urllib.request, "urlopen", respond)
+    answer = _reply({"permission": "write", "user": {"login": "writer"}})
+    monkeypatch.setattr(MODE, "HTTP", canned_client(answer, sent=requests))
     monkeypatch.setattr(MODE.time, "time", lambda: 1790874005)
     assert MODE.lookup_author_permission(event, "o/r", "test-token") == "write"
     assert MODE.lookup_author_permission(event, "o/r", "test-token") == "write"
     assert len(requests) == 2  # reruns never reuse a prior decision
-    request, timeout = requests[0]
+    request, timeout = requests[0].request, requests[0].timeout
     assert (
         request.full_url
         == "https://api.github.com/repos/o/r/collaborators/writer/permission"
     )
     assert request.get_header("Cache-control") == "no-cache"
-    assert timeout == 20
+    assert 19 < timeout <= 20
     assert MODE.lookup_author_permission(event, "different/repo", "test-token") is None
     assert len(requests) == 2
 
@@ -849,10 +837,7 @@ def test_permission_api_failure_is_unknown_and_selects_full(monkeypatch) -> None
         }
     }
 
-    def unavailable(*_args, **_kwargs):
-        raise MODE.urllib.error.URLError("permission unavailable")
-
-    monkeypatch.setattr(MODE.urllib.request, "urlopen", unavailable)
+    monkeypatch.setattr(MODE, "HTTP", canned_client(ConnectionResetError()))
     permission = MODE.lookup_author_permission(event, "o/r", "test-token")
     assert permission is None
     assert MODE.select_mode(
@@ -886,18 +871,11 @@ def test_one_selector_is_portable_to_every_fleet_identity(
         }
     }
     requested = []
-
-    def respond(request, timeout):
-        requested.append(request.full_url)
-        return _mock_http_response(
-            {"permission": "read", "user": {"login": "contributor"}},
-            "Thu, 01 Oct 2026 17:00:00 GMT",
-        )
-
-    monkeypatch.setattr(MODE.urllib.request, "urlopen", respond)
+    answer = _reply({"permission": "read", "user": {"login": "contributor"}})
+    monkeypatch.setattr(MODE, "HTTP", canned_client(answer, sent=requested))
     monkeypatch.setattr(MODE.time, "time", lambda: 1790874005)
     permission = MODE.lookup_author_permission(event, repository, "test-token")
-    assert requested == [
+    assert [sent.request.full_url for sent in requested] == [
         f"https://api.github.com/repos/{repository}/collaborators/contributor/permission"
     ]
     assert MODE.SELECTOR_SCHEMA == "fleet-ci-mode/v1"
@@ -1002,16 +980,14 @@ def test_current_pr_lookup_binds_fresh_metadata_to_original_scope(
         data["state"] = "closed"
     requests = []
 
-    def respond(request, timeout):
-        requests.append(request.full_url)
-        return _mock_http_response(data, "Thu, 01 Oct 2026 17:00:00 GMT")
-
-    monkeypatch.setattr(MODE.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(MODE, "HTTP", canned_client(_reply(data), sent=requests))
     monkeypatch.setattr(
         MODE.time, "time", lambda: 1790874000 + (61 if mutation == "stale" else 5)
     )
     result = MODE.lookup_current_pull_request(original, "o/r", "test-token")
-    assert requests == ["https://api.github.com/repos/o/r/pulls/12"]
+    assert [sent.request.full_url for sent in requests] == [
+        "https://api.github.com/repos/o/r/pulls/12"
+    ]
     assert result == (
         {"number": 12, "pull_request": data}
         if mutation in ("valid", "valid-banned-label")

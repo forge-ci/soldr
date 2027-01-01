@@ -5,11 +5,20 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
+from email.message import Message
 from pathlib import Path
 
 import pytest
 import yaml
 from conftest import load_script_module
+from network_faults import (
+    HttpHeaders,
+    NetworkFailure,
+    Reply,
+    Sent,
+    canned_client,
+    canned_failure,
+)
 
 import soldr._env as _env
 from soldr._env import EnvKey
@@ -57,14 +66,9 @@ def live(**overrides: object):
     return fetch
 
 
-def http_error(path: str, code: int, msg: str = "Forbidden") -> urllib.error.HTTPError:
-    return urllib.error.HTTPError(
-        url=f"https://api.github.com{path}",
-        code=code,
-        msg=msg,
-        hdrs=None,  # type: ignore[arg-type]
-        fp=io.BytesIO(b"{}"),
-    )
+def http_error(path: str, code: int, msg: str = "Forbidden") -> NetworkFailure:
+    del path
+    return canned_failure(Reply(msg.encode(), http_status=code))
 
 
 def all_403_fetch(path: str) -> object:
@@ -387,7 +391,7 @@ def test_distinguishes_optional_controls_missing_config_and_service_outage() -> 
                 503,
                 "Service Unavailable",
             ),
-            f"/repos/{REPO}/immutable-releases": urllib.error.URLError("DNS timeout"),
+            f"/repos/{REPO}/immutable-releases": canned_failure(ConnectionResetError()),
         }
     )
     outage_report = AUDIT.evaluate_audit(
@@ -498,21 +502,8 @@ def test_http_fetch_404_not_found_or_missing_branch_fails_closed(
     policy: object,
 ) -> None:
     """RED -> GREEN (#5562): non-'Branch not protected' 404 never verifies branch_protected."""
-    opened_streams: list[io.BytesIO] = []
-
-    def fake_urlopen(req: object, timeout: int = 30) -> object:
-        del timeout
-        fp = io.BytesIO(body)
-        opened_streams.append(fp)
-        raise urllib.error.HTTPError(
-            url=str(getattr(req, "full_url", "")),
-            code=404,
-            msg="Not Found",
-            hdrs={},  # type: ignore[arg-type]
-            fp=fp,
-        )
-
-    monkeypatch.setattr(AUDIT.urllib.request, "urlopen", fake_urlopen)
+    client = canned_client(Reply(body, http_status=404))
+    monkeypatch.setattr(AUDIT, "HTTP", client)
     report = AUDIT.evaluate_audit(
         "nonexistent/repo",
         BASELINE_SPEC,
@@ -524,8 +515,6 @@ def test_http_fetch_404_not_found_or_missing_branch_fails_closed(
     assert report.exit_code == 1
     branch_check = next(c for c in report.checks if c.control == "branch_protected")
     assert branch_check.outcome is AUDIT.ControlOutcome.MISSING_CONFIG
-    assert opened_streams
-    assert all(stream.closed for stream in opened_streams)
 
 
 def test_http_fetch_404_branch_not_protected_verifies_false_and_closes_stream(
@@ -533,18 +522,14 @@ def test_http_fetch_404_branch_not_protected_verifies_false_and_closes_stream(
 ) -> None:
     """RED -> GREEN (#5562): genuine 'Branch not protected' 404 returns None and closes stream."""
     fp = io.BytesIO(b'{"message": "Branch not protected"}')
-
-    def fake_urlopen(req: object, timeout: int = 30) -> object:
-        del timeout
-        raise urllib.error.HTTPError(
-            url=str(getattr(req, "full_url", "")),
-            code=404,
-            msg="Not Found",
-            hdrs={},  # type: ignore[arg-type]
-            fp=fp,
-        )
-
-    monkeypatch.setattr(AUDIT.urllib.request, "urlopen", fake_urlopen)
+    error = urllib.error.HTTPError(
+        url="https://api.github.com/x",
+        code=404,
+        msg="Not Found",
+        hdrs=Message(),
+        fp=fp,
+    )
+    monkeypatch.setattr(AUDIT, "HTTP", canned_client(error))
     result = AUDIT.http_fetch("")(f"/repos/{REPO}/branches/main/protection")
     assert result is None
     assert fp.closed
@@ -625,35 +610,16 @@ def test_http_fetch_paginates_labels_link_header(
     page1_url = f"https://api.github.com/repos/{REPO}/labels?per_page=100"
     page2_url = f"https://api.github.com/repos/{REPO}/labels?per_page=100&page=2"
 
-    class _FakeResponse:
-        def __init__(self, body: bytes, headers: dict[str, str]) -> None:
-            self._body = body
-            self.headers = headers
-
-        def read(self) -> bytes:
-            return self._body
-
-        def __enter__(self) -> _FakeResponse:
-            return self
-
-        def __exit__(self, *_args: object) -> None:
-            return None
-
-    def fake_urlopen(req: object, timeout: int = 30) -> _FakeResponse:
-        del timeout
-        url = str(getattr(req, "full_url", ""))
-        if url == page1_url:
-            return _FakeResponse(
-                json.dumps([{"name": "bug"}]).encode("utf-8"),
-                {"Link": f'<{page2_url}>; rel="next"'},
-            )
-        if url == page2_url:
-            return _FakeResponse(
-                json.dumps([{"name": "ci-full"}]).encode("utf-8"),
-                {},
-            )
-        raise AssertionError(f"unexpected URL: {url}")
-
-    monkeypatch.setattr(AUDIT.urllib.request, "urlopen", fake_urlopen)
+    sent: list[Sent] = []
+    client = canned_client(
+        Reply(
+            json.dumps([{"name": "bug"}]).encode("utf-8"),
+            headers=HttpHeaders({"Link": f'<{page2_url}>; rel="next"'}),
+        ),
+        Reply(json.dumps([{"name": "ci-full"}]).encode("utf-8")),
+        sent=sent,
+    )
+    monkeypatch.setattr(AUDIT, "HTTP", client)
     labels = AUDIT.http_fetch("")(f"/repos/{REPO}/labels?per_page=100")
     assert labels == [{"name": "bug"}, {"name": "ci-full"}]
+    assert [each.request.full_url for each in sent] == [page1_url, page2_url]

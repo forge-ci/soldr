@@ -7,17 +7,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import http.client
 import json
 import shutil
 import sys
 import tarfile
 import tempfile
-import time
-import urllib.error
-import urllib.request
 import zipfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
@@ -44,10 +40,14 @@ from catalogue_http import (  # noqa: E402  # pylint: disable=wrong-import-posit
     OriginFetchError,
     display_url,
     is_failover_error,
-    open_url,
     toolchain_origins,
     validate_https_url,
     with_origin_failover,
+)
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    NetworkFailure,
+    RetryPolicy,
 )
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -106,6 +106,15 @@ class InstallSettings:
 
 
 INSTALL = InstallSettings()
+HTTP = HttpClient()
+DOWNLOAD_POLICY = RetryPolicy(
+    attempts=INSTALL.download_attempts,
+    timeout_secs=INSTALL.download_timeout_secs,
+    # Every attempt may use its whole timeout, and a large archive may take
+    # longer than that while bytes keep coming.
+    budget_secs=7200,
+    base_delay_secs=INSTALL.retry_base_delay_secs,
+)
 
 
 @dataclass(frozen=True)
@@ -219,24 +228,11 @@ class InstalledTool:
         }
 
 
-def retry_network(action: Callable[[], T], *, label: str) -> T:
-    """Retry bounded transient I/O failures without weakening verification."""
-    for attempt in range(1, INSTALL.download_attempts + 1):
-        try:
-            return action()
-        except (
-            urllib.error.URLError,
-            TimeoutError,
-            ConnectionError,
-            http.client.IncompleteRead,
-        ) as error:
-            if attempt == INSTALL.download_attempts:
-                raise OriginFetchError(
-                    f"{label} failed after {INSTALL.download_attempts} attempts: {type(error).__name__}",
-                    failover=is_failover_error(error),
-                ) from None
-            time.sleep(INSTALL.retry_base_delay_secs * (2 ** (attempt - 1)))
-    raise AssertionError("retry loop exhausted without returning or raising")
+def _origin_error(label: str, failure: NetworkFailure) -> OriginFetchError:
+    """Say what failed, and whether another origin may still serve it."""
+    return OriginFetchError(
+        f"{label} failed: {failure}", failover=is_failover_error(failure)
+    )
 
 
 def asset_name(tool: str, version: str, target: str) -> str:
@@ -503,12 +499,10 @@ def select_entry(
 
 
 def fetch_bytes(url: str, *, label: str) -> bytes:
-    def read() -> bytes:
-        request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
-        with open_url(request, timeout=INSTALL.download_timeout_secs) as response:
-            return cast(bytes, response.read())
-
-    return retry_network(read, label=label)
+    try:
+        return HTTP.fetch(url, policy=DOWNLOAD_POLICY).body
+    except NetworkFailure as failure:
+        raise _origin_error(label, failure) from None
 
 
 def validate_publication_state_url(value: object, generation: str) -> str:
@@ -897,20 +891,11 @@ def download_one_of(urls: Sequence[object], expected: str, output: Path) -> str:
     last_error: SystemExit | None = None
     for raw_url in urls:
         url = str(raw_url)
-
-        def transfer(source_url: str = url) -> None:
-            output.unlink(missing_ok=True)
-            request = urllib.request.Request(
-                source_url, headers={"Accept-Encoding": "identity"}
-            )
-            with (
-                open_url(request, timeout=INSTALL.download_timeout_secs) as response,
-                output.open("wb") as handle,
-            ):
-                shutil.copyfileobj(response, handle)
-
         try:
-            retry_network(transfer, label=f"download {display_url(url)}")
+            HTTP.download(url, output, policy=DOWNLOAD_POLICY)
+        except NetworkFailure as failure:
+            last_error = _origin_error(f"download {display_url(url)}", failure)
+            continue
         except SystemExit as error:
             last_error = error
             continue

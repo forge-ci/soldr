@@ -34,7 +34,7 @@ from network_client import (  # noqa: E402
     SafeRedirectHandler,
     classify_failure,
 )
-from network_faults import Fault, FaultServer, Reply  # noqa: E402
+from network_faults import Fault, FaultServer, Reply, Script  # noqa: E402
 
 URL = "https://one.invalid/files/tool.json"
 MIRROR = "https://two.invalid/files/tool.json"
@@ -337,3 +337,70 @@ def test_a_redirect_to_another_host_drops_the_token(target: str, kept: bool) -> 
     )
     assert redirected is not None
     assert redirected.has_header("Authorization") is kept
+
+
+# --- Downloads, bounded reads and refused bodies (soldr#6006) ---------------
+
+FILE_URL = "https://example.com/file"
+DOWNLOAD = RetryPolicy(attempts=3)
+
+
+def test_download_starts_over_when_the_server_refuses_the_range(
+    tmp_path: Path,
+) -> None:
+    script = Script(
+        {FILE_URL: [Fault.RESET_MID_BODY, Reply(http_status=416), Reply(b"whole")]}
+    )
+    with FaultServer(script) as server:
+        server.client().download(FILE_URL, tmp_path / "out", policy=DOWNLOAD)
+    assert (tmp_path / "out").read_bytes() == b"whole"
+    assert "range:" not in server.request_heads[2].lower()
+
+
+def test_download_treats_a_short_file_as_a_network_failure(tmp_path: Path) -> None:
+    with FaultServer(Script({FILE_URL: [Reply(b"short")]})) as server:
+        with pytest.raises(NetworkFailure) as raised:
+            server.client().download(
+                FILE_URL, tmp_path / "out", policy=DOWNLOAD, expected_bytes=50
+            )
+    assert raised.value.kind is NetworkFailureKind.TRUNCATED_BODY
+
+
+def test_download_never_retries_a_disk_error(tmp_path: Path) -> None:
+    with FaultServer(Script({FILE_URL: [Reply(b"x")]})) as server:
+        with pytest.raises(FileNotFoundError):
+            server.client().download(
+                FILE_URL, tmp_path / "missing" / "out", policy=DOWNLOAD
+            )
+    assert server.hits[FILE_URL] == 1
+
+
+def test_a_long_body_is_cut_on_request_without_an_error() -> None:
+    with FaultServer(Script({FILE_URL: [Reply(b"0123456789")]})) as server:
+        request = HttpRequest(FILE_URL, keep_body_bytes=4)
+        assert server.client().fetch(request).body == b"0123"
+
+
+def test_a_refusal_keeps_its_body_out_of_the_message() -> None:
+    with FaultServer(Script({FILE_URL: [Reply(b"why not", 404)]})) as server:
+        with pytest.raises(NetworkFailure) as raised:
+            server.client().fetch(FILE_URL)
+    assert raised.value.answer_body == b"why not"
+    assert "why not" not in str(raised.value)
+
+
+def test_within_does_not_wait_twice_for_a_server_that_hangs() -> None:
+    now = [0.0]
+    sent: list[float] = []
+
+    def hang(request: urllib.request.Request, *, timeout: float) -> OpenedResponse:
+        del request
+        sent.append(timeout)
+        now[0] += timeout
+        raise TimeoutError
+
+    client = HttpClient(transport=hang, sleep=lambda _s: None, monotonic=lambda: now[0])
+    with pytest.raises(NetworkFailure):
+        client.fetch(FILE_URL, policy=RetryPolicy.within(20))
+    assert sent == [20]
+    assert now == [20]

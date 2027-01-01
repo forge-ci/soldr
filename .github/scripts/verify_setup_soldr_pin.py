@@ -5,14 +5,12 @@ import json
 import re
 import subprocess
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 # Use typed Git client without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
-for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -28,10 +26,19 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     RemoteName,
     RepoRelPath,
 )
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpMethod,
+    HttpRequest,
+    NetworkFailure,
+    RetryPolicy,
+)
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
+HTTP = HttpClient()
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SETUP_SOLDR_REPO = "https://github.com/zackees/setup-soldr.git"
 SETUP_SOLDR_RELEASE_REF = "refs/tags/dev"
@@ -383,27 +390,28 @@ def github_api(
     method: str, path: str, token: str, payload: dict | None = None
 ) -> dict | list:
     data = None
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
+    headers = HttpHeaders(
+        {
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+    )
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(
+    request = HttpRequest(
         f"https://api.github.com{path}",
-        data=data,
+        method=HttpMethod(method),
         headers=headers,
-        method=method,
+        body=data,
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            raw = response.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
+        raw = HTTP.fetch(request, policy=RetryPolicy.within(30)).body.decode("utf-8")
+    except NetworkFailure as exc:
+        detail = exc.answer_body.decode("utf-8", errors="replace")
         raise RuntimeError(
-            f"GitHub API {method} {path} failed: {exc.code} {detail}"
+            f"GitHub API {method} {path} failed: {exc} {detail}"
         ) from exc
     return json.loads(raw) if raw else {}
 

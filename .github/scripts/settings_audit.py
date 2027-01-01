@@ -33,15 +33,24 @@ import argparse
 import json
 import re
 import sys
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_SCRIPTS = Path(__file__).resolve().parent
+for _p in (_SCRIPTS, _SCRIPTS.parents[1] / "src"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpRequest,
+    NetworkFailure,
+    RetryPolicy,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -52,6 +61,8 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
+HTTP = HttpClient()
+API_POLICY = RetryPolicy.within(30)
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = ROOT / "ci" / "repo-settings.json"
 
@@ -440,12 +451,7 @@ def _is_branch_not_protected_404(raw_body: str) -> bool:
     )
 
 
-def _classify_http_error(path: str, error: urllib.error.HTTPError) -> Unreadable:
-    code = int(error.code)
-    try:
-        error.close()
-    except Exception:
-        pass
+def _classify_http_status(path: str, code: int) -> Unreadable:
     if code in (401, 403):
         return Unreadable(
             f"{path}: HTTP {code}",
@@ -474,20 +480,8 @@ def _classify_fetch_error(
             kind=error.kind,
             status_code=error.status_code,
         )
-    if isinstance(error, urllib.error.HTTPError):
-        return _classify_http_error(path, error)
-    if isinstance(
-        error,
-        (
-            urllib.error.URLError,
-            TimeoutError,
-            OSError,
-            json.JSONDecodeError,
-            UnicodeDecodeError,
-        ),
-    ):
-        msg = redact_secrets(f"{path}: {type(error).__name__}: {error}", secrets)
-        return Unreadable(msg, kind=FetchFailureKind.SERVICE_OUTAGE)
+    if isinstance(error, NetworkFailure) and error.http_status is not None:
+        return _classify_http_status(path, error.http_status)
     msg = redact_secrets(f"{path}: {type(error).__name__}: {error}", secrets)
     return Unreadable(msg, kind=FetchFailureKind.SERVICE_OUTAGE)
 
@@ -524,38 +518,30 @@ def parse_http_json_page(raw_body: str, next_url: str | None) -> _HttpJsonPage:
 def _fetch_http_page(
     url: str,
     path: str,
-    headers: Mapping[str, str],
+    headers: HttpHeaders,
     secrets: Sequence[str],
 ) -> _HttpJsonPage:
-    request = urllib.request.Request(url, headers=dict(headers))
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            raw_body = response.read().decode("utf-8")
-            follow = _next_link_url(getattr(response, "headers", None))
-            return parse_http_json_page(raw_body, follow)
-    except urllib.error.HTTPError as error:
-        if error.code == 404 and path.endswith("/protection"):
-            try:
-                raw_bytes = error.read()
-            except (AttributeError, OSError):
-                raw_bytes = b""
-            finally:
-                error.close()
-            raw_body = raw_bytes.decode("utf-8", errors="replace")
-            if _is_branch_not_protected_404(raw_body):
+        response = HTTP.fetch(HttpRequest(url, headers=headers), policy=API_POLICY)
+        return parse_http_json_page(
+            response.body.decode("utf-8"), _next_link_url(response.headers)
+        )
+    except NetworkFailure as error:
+        if error.http_status == 404 and path.endswith("/protection"):
+            said = error.answer_body.decode("utf-8", errors="replace")
+            if _is_branch_not_protected_404(said):
                 return _HttpJsonPage(payload=None, next_url=None)
-        raise _classify_http_error(path, error) from error
-    except Exception as error:
+        raise _classify_fetch_error(path, error, secrets) from error
+    except ValueError as error:
         raise _classify_fetch_error(path, error, secrets) from error
 
 
 def http_fetch(token: str) -> Fetch:
     """Create a read-only GitHub REST API fetcher with typed error mapping."""
     secrets = (token,) if token else ()
-    headers = {
-        "Accept": "application/vnd.github+json",
-        **({"Authorization": f"Bearer {token}"} if token else {}),
-    }
+    headers = HttpHeaders({"Accept": "application/vnd.github+json"})
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
 
     def fetch(path: str) -> object:
         next_url: str | None = f"https://api.github.com{path}"

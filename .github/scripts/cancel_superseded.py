@@ -17,20 +17,28 @@ queue run for the same PR is cancelled. Ported from obs-rust/obs-studio's
 from __future__ import annotations
 
 import argparse
-import http.client
-import json
 import re
 import sys
-import urllib.error
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import NoReturn, cast
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_SCRIPTS = Path(__file__).resolve().parent
+for _p in (_SCRIPTS, _SCRIPTS.parents[1] / "src"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    HttpMethod,
+    HttpRequest,
+    NetworkFailure,
+    RetryPolicy,
+    parse_json_body,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -41,6 +49,8 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
         f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
     )
 
+HTTP = HttpClient()
+API_POLICY = RetryPolicy.within(30)
 DEFAULT_GITHUB_SERVER_URL = "https://github.com"
 QUEUE_RE = re.compile(r"(?:^|/)gh-readonly-queue/[^/]+/pr-(\d+)-[0-9a-f]+$")
 _CREDENTIAL_REDACT_RE = re.compile(
@@ -324,19 +334,18 @@ def superseded(
 
 
 def api(path: str, method: str = "GET") -> object:
-    request = Request(
+    request = HttpRequest(
         f"https://api.github.com/{path}",
-        method=method,
-        headers={
-            "Authorization": f"Bearer {_env.require(EnvKey.GH_TOKEN)}",
-            "Accept": "application/vnd.github+json",
-        },
+        method=HttpMethod(method),
+        headers=HttpHeaders(
+            {
+                "Authorization": f"Bearer {_env.require(EnvKey.GH_TOKEN)}",
+                "Accept": "application/vnd.github+json",
+            }
+        ),
     )
-    with urlopen(request, timeout=30) as response:
-        body = response.read()
-    if not body:
-        return {}
-    return cast(object, json.loads(body))
+    body = HTTP.fetch(request, policy=API_POLICY).body
+    return parse_json_body(body).value if body else {}
 
 
 def classify_cancel_error(
@@ -348,8 +357,8 @@ def classify_cancel_error(
 ) -> CancelAttempt:
     """Classify a failed cancel API call into a typed, actionable attempt."""
     manual_cmd = f"gh run cancel {run_id} --repo {repo}"
-    if isinstance(exc, HTTPError):
-        code = int(exc.code)
+    if isinstance(exc, NetworkFailure) and exc.http_status is not None:
+        code = exc.http_status
         if code == 409:
             return CancelAttempt(
                 run_id=run_id,
@@ -406,25 +415,13 @@ def classify_cancel_error(
                 f"`{manual_cmd}`."
             ),
         )
-    if isinstance(exc, urllib.error.URLError):
-        reason_name = type(exc.reason).__name__
-        return CancelAttempt(
-            run_id=run_id,
-            run_url=run_url,
-            outcome=CancelOutcomeKind.TRANSPORT_ERROR,
-            http_status=None,
-            detail=f"transport error ({reason_name}) calling GitHub Actions API",
-            remediation=(
-                f"Check GitHub API connectivity and cancel manually if {run_url} "
-                f"is still active: `{manual_cmd}`."
-            ),
-        )
+    cause = str(exc.kind) if isinstance(exc, NetworkFailure) else type(exc).__name__
     return CancelAttempt(
         run_id=run_id,
         run_url=run_url,
         outcome=CancelOutcomeKind.TRANSPORT_ERROR,
         http_status=None,
-        detail=f"transport error ({type(exc).__name__}) calling GitHub Actions API",
+        detail=f"transport error ({cause}) calling GitHub Actions API",
         remediation=(
             f"Check GitHub API connectivity and cancel manually if {run_url} "
             f"is still active: `{manual_cmd}`."
@@ -510,12 +507,7 @@ def cancel_runs(
             continue
         try:
             api_call(f"repos/{repo}/actions/runs/{run_id}/cancel", "POST")
-        except (
-            HTTPError,
-            urllib.error.URLError,
-            http.client.HTTPException,
-            OSError,
-        ) as exc:
+        except OSError as exc:
             attempts.append(
                 classify_cancel_error(exc, repo=repo, run_id=run_id, run_url=url)
             )
@@ -572,14 +564,7 @@ def run_cancellation(
                 "GET",
             )
             runs.extend(parse_workflow_runs(listing))
-    except (
-        HTTPError,
-        urllib.error.URLError,
-        http.client.HTTPException,
-        OSError,
-        KeyError,
-        ValueError,
-    ) as exc:
+    except (OSError, KeyError, ValueError) as exc:
         err = classify_cancel_error(
             exc, repo=repo, run_id=current_run_id, run_url=current_url
         )

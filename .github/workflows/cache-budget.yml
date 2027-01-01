@@ -75,6 +75,7 @@ jobs:
           sparse-checkout: |
             .github/scripts/cache_budget_plan.py
             .github/scripts/forge_route.py
+            .github/scripts/network_client.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -169,6 +170,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/check_cache_budget.py
+            .github/scripts/network_client.py
             .github/scripts/cache_families.py
             ci.toml
             src/soldr/__init__.py

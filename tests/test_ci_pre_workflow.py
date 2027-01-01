@@ -322,6 +322,7 @@ def test_the_budget_script_is_stdlib_only_with_a_runtime_floor() -> None:
         REPO_ROOT / "src/soldr/_env.py",
         REPO_ROOT / "src/soldr/_env_keys.py",
         REPO_ROOT / ".github/scripts/cache_families.py",
+        REPO_ROOT / ".github/scripts/network_client.py",
         *sorted((REPO_ROOT / "ci/_tools").glob("*.py")),
     ]
     # Every local import allowed below has its source scanned as well.
