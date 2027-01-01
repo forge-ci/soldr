@@ -446,7 +446,11 @@ async fn download_rustup_init_asset(url: &str) -> Result<DownloadedAsset, SoldrE
     let client = asset_http_client("rustup-init bootstrap")?;
     let resp = send_asset_request(get_request(&client, url), url, ASSET_HEADER_TIMEOUT)
         .await
-        .map_err(|error| SoldrError::Network(format!("bootstrap: GET {url}: {error}")))?;
+        .map_err(|error| {
+            error.map_network_message(|message| {
+                format!("bootstrap: GET {url}: network error: {message}")
+            })
+        })?;
     stream_response_to_temp_file(resp, url, ASSET_IDLE_TIMEOUT).await
 }
 

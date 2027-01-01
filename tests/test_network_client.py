@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import http.client
 import io
+import re
 import socket
 import ssl
 import sys
@@ -91,6 +92,15 @@ def test_http_statuses_classify(
     status: int, headers: dict[str, str], kind: NetworkFailureKind
 ) -> None:
     assert classify_failure(http_error(status, headers)) is kind
+
+
+def test_rust_names_the_same_failure_kinds() -> None:
+    root = Path(__file__).resolve().parents[1]
+    source = root / "crates" / "soldr-core" / "src" / "core" / "network_error.rs"
+    names = source.read_text(encoding="utf-8").split("fn as_str", 1)[1]
+    names = names.split("fn from_status", 1)[0]
+    rust = re.findall(r'Self::\w+ => "([a-z-]+)"', names)
+    assert rust == [kind.value for kind in NetworkFailureKind]
 
 
 def test_message_text_never_decides_the_kind() -> None:

@@ -89,9 +89,10 @@ async fn download_optional(
         return Ok(None);
     }
     if !(200..300).contains(&status) {
-        return Err(SoldrError::Network(format!(
-            "binstall: HTTP {status} downloading {what} {url}"
-        )));
+        return Err(SoldrError::network_status(
+            status,
+            format!("binstall: HTTP {status} downloading {what} {url}"),
+        ));
     }
     Ok(Some(
         stream_response_to_temp_file(resp, url, ASSET_IDLE_TIMEOUT).await?,
@@ -266,9 +267,10 @@ async fn probe_candidates(
             return Ok(Some((url, fmt)));
         }
         if !guessed && !is_gone(status) {
-            return Err(SoldrError::Network(format!(
-                "binstall: HTTP {status} probing {crate_name} v{version} pkg-url"
-            )));
+            return Err(SoldrError::network_status(
+                status,
+                format!("binstall: HTTP {status} probing {crate_name} v{version} pkg-url"),
+            ));
         }
     }
     Ok(None)

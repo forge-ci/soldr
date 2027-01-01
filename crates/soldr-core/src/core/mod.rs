@@ -52,6 +52,7 @@ pub mod managed_command;
 /// soldr#3407 — zccache cache-hit delivery mode (`ZCCACHE_MODE`), resolved
 /// once and injected on the cargo child.
 pub mod materialization_mode;
+mod network_error;
 /// soldr#5600 — dependency-neutral normalized path primitive for cache keys.
 pub mod normalized_path;
 mod paths;
@@ -135,6 +136,7 @@ pub use installer_watchdog::{
 };
 pub use linker_kind::{InvalidLinkerKind, LinkerKind};
 pub use managed_command::{ChildEnvPolicy, ManagedCommand, WrapperEnvAction};
+pub use network_error::{NetworkError, NetworkFailureKind};
 pub use normalized_path::{lexical_normalize, strip_windows_verbatim_prefix, NormalizedPath};
 pub use paths::{
     default_root, resolve_cargo_home, resolve_rustup_home, AutoGcConfig, CookConfig, GcConfig,
@@ -221,7 +223,7 @@ pub enum SoldrError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
     #[error("network error: {0}")]
-    Network(String),
+    Network(NetworkError),
     #[error("tool not found: {0}")]
     ToolNotFound(String),
     /// GitHub answered 404 for a release lookup: the repository or its

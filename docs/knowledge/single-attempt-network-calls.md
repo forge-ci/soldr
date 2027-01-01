@@ -1,8 +1,8 @@
 ---
 type: concept
 title: "Single-Attempt Network Calls Fail Releases"
-description: "Why one dropped connection failed Auto Release 53147378239, and why Python network calls must go through the shared client"
-sources: "forge-ci/soldr#6003, forge-ci/soldr#6004, forge-ci/soldr#6005, forge-ci/soldr#6006, forge-ci/soldr#6007"
+description: "Why one dropped connection failed Auto Release 53147378239, and why network calls must go through a shared client"
+sources: "forge-ci/soldr#6003, forge-ci/soldr#6004, forge-ci/soldr#6005, forge-ci/soldr#6006, forge-ci/soldr#6007, forge-ci/soldr#6008"
 status: enforced
 enforced_by: .github/scripts/network_access_lint.py
 ---
@@ -45,4 +45,5 @@ A script opens a URL once and treats any error as the answer. Connections drop n
 
 - [`.github/scripts/network_access_lint.py`](../../.github/scripts/network_access_lint.py) (`NET-001`) runs in `./push`, `soldr lint` and the CI Lint job. Its exceptions are exact counts with reasons.
 - [`tests/test_network_client.py`](../../tests/test_network_client.py), [`tests/test_release_network_gates.py`](../../tests/test_release_network_gates.py) and [`tests/test_script_network_reads.py`](../../tests/test_script_network_reads.py) drop real connections on a local server.
+- Rust has the same rule for every crate: `ban_raw_network_access` and [`docs/FETCH_NETWORK.md`](../FETCH_NETWORK.md).
 - Known gaps are listed in [`docs/QUALITY_POLICIES.md`](../QUALITY_POLICIES.md).

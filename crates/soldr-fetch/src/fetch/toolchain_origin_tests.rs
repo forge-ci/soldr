@@ -288,11 +288,11 @@ fn status_failover_is_404_and_5xx_only() {
         assert!(!status_fails_over(status), "{status} must not fail over");
     }
     assert!(matches!(
-        OriginError::from_status(404, SoldrError::Network("x".into())),
+        OriginError::from_status(404, SoldrError::network_status(404, "x")),
         OriginError::Unavailable(_)
     ));
     assert!(matches!(
-        OriginError::from_status(403, SoldrError::Network("x".into())),
+        OriginError::from_status(403, SoldrError::network_status(403, "x")),
         OriginError::Fatal(_)
     ));
 }
@@ -315,8 +315,8 @@ fn failover_moves_on_when_an_origin_is_unavailable() {
             async move {
                 if origin.starts_with("https://a.") {
                     assert!(!is_last);
-                    Err(OriginError::Unavailable(SoldrError::Network(
-                        "HTTP 404".into(),
+                    Err(OriginError::Unavailable(SoldrError::network_status(
+                        404, "HTTP 404",
                     )))
                 } else {
                     Ok(origin)
@@ -362,9 +362,9 @@ fn failover_returns_the_last_error_when_every_origin_is_down() {
                 seen_last.fetch_add(1, Ordering::SeqCst);
             }
             async move {
-                Err(OriginError::Unavailable(SoldrError::Network(format!(
-                    "down: {origin}"
-                ))))
+                Err(OriginError::Unavailable(SoldrError::network_timeout(
+                    format!("down: {origin}"),
+                )))
             }
         },
     ));

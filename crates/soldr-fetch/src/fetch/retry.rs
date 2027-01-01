@@ -30,7 +30,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use crate::core::SoldrError;
+use crate::core::{NetworkError, SoldrError};
 
 /// Total attempts, including the first. Matches the value the three
 /// pre-existing loops independently converged on.
@@ -64,10 +64,19 @@ const _: () = assert!(FETCH_ATTEMPTS >= 2);
 
 /// Whether `err` is worth another attempt.
 ///
-/// `Network` covers connect/read/decode failures and non-success HTTP. Any
-/// integrity or layout error is excluded on purpose — see the module docs.
+/// A `Network` failure says so itself, from its type or HTTP status: a 4xx
+/// answer and a rejected certificate are final. Any integrity or layout error
+/// is excluded on purpose — see the module docs.
 pub(crate) fn is_transient(err: &SoldrError) -> bool {
-    matches!(err, SoldrError::ToolNotFound(_) | SoldrError::Network(_))
+    matches!(err, SoldrError::ToolNotFound(_))
+        || err.as_network().is_some_and(NetworkError::is_retryable)
+}
+
+/// `, kind=reset` for a retry log line, or nothing if `err` has no kind.
+pub(crate) fn kind_label(err: &SoldrError) -> String {
+    err.as_network()
+        .map(|failure| format!(", kind={}", failure.kind()))
+        .unwrap_or_default()
 }
 
 /// Run `operation`, retrying transient failures with exponential backoff.
@@ -193,8 +202,9 @@ where
             return Err(err);
         };
         eprintln!(
-            "soldr: transient error fetching {what} (attempt {attempt}/{attempts}): \
-             {err}; retrying in {pause:?}"
+            "soldr: transient error fetching {what} (attempt {attempt}/{attempts}{}): \
+             {err}; retrying in {pause:?}",
+            kind_label(&err)
         );
         if !pause.is_zero() {
             kernal_api::rt::tokio::time::sleep(pause).await;
@@ -206,6 +216,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::NetworkFailureKind;
     use std::cell::Cell;
 
     const NO_SLEEP: Duration = Duration::ZERO;
@@ -234,7 +245,10 @@ mod tests {
                 calls.set(calls.get() + 1);
                 async {
                     if calls.get() < 3 {
-                        Err(SoldrError::Network("error decoding response body".into()))
+                        Err(SoldrError::network(
+                            NetworkFailureKind::TruncatedBody,
+                            "short body",
+                        ))
                     } else {
                         Ok("bundle")
                     }
@@ -308,14 +322,14 @@ mod tests {
                 // the `Cell` itself into the coroutine, and the assertion below
                 // still needs it.
                 let attempt = calls.get();
-                async move { Err(SoldrError::Network(format!("attempt {attempt}"))) }
+                async move { Err(SoldrError::network_timeout(format!("attempt {attempt}"))) }
             },
         ));
         assert_eq!(calls.get(), 4, "should stop at the attempt budget");
         // The caller sees the *last* failure, not a synthesized wrapper, so the
         // original cause is still in the log.
         match result {
-            Err(SoldrError::Network(message)) => assert_eq!(message, "attempt 4"),
+            Err(SoldrError::Network(failure)) => assert_eq!(failure.to_string(), "attempt 4"),
             other => panic!("expected the final Network error, got {other:?}"),
         }
     }
@@ -342,7 +356,7 @@ mod tests {
                 async {
                     // Each attempt consumes a large slice of FETCH_TOTAL_BUDGET.
                     kernal_api::rt::tokio::time::sleep(TINY_BUDGET / 2).await;
-                    Err(SoldrError::Network("timed out".into()))
+                    Err(SoldrError::network_timeout("timed out"))
                 }
             },
         ));
@@ -375,7 +389,10 @@ mod tests {
                     if calls.get() == 1 {
                         kernal_api::rt::tokio::time::sleep(TINY_BUDGET + Duration::from_millis(20))
                             .await;
-                        Err(SoldrError::Network("truncated after progress".into()))
+                        Err(SoldrError::network(
+                            NetworkFailureKind::TruncatedBody,
+                            "truncated",
+                        ))
                     } else {
                         Ok("recovered")
                     }
@@ -388,7 +405,18 @@ mod tests {
 
     #[test]
     fn transient_predicate_covers_network_and_not_found_only() {
-        assert!(is_transient(&SoldrError::Network("timeout".into())));
+        assert!(is_transient(&SoldrError::network_timeout("timeout")));
+        // The kind decides, whatever the message says.
+        assert!(!is_transient(&SoldrError::network_status(
+            404,
+            "HTTP 503 timed out"
+        )));
+        assert!(is_transient(&SoldrError::network_status(
+            503,
+            "failed: HTTP 404"
+        )));
+        let rejected = NetworkError::certificate_rejected("connection reset");
+        assert!(!is_transient(&rejected.into()));
         assert!(is_transient(&SoldrError::ToolNotFound(
             "not published yet".into()
         )));

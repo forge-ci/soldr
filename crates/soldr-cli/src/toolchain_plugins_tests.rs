@@ -112,7 +112,12 @@ fn fetch_failure_falls_back_to_cargo_install() {
     install_plugin_with(
         "cargo-nextest",
         &spec,
-        |_, _| Err(SoldrError::Network("offline fixture".to_string())),
+        |_, _| {
+            Err(SoldrError::network(
+                crate::core::NetworkFailureKind::Other,
+                "offline fixture",
+            ))
+        },
         || {
             installs.set(installs.get() + 1);
             Ok(0)

@@ -230,11 +230,10 @@ impl PendingRequest {
             Err(error) if strict => {
                 return Err(std::io::Error::new(
                     error.kind(),
-                    format!(
-                        "{} {} (strict): {error}",
-                        MIRROR_ENV_VAR,
-                        safe_asset_url(target)
-                    ),
+                    StrictMirrorError {
+                        mirror: safe_asset_url(target),
+                        source: error,
+                    },
                 ))
             }
             Ok(response) => format!("HTTP {}", response.status()),
@@ -281,6 +280,27 @@ pub(crate) async fn send_asset_request(
         .map(|(response, _)| response)
 }
 
+/// A mirror that is the only permitted source did not answer.
+#[derive(Debug)]
+pub(super) struct StrictMirrorError {
+    /// The mirror URL, without credentials or a query.
+    pub(super) mirror: String,
+    source: std::io::Error,
+}
+
+impl std::fmt::Display for StrictMirrorError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { mirror, source } = self;
+        write!(formatter, "{MIRROR_ENV_VAR} {mirror} (strict): {source}")
+    }
+}
+
+impl std::error::Error for StrictMirrorError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 pub(in crate::fetch) async fn send_asset_request_with_source(
     request: PendingRequest,
     url: &str,
@@ -293,7 +313,7 @@ pub(in crate::fetch) async fn send_asset_request_with_source(
     )
     .await
     .map_err(|_| {
-        SoldrError::Network(format!(
+        SoldrError::network_timeout(format!(
             "asset request timed out waiting for headers: {safe_url}"
         ))
     })?

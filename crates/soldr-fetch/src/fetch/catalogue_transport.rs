@@ -17,7 +17,7 @@ use super::stream_download::{
     send_asset_request_with_source, stream_catalogue_part_to_temp_file, DownloadedAsset,
     ASSET_IDLE_TIMEOUT,
 };
-use crate::core::{SoldrError, SoldrPaths};
+use crate::core::{NetworkFailureKind, SoldrError, SoldrPaths};
 use crate::platform::sync::AsyncMutex as Mutex;
 
 #[path = "catalogue_part_retry.rs"]
@@ -408,14 +408,17 @@ fn multipart_origin(parts: &[Part]) -> String {
 }
 
 pub(crate) fn congestion_error(error: &SoldrError) -> bool {
-    let text = error.to_string().to_ascii_lowercase();
-    text.contains("429")
-        || text.contains("503")
-        || text.contains("retry-after")
-        || text.contains("timed out")
-        || text.contains("stalled")
-        || text.contains("interrupted")
-        || text.contains("reset")
+    error.as_network().is_some_and(|failure| {
+        failure.http_status() == Some(503)
+            || failure.retry_after().is_some()
+            || matches!(
+                failure.kind(),
+                NetworkFailureKind::RateLimited
+                    | NetworkFailureKind::Timeout
+                    | NetworkFailureKind::Reset
+                    | NetworkFailureKind::TruncatedBody
+            )
+    })
 }
 
 /// Start in manifest order and replenish only after a completion.  Retries
@@ -516,8 +519,10 @@ async fn materialize_catalogue_parts_with(
                     // payload. A part that gives up still returns its error.
                     if !crate::core::quiet::diagnostics_suppressed() {
                         eprintln!(
-                            "soldr: catalogue part {} attempt {} failed: {error}; retrying in {delay:?}",
-                            parts[index].number, attempts[index]
+                            "soldr: catalogue part {} attempt {} failed{}: {error}; retrying in {delay:?}",
+                            parts[index].number,
+                            attempts[index],
+                            crate::fetch::retry::kind_label(&error)
                         );
                     }
                     inflight.spawn(async move {
@@ -534,9 +539,10 @@ async fn materialize_catalogue_parts_with(
             Err(error) => {
                 inflight.abort_all();
                 while inflight.join_next().await.is_some() {}
-                return Err(SoldrError::Network(format!(
-                    "catalogue part task cancelled: {error}"
-                )));
+                return Err(SoldrError::network(
+                    NetworkFailureKind::Other,
+                    format!("catalogue part task cancelled: {error}"),
+                ));
             }
         }
     }
@@ -544,10 +550,8 @@ async fn materialize_catalogue_parts_with(
 }
 
 pub(crate) fn retry_after(error: &SoldrError) -> Option<Duration> {
-    let text = error.to_string();
-    let (_, value) = text.split_once("Retry-After:")?;
-    let seconds = value.split_whitespace().next()?.parse::<u64>().ok()?;
-    Some(Duration::from_secs(seconds).min(MAX_MULTIPART_RETRY_AFTER))
+    let asked = error.as_network()?.retry_after()?;
+    Some(asked.min(MAX_MULTIPART_RETRY_AFTER))
 }
 
 /// Content-addressed persistent cache below the caller's [`SoldrPaths::cache`].
@@ -863,9 +867,10 @@ async fn download_catalogue_part_with_timeout(
             let _ = std::fs::remove_file(&capability);
             downloaded_from_partial(&partial)
         }
-        Ok(bytes) => Err(SoldrError::Network(format!(
-            "catalogue part {safe_url} ended short: {bytes}/{expected_bytes} bytes"
-        ))),
+        Ok(bytes) => Err(SoldrError::network(
+            NetworkFailureKind::TruncatedBody,
+            format!("catalogue part {safe_url} ended short: {bytes}/{expected_bytes} bytes"),
+        )),
         // A transport/stall error does not leave us trustworthy header
         // evidence.  Retain the bytes only as an unverified scratch file;
         // the next scheduler attempt restarts a whole GET rather than issuing
@@ -908,7 +913,7 @@ pub(crate) async fn stream_catalogue_asset_body(
         ),
     )
     .await
-    .map_err(|_| SoldrError::Network(format!("asset body read timed out: {safe_url}")))?
+    .map_err(|_| SoldrError::network_timeout(format!("asset body read timed out: {safe_url}")))?
 }
 
 pub(crate) fn cache_busted_url(url: &str) -> String {

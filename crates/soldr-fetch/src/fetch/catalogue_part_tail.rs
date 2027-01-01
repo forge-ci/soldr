@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::sha256_file;
-use crate::core::SoldrError;
+use crate::core::{NetworkFailureKind, SoldrError};
 
 pub(crate) enum TailFailure {
     Retry(SoldrError),
@@ -60,9 +60,10 @@ pub(crate) async fn download_catalogue_part_tail(
         .map_err(TailFailure::Retry)?
         .len();
     if bytes != expected_bytes {
-        return Err(TailFailure::Retry(SoldrError::Network(format!(
-            "catalogue part tail remained short: {bytes}/{expected_bytes}"
-        ))));
+        return Err(TailFailure::Retry(SoldrError::network(
+            NetworkFailureKind::TruncatedBody,
+            format!("catalogue part tail remained short: {bytes}/{expected_bytes}"),
+        )));
     }
     downloaded_from_partial(partial).map_err(TailFailure::Retry)
 }

@@ -309,10 +309,13 @@ pub(crate) async fn bind_v2_publication_state(body: &str) -> Result<(), SoldrErr
     )
     .await?;
     if !(200..300).contains(&response.status()) {
-        return Err(SoldrError::Network(format!(
-            "publication-state fetch {safe_state_url} returned HTTP {}",
-            response.status()
-        )));
+        return Err(SoldrError::network_status(
+            response.status(),
+            format!(
+                "publication-state fetch {safe_state_url} returned HTTP {}",
+                response.status()
+            ),
+        ));
     }
     let state_body =
         super::stream_download::read_control_text(response, state_url, MANIFEST_FETCH_TIMEOUT)

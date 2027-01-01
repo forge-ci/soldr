@@ -553,9 +553,10 @@ async fn fetch_v2_at(
         }));
     }
     if status_fails_over(status) && !fail_closed_on_server_error {
-        return Err(OriginError::Unavailable(SoldrError::Network(format!(
-            "catalogue fetch {safe_v2_url} returned HTTP {status}"
-        ))));
+        return Err(OriginError::Unavailable(SoldrError::network_status(
+            status,
+            format!("catalogue fetch {safe_v2_url} returned HTTP {status}"),
+        )));
     }
     Ok(V2Outcome::Present(FetchedCatalogue::unserved(
         fail_closed_v2_index(),
@@ -598,10 +599,10 @@ async fn fetch_v1_classified(url: &str) -> Result<ManifestIndex, OriginError> {
         let status = resp.status();
         return Err(OriginError::from_status(
             status,
-            SoldrError::Network(format!(
-                "manifest fetch {safe_url} returned HTTP {}",
-                resp.status()
-            )),
+            SoldrError::network_status(
+                status,
+                format!("manifest fetch {safe_url} returned HTTP {status}"),
+            ),
         ));
     }
     let body = super::stream_download::read_control_text(resp, &safe_url, MANIFEST_FETCH_TIMEOUT)
@@ -627,10 +628,10 @@ async fn fetch_v2_index_from(url: &str) -> Result<ManifestIndex, SoldrError> {
     )
     .await?;
     if !(200..300).contains(&resp.status()) {
-        return Err(SoldrError::Network(format!(
-            "manifest fetch {safe_url} returned HTTP {}",
-            resp.status()
-        )));
+        return Err(SoldrError::network_status(
+            resp.status(),
+            format!("manifest fetch {safe_url} returned HTTP {}", resp.status()),
+        ));
     }
     let body =
         super::stream_download::read_control_text(resp, &safe_url, MANIFEST_FETCH_TIMEOUT).await?;

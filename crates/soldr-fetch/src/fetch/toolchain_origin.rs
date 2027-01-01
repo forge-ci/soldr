@@ -256,10 +256,13 @@ async fn fetch_redirect_manifest(manifest_url: &str) -> Result<(String, Vec<Stri
         )
         .await?;
         if !(200..300).contains(&response.status()) {
-            return Err(SoldrError::Network(format!(
-                "redirect manifest {safe_url} returned HTTP {}",
-                response.status()
-            )));
+            return Err(SoldrError::network_status(
+                response.status(),
+                format!(
+                    "redirect manifest {safe_url} returned HTTP {}",
+                    response.status()
+                ),
+            ));
         }
         let body =
             super::stream_download::read_control_text(response, &safe_url, REDIRECT_FETCH_TIMEOUT)
@@ -271,7 +274,7 @@ async fn fetch_redirect_manifest(manifest_url: &str) -> Result<(String, Vec<Stri
     };
     kernal_api::rt::tokio::time::timeout(REDIRECT_FETCH_TIMEOUT, attempt)
         .await
-        .map_err(|_| SoldrError::Network("redirect manifest fetch timed out".into()))?
+        .map_err(|_| SoldrError::network_timeout("redirect manifest fetch timed out"))?
 }
 
 /// Validate a redirect manifest and return its origins, trailing slashes

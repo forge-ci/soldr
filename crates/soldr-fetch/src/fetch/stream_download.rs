@@ -37,7 +37,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::core::SoldrError;
+use super::network_failure;
+use crate::core::{NetworkError, SoldrError};
 use kernal_api::hash::Sha256Hasher;
 use kernal_api::http::{Chunk, Client, Limits, Method, Protocol, Request, Response};
 use kernal_api::rt::tokio;
@@ -128,7 +129,7 @@ pub(crate) fn control_http_client(purpose: &str) -> Result<Client, SoldrError> {
         read_timeout: CONTROL_HEADER_TIMEOUT,
         ..Limits::default()
     })
-    .map_err(|error| SoldrError::Network(error.to_string()))
+    .map_err(|error| network_failure::from_http(&error, error.to_string()))
 }
 
 /// An HTTP connection after the signal server accepts the WebSocket upgrade.
@@ -157,7 +158,7 @@ pub async fn open_signal_websocket(
             } else {
                 error.to_string()
             };
-            SoldrError::Network(detail)
+            network_failure::from_http(&error, detail)
         })?;
     Ok(Box::new(stream))
 }
@@ -212,7 +213,7 @@ pub(super) fn asset_client(
         },
         protocol,
     )
-    .map_err(|error| SoldrError::Network(error.to_string()))
+    .map_err(|error| network_failure::from_http(&error, error.to_string()))
 }
 
 async fn read_forge_body(
@@ -365,15 +366,7 @@ pub(crate) async fn stream_catalogue_part_to_temp_file(
 ) -> Result<DownloadedAsset, SoldrError> {
     let safe_url = safe_asset_url(url);
     if !(200..300).contains(&response.status()) {
-        let retry_after = response
-            .header("retry-after")
-            .and_then(|value| std::str::from_utf8(value).ok())
-            .map(|value| format!(" Retry-After: {value}"))
-            .unwrap_or_default();
-        return Err(SoldrError::Network(format!(
-            "catalogue part download {safe_url} failed: HTTP {}{retry_after}",
-            response.status(),
-        )));
+        return Err(catalogue_part_status_error(&response, &safe_url));
     }
     stream_response_to_temp_file_inner_direct(
         response,
@@ -398,16 +391,7 @@ pub(crate) async fn stream_catalogue_part_into_file(
 ) -> Result<u64, SoldrError> {
     let safe_url = safe_asset_url(url);
     if !(200..300).contains(&response.status()) {
-        let retry_after = response
-            .header("retry-after")
-            .and_then(|value| std::str::from_utf8(value).ok())
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .map(|seconds| format!(" Retry-After: {seconds}"))
-            .unwrap_or_default();
-        return Err(SoldrError::Network(format!(
-            "catalogue part download {safe_url} failed: HTTP {}{retry_after}",
-            response.status(),
-        )));
+        return Err(catalogue_part_status_error(&response, &safe_url));
     }
     let mut permit = bulk_pool().acquire().await;
     permit.mark_streaming();
@@ -505,10 +489,13 @@ async fn stream_response_to_temp_file_inner(
 ) -> Result<DownloadedAsset, SoldrError> {
     let safe_url = safe_asset_url(url);
     if !(200..300).contains(&response.status()) {
-        return Err(SoldrError::Network(format!(
-            "asset download {safe_url} failed: HTTP {}",
-            response.status()
-        )));
+        return Err(SoldrError::network_status(
+            response.status(),
+            format!(
+                "asset download {safe_url} failed: HTTP {}",
+                response.status()
+            ),
+        ));
     }
 
     let threshold = parse_quick_threshold();
@@ -530,7 +517,7 @@ async fn stream_response_to_temp_file_inner(
                     }
                 }
                 Err(SegmentedFailure::Timeout(message)) => {
-                    return Err(SoldrError::Network(message));
+                    return Err(SoldrError::network_timeout(message));
                 }
             }
         }
@@ -578,7 +565,7 @@ async fn stream_response_to_temp_file_inner_direct(
 
     loop {
         if started.elapsed() >= safety_timeout {
-            return Err(SoldrError::Network(format!(
+            return Err(SoldrError::network_timeout(format!(
                 "asset download exceeded its global safety ceiling of {safety_timeout:?} after {bytes} bytes: {url}"
             )));
         }
@@ -588,7 +575,7 @@ async fn stream_response_to_temp_file_inner_direct(
             .await
             .map_err(|_| {
                 if wait == remaining {
-                    SoldrError::Network(format!(
+                    SoldrError::network_timeout(format!(
                         "asset download exceeded its global safety ceiling of {safety_timeout:?} after {bytes} bytes: {url}"
                     ))
                 } else {
@@ -659,7 +646,7 @@ async fn send_control_request_with_pool_inner(
     tokio::time::timeout(header_timeout, request.send())
         .await
         .map_err(|_| {
-            SoldrError::Network(format!(
+            SoldrError::network_timeout(format!(
                 "control request timed out waiting for headers: {safe_url}"
             ))
         })?
@@ -677,7 +664,9 @@ pub(crate) async fn read_control_text(
     let safe_url = safe_asset_url(url);
     let bytes = tokio::time::timeout(body_timeout, response.into_bytes())
         .await
-        .map_err(|_| SoldrError::Network(format!("control response body timed out: {safe_url}")))?
+        .map_err(|_| {
+            SoldrError::network_timeout(format!("control response body timed out: {safe_url}"))
+        })?
         .map_err(|error| request_failure("control response body", &safe_url, &error))?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -692,15 +681,38 @@ fn request_failure(kind: &str, safe_url: &str, error: &std::io::Error) -> SoldrE
     // A strict-mode mirror failure names the (credential-free) mirror URL.
     let via = error
         .get_ref()
-        .map(ToString::to_string)
-        .filter(|message| message.starts_with(download_mirror::MIRROR_ENV_VAR))
-        .map(|message| format!(" via {}", message.split(" (strict)").next().unwrap_or("")))
+        .and_then(|inner| inner.downcast_ref::<download_mirror::StrictMirrorError>())
+        .map(|failure| {
+            format!(
+                " via {} {}",
+                download_mirror::MIRROR_ENV_VAR,
+                failure.mirror
+            )
+        })
         .unwrap_or_default();
-    SoldrError::Network(format!("{kind} {category}: {safe_url}{via}"))
+    network_failure::from_http(error, format!("{kind} {category}: {safe_url}{via}"))
+}
+
+/// The server's refusal of one catalogue part, with the wait it asked for.
+fn catalogue_part_status_error(response: &Response, safe_url: &str) -> SoldrError {
+    let status = response.status();
+    let retry_after = response
+        .header("retry-after")
+        .and_then(|value| std::str::from_utf8(value).ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    let asked = retry_after
+        .map(|seconds| format!(" Retry-After: {seconds}"))
+        .unwrap_or_default();
+    NetworkError::from_status(
+        status,
+        format!("catalogue part download {safe_url} failed: HTTP {status}{asked}"),
+    )
+    .with_retry_after(retry_after.map(Duration::from_secs))
+    .into()
 }
 
 fn stalled_download_error(url: &str, bytes: u64, idle_timeout: Duration) -> SoldrError {
-    SoldrError::Network(format!(
+    SoldrError::network_timeout(format!(
         "asset download stalled after {bytes} bytes with no progress for {idle_timeout:?}: {url}"
     ))
 }
@@ -711,9 +723,10 @@ fn interrupted_download_error(url: &str, bytes: u64, error: std::io::Error) -> S
     } else {
         "transport error"
     };
-    SoldrError::Network(format!(
-        "asset download interrupted after {bytes} bytes ({category}): {url}"
-    ))
+    network_failure::from_http(
+        &error,
+        format!("asset download interrupted after {bytes} bytes ({category}): {url}"),
+    )
 }
 
 // =============================================================================
