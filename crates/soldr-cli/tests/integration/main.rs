@@ -16,6 +16,8 @@ mod common;
 mod broker_identity_pipe;
 #[path = "../broker/broker_identity_unix.rs"]
 mod broker_identity_unix;
+#[path = "../broker/cli_broker_open_file_limit.rs"]
+mod cli_broker_open_file_limit;
 #[path = "../broker/cli_broker_purge.rs"]
 mod cli_broker_purge;
 #[path = "../broker/cli_broker_resurrection.rs"]

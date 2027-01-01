@@ -208,6 +208,11 @@ fn broker_stop_deadline() -> std::time::Duration {
 /// this endpoint while reusing running-process's router, registry,
 /// single-flight coordinator, peer validation, and launcher contracts.
 fn run_broker_serve() -> Result<(), SoldrError> {
+    // Every daemon this broker launches inherits its limit and mask, and the
+    // broker holds a descriptor per connected client itself.
+    if let Some(line) = crate::platform::process::open_files::raise_at_startup("soldr broker") {
+        println!("{line}");
+    }
     // Every daemon this broker launches inherits its mask (soldr#3995).
     if let Some(reset) = crate::platform::process::affinity::widen_cpu_affinity() {
         if reset.after != reset.before {

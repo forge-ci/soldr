@@ -37,6 +37,7 @@
       "modules": [
         "broker_identity_pipe",
         "broker_identity_unix",
+        "cli_broker_open_file_limit",
         "cli_broker_resurrection",
         "cli_broker_purge",
         "cli_broker_single_instance",
@@ -542,6 +543,15 @@
         "broker"
       ],
       "reason": "Prove native already-bound refusal and the Soldr-owned CLI diagnostic on each target."
+    },
+    {
+      "id": "broker-open-file-limit",
+      "source_id": "broker-target-replay",
+      "test_name": "cli_broker_open_file_limit::broker_and_daemon_raise_an_inherited_low_open_file_limit",
+      "domains": [
+        "broker"
+      ],
+      "reason": "Prove native broker and daemon startup lifts an inherited low descriptor limit."
     },
     {
       "id": "broker-stop",

@@ -81,11 +81,16 @@ async fn run_accept_loop_unix(
     listener: crate::platform::ipc::listener::BoxedControlListener,
     control: ControlContext,
 ) -> std::io::Result<()> {
+    let mut failures = crate::daemon::accept_retry::AcceptFailures::default();
     loop {
         let accepted = match listener.accept().await {
             Ok(accepted) => accepted,
-            Err(_) => continue,
+            Err(error) => {
+                failures.back_off("control", error).await?;
+                continue;
+            }
         };
+        failures.succeeded();
         if !accepted.peer.is_current_user {
             kernal_api::log::tracing::warn!(target: "soldr::daemon", "rejected foreign daemon-control peer");
             continue;
@@ -106,7 +111,8 @@ fn spawn_control_accept_loop(
 ) -> kernal_api::rt::tokio::task::JoinHandle<()> {
     match claimed {
         ClaimedControlEndpoint::Unix(listener) => kernal_api::rt::tokio::spawn(async move {
-            let _ = run_accept_loop_unix(listener, control).await;
+            let serve = run_accept_loop_unix(listener, control);
+            crate::daemon::accept_retry::fail_stop("control", serve).await;
         }),
         ClaimedControlEndpoint::Windows { pipe_name, first } => kernal_api::rt::tokio::spawn(async move {
             run_accept_loop_windows(pipe_name, first, control).await;
