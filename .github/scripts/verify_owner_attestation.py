@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import atexit
 import contextlib
-import functools
 import importlib
 import importlib.util
 import inspect
@@ -95,12 +94,7 @@ def _ci_lint_git(repo: Path, *args: str) -> str | None:
         attest = importlib.import_module("ci_lint.attestations")
     except ModuleNotFoundError:
         return None
-    git_fn = cast(
-        Callable[..., str | None] | None,
-        getattr(attest, "_git", None),
-    )
-    if git_fn is None:
-        return None
+    git_fn = cast(Callable[..., str | None], attest._git)
     return git_fn(repo, "-c", "safe.directory=*", "--no-optional-locks", *args)
 
 
@@ -119,9 +113,8 @@ def _extend_soldr_package_path(extra_soldr_dir: Path) -> None:
     soldr_mod = sys.modules.get("soldr")
     if soldr_mod is None or not extra_soldr_dir.is_dir():
         return
-    raw_path: object = getattr(soldr_mod, "__path__", None)
-    if isinstance(raw_path, list):
-        pkg_path = cast(list[str], raw_path)
+    pkg_path = soldr_mod.__path__
+    if isinstance(pkg_path, list):
         extra = str(extra_soldr_dir)
         if extra not in pkg_path:
             pkg_path.append(extra)
@@ -605,17 +598,143 @@ async def load_python_test_attestation(
     return LoadedPythonTestAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
 
 
+class _ProofStateLike(Protocol):
+    @property
+    def value(self) -> str: ...
+
+
+class _ProofStatusLike(Protocol):
+    """`ci_lint.proof_v3.ProofStatus`."""
+
+    @property
+    def surface(self) -> str: ...
+
+    @property
+    def state(self) -> _ProofStateLike: ...
+
+    @property
+    def detail(self) -> str: ...
+
+
+class _DomainResolutionLike(Protocol):
+    """`ci_lint.proof_v3.DomainResolution`."""
+
+    @property
+    def domain(self) -> str: ...
+
+    @property
+    def satisfied(self) -> bool: ...
+
+    @property
+    def detail(self) -> str: ...
+
+
+class _DagResolutionLike(Protocol):
+    """`ci_lint.proof_v3.DagResolution`."""
+
+    @property
+    def domains(self) -> Sequence[_DomainResolutionLike]: ...
+
+    @property
+    def satisfied_jobs(self) -> Sequence[str]: ...
+
+    @property
+    def malformed(self) -> Sequence[str]: ...
+
+    @property
+    def errors(self) -> Sequence[_ProofStatusLike]: ...
+
+    @property
+    def rejected_reason(self) -> str | None: ...
+
+    @property
+    def rejected_detail(self) -> str: ...
+
+
+class _CiProofLike(Protocol):
+    @property
+    def surface(self) -> str: ...
+
+
+class _ParsedTrailerLike(Protocol):
+    """`ci_lint.proof_v3.ParsedProofTrailer`."""
+
+    @property
+    def proof(self) -> _CiProofLike | None: ...
+
+    @property
+    def error(self) -> str | None: ...
+
+
+class _SurfaceLike(Protocol):
+    @property
+    def proves_domains(self) -> Sequence[str]: ...
+
+
+class _ProofPolicyLike(Protocol):
+    """`ci_lint.proof_v3.ProofPolicy`."""
+
+    def jobs(self) -> Sequence[str]: ...
+
+    def required_domains_for_job(self, job: str) -> Sequence[str]: ...
+
+    def surface(self, name: str) -> _SurfaceLike | None: ...
+
+
+class _ExternalCheckLike(Protocol):
+    """`ci_lint.proof_v3.ExternalReceiptCheck`."""
+
+    @property
+    def ok(self) -> bool: ...
+
+    @property
+    def receipt(self) -> object | None: ...
+
+    @property
+    def reason(self) -> str: ...
+
+    @property
+    def detail(self) -> str: ...
+
+
+class _AnchorKinds(Protocol):
+    LOCAL_ORIGIN_BASE: object
+
+
+class _BaseAnchorFactory(Protocol):
+    def __call__(
+        self, *, sha: str, kind: object, verified_at: int, detail: str
+    ) -> object: ...
+
+
+class _ProofV3Module(Protocol):
+    """The members of the pinned `ci_lint.proof_v3` module that this script reads."""
+
+    AnchorKind: _AnchorKinds
+    BaseAnchor: _BaseAnchorFactory
+    compute_domain_digest: Callable[[Path, str, object], str]
+    parse_proof_trailers: Callable[[str], Sequence[_ParsedTrailerLike]]
+    resolve_proofs: Callable[..., _DagResolutionLike]
+    verify_external_pr_receipt_from_api: Callable[..., _ExternalCheckLike]
+    git_output: Callable[..., str | None]
+
+
+def _missing_member_failure(exc: AttributeError) -> str:
+    """A trusted module or result lacks a member this script needs: reject."""
+    return f"cannot read a proof verification result: {exc}"
+
+
 async def _resolve_local_base_anchor(
     repo: Path,
     base: str,
     head: str,
     sorted_targets: Sequence[str],
     rust_attest: _RustAttestationModule | None,
-    proof_v3: object,
+    proof_v3: _ProofV3Module,
     *,
     now: float | None,
 ) -> object | None:
-    if rust_attest is None or not hasattr(rust_attest, "verify_base_trust"):
+    if rust_attest is None:
         return None
     merge_base = await _git_merge_base(repo, base, head)
     if len(merge_base) != 40:
@@ -631,10 +750,6 @@ async def _resolve_local_base_anchor(
     )
     if not trust.verified:
         return None
-    anchor_kind_enum = getattr(proof_v3, "AnchorKind", None)
-    base_anchor_cls = getattr(proof_v3, "BaseAnchor", None)
-    if anchor_kind_enum is None or base_anchor_cls is None:
-        return None
     detail = (
         f"protected default branch {trust.ref_name}"
         if trust.ref_name
@@ -642,46 +757,40 @@ async def _resolve_local_base_anchor(
     )
     import time
 
-    return base_anchor_cls(
+    return proof_v3.BaseAnchor(
         sha=merge_base,
-        kind=anchor_kind_enum.LOCAL_ORIGIN_BASE,
+        kind=proof_v3.AnchorKind.LOCAL_ORIGIN_BASE,
         verified_at=int(time.time() if now is None else now),
         detail=detail,
     )
 
 
-def _format_v3_dag_failures(dag: object) -> list[str]:
+def _format_v3_dag_failures(dag: _DagResolutionLike) -> list[str]:
     out: list[str] = []
-    rejected_reason = getattr(dag, "rejected_reason", None)
-    rejected_detail = sanitize_receipt_detail(
-        str(getattr(dag, "rejected_detail", "") or "")
-    )
-    if rejected_reason is not None:
+    rejected_detail = sanitize_receipt_detail(str(dag.rejected_detail or ""))
+    if dag.rejected_reason is not None:
         out.append(
-            f"ci-proof-v3: {rejected_reason} ({rejected_detail})"
+            f"ci-proof-v3: {dag.rejected_reason} ({rejected_detail})"
             if rejected_detail
-            else f"ci-proof-v3: {rejected_reason}"
+            else f"ci-proof-v3: {dag.rejected_reason}"
         )
-    for item in cast(Sequence[object], getattr(dag, "malformed", ())):
+    for item in dag.malformed:
         out.append(sanitize_receipt_detail(str(item)))
-    for status in cast(Sequence[object], getattr(dag, "errors", ())):
-        surface = str(getattr(status, "surface", "ci-proof-v3"))
-        state_obj = getattr(status, "state", None)
-        state = str(getattr(state_obj, "value", "error"))
-        detail = sanitize_receipt_detail(str(getattr(status, "detail", "") or ""))
+    for status in dag.errors:
+        state = str(status.state.value)
+        detail = sanitize_receipt_detail(str(status.detail or ""))
         out.append(
-            f"proof/{surface}/{state}: {state} ({detail})"
+            f"proof/{status.surface}/{state}: {state} ({detail})"
             if detail
-            else f"proof/{surface}/{state}: {state}"
+            else f"proof/{status.surface}/{state}: {state}"
         )
-    for dom in cast(Sequence[object], getattr(dag, "domains", ())):
-        if not getattr(dom, "satisfied", False):
-            name = str(getattr(dom, "domain", "domain"))
-            detail = sanitize_receipt_detail(str(getattr(dom, "detail", "") or ""))
+    for dom in dag.domains:
+        if not dom.satisfied:
+            detail = sanitize_receipt_detail(str(dom.detail or ""))
             out.append(
-                f"proof/all/{name}: missing ({detail})"
+                f"proof/all/{dom.domain}: missing ({detail})"
                 if detail
-                else f"proof/all/{name}: missing"
+                else f"proof/all/{dom.domain}: missing"
             )
     return out
 
@@ -702,7 +811,6 @@ class _V3DualOutcome:
 
 
 _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
-_GLOB_CACHE_MAXSIZE = 4096
 
 
 @dataclass(frozen=True)
@@ -714,58 +822,11 @@ class _DomainDigestKey:
     domain_def: object
 
 
-class _GlobsCacheTarget(Protocol):
-    glob_to_regex: object
-
-
-class _ProofV3CacheTarget(Protocol):
-    glob_to_regex: object
-    compute_domain_digest: object
-
-
-class _ProofPolicyLike(Protocol):
-    def jobs(self) -> Sequence[str]: ...
-
-    def required_domains_for_job(self, job: str) -> Sequence[str]: ...
-
-    def surface(self, name: str) -> object | None: ...
-
-
-def _install_proof_v3_glob_cache(proof_v3: object) -> None:
-    """Memoize `ci_lint.globs.glob_to_regex` (pure str -> Pattern) to avoid
-    recompiling ~900k regexes per `verify_owner_attestation` invocation (soldr#5798)."""
-    try:
-        globs_mod: object | None = importlib.import_module("ci_lint.globs")
-    except ModuleNotFoundError:
-        globs_mod = None
-    orig = getattr(globs_mod, "glob_to_regex", None) if globs_mod is not None else None
-    if orig is None:
-        orig = getattr(proof_v3, "glob_to_regex", None)
-    if orig is None or not callable(orig):
-        return
-    cached: object
-    if hasattr(orig, "cache_info"):
-        cached = orig
-    else:
-        cached = functools.lru_cache(maxsize=_GLOB_CACHE_MAXSIZE)(
-            cast(Callable[[str], object], orig)
-        )
-        if globs_mod is not None:
-            cast(_GlobsCacheTarget, globs_mod).glob_to_regex = cached
-    target = cast(_ProofV3CacheTarget, proof_v3)
-    if getattr(proof_v3, "glob_to_regex", None) is not cached:
-        target.glob_to_regex = cached
-
-
 @contextlib.contextmanager
-def _memoized_domain_digests(proof_v3: object) -> Generator[None, None, None]:
+def _memoized_domain_digests(proof_v3: _ProofV3Module) -> Generator[None, None, None]:
     """Memoize `proof_v3.compute_domain_digest` on immutable 40-hex commit SHAs
     for the lifetime of a single verification call (restored on exit)."""
-    orig = getattr(proof_v3, "compute_domain_digest", None)
-    if orig is None or not callable(orig):
-        yield
-        return
-    orig_fn = cast(Callable[[Path, str, object], str], orig)
+    orig_fn = proof_v3.compute_domain_digest
     cache: dict[_DomainDigestKey, str] = {}
 
     def _cached_compute(repo: Path, rev: str, domain_def: object) -> str:
@@ -779,31 +840,25 @@ def _memoized_domain_digests(proof_v3: object) -> Generator[None, None, None]:
         cache[key] = digest
         return digest
 
-    target = cast(_ProofV3CacheTarget, proof_v3)
-    target.compute_domain_digest = _cached_compute
+    proof_v3.compute_domain_digest = _cached_compute
     try:
         yield
     finally:
-        target.compute_domain_digest = orig
+        proof_v3.compute_domain_digest = orig_fn
 
 
-def _required_v3_domains(policy: object, *, allow_stamp: bool) -> tuple[str, ...]:
+def _required_v3_domains(
+    policy: _ProofPolicyLike, *, allow_stamp: bool
+) -> tuple[str, ...]:
     """Return the deduplicated domains required by the jobs verified in `ci-mode`."""
-    jobs_fn = cast(Callable[[], Sequence[str]] | None, getattr(policy, "jobs", None))
-    req_fn = cast(
-        Callable[[str], Sequence[str]] | None,
-        getattr(policy, "required_domains_for_job", None),
-    )
-    if jobs_fn is None or req_fn is None:
-        return ()
-    declared_jobs = jobs_fn()
+    declared_jobs = policy.jobs()
     checked_jobs: list[str] = ["ci.yml:lint"]
     if allow_stamp and "ci.yml:python-tests" in declared_jobs:
         checked_jobs.append("ci.yml:python-tests")
     ordered: list[str] = []
     seen: set[str] = set()
     for job in checked_jobs:
-        for dom in req_fn(job):
+        for dom in policy.required_domains_for_job(job):
             if dom not in seen:
                 seen.add(dom)
                 ordered.append(dom)
@@ -813,42 +868,26 @@ def _required_v3_domains(policy: object, *, allow_stamp: bool) -> tuple[str, ...
 def _head_claims_all_required_domains(
     repo: Path,
     head: str,
-    policy: object,
+    policy: _ProofPolicyLike,
     required_domains: Sequence[str],
-    proof_v3: object,
+    proof_v3: _ProofV3Module,
 ) -> bool:
     """Fast check: True when `head` carries `Ci-Proof:` trailers covering every required domain
     (or any malformed `Ci-Proof:` trailer that will fail closed immediately at depth 0)."""
     if not required_domains:
         return False
-    git_fn = cast(Callable[..., str | None] | None, getattr(proof_v3, "_git", None))
-    parse_fn = cast(
-        Callable[[str], Sequence[object]] | None,
-        getattr(proof_v3, "parse_proof_trailers", None),
-    )
-    surface_fn = cast(
-        Callable[[str], object | None] | None, getattr(policy, "surface", None)
-    )
-    if git_fn is None or parse_fn is None or surface_fn is None:
-        return False
-    message = git_fn(repo, "log", "-1", "--format=%B", head)
+    message = proof_v3.git_output(repo, "log", "-1", "--format=%B", head)
     if not message or "Ci-Proof:" not in message:
         return False
     covered: set[str] = set()
-    for parsed in parse_fn(message):
-        if getattr(parsed, "error", None) is not None:
+    for parsed in proof_v3.parse_proof_trailers(message):
+        if parsed.error is not None:
             return True
-        proof = getattr(parsed, "proof", None)
-        if proof is None:
+        if parsed.proof is None:
             continue
-        surf_name = getattr(proof, "surface", "")
-        if not isinstance(surf_name, str) or not surf_name:
-            continue
-        surf_def = surface_fn(surf_name)
-        if surf_def is None:
-            continue
-        for dom in cast(Sequence[str], getattr(surf_def, "proves_domains", ())):
-            covered.add(dom)
+        surf_def = policy.surface(parsed.proof.surface)
+        if surf_def is not None:
+            covered.update(surf_def.proves_domains)
     return all(dom in covered for dom in required_domains)
 
 
@@ -880,24 +919,25 @@ class _LazyLegacyDeps:
 
 
 def _dag_satisfies_required_jobs(
-    dag: object, policy: object, *, allow_stamp: bool
+    dag: _DagResolutionLike, policy: _ProofPolicyLike, *, allow_stamp: bool
 ) -> bool:
-    satisfied_jobs = cast(Sequence[str], getattr(dag, "satisfied_jobs", ()))
-    declared_jobs = cast(_ProofPolicyLike, policy).jobs()
+    satisfied_jobs = dag.satisfied_jobs
+    declared_jobs = policy.jobs()
     requires_python_tests = allow_stamp and ("ci.yml:python-tests" in declared_jobs)
     return "ci.yml:lint" in satisfied_jobs and (
         not requires_python_tests or "ci.yml:python-tests" in satisfied_jobs
     )
 
 
-def _dag_is_fail_closed(dag: object) -> bool:
+def _dag_is_fail_closed(dag: _DagResolutionLike) -> bool:
+    # Both defaults read a missing field as "not rejected". Kept as they were: #6020.
     return getattr(dag, "rejected_reason", None) is not None or bool(
         getattr(dag, "malformed", ())
     )
 
 
 def _evaluate_v3_dag(
-    dag: object, policy: object, *, allow_stamp: bool
+    dag: _DagResolutionLike, policy: _ProofPolicyLike, *, allow_stamp: bool
 ) -> _V3DualOutcome:
     if _dag_is_fail_closed(dag):
         return _V3DualOutcome(
@@ -926,7 +966,7 @@ async def _try_verify_v3_dual(
     now: float | None,
 ) -> _V3DualOutcome:
     try:
-        proof_v3 = importlib.import_module("ci_lint.proof_v3")
+        proof_v3 = cast(_ProofV3Module, importlib.import_module("ci_lint.proof_v3"))
     except ModuleNotFoundError:
         if not allow_stamp:
             return _V3DualOutcome(
@@ -934,7 +974,6 @@ async def _try_verify_v3_dual(
                 ("proof/all/external: untrusted-auth (ci_lint.proof_v3 unavailable)",),
             )
         return _V3DualOutcome(_V3DualState.NOT_CONFIGURED)
-    _install_proof_v3_glob_cache(proof_v3)
     attest = importlib.import_module("ci_lint.attestations")
     loaded = attest.load_definition(repo, rev=base)
     if (
@@ -951,7 +990,7 @@ async def _try_verify_v3_dual(
                 ),
             )
         return _V3DualOutcome(_V3DualState.NOT_CONFIGURED)
-    policy = loaded.definition.proof_policy
+    policy = cast(_ProofPolicyLike, loaded.definition.proof_policy)
     req_domains = _required_v3_domains(policy, allow_stamp=allow_stamp)
     required_domains_arg: tuple[str, ...] | None = req_domains or None
 
@@ -1054,6 +1093,18 @@ def _claim_to_wire_payload(
     return payload
 
 
+def _external_check_failure(check: _ExternalCheckLike) -> str | None:
+    """The failure line for an external receipt check, or None when it passed."""
+    if check.ok and check.receipt is not None:
+        return None
+    detail = sanitize_receipt_detail(str(check.detail or ""))
+    return (
+        f"proof/all/external: {check.reason} ({detail})"
+        if detail
+        else f"proof/all/external: {check.reason}"
+    )
+
+
 async def verify_external_pr(
     repo: Path,
     slug: str,
@@ -1072,11 +1123,10 @@ async def verify_external_pr(
 ) -> list[str]:
     """Verify an external-contributor PR via 2-stage OIDC receipt (fail-closed on fork stamps)."""
     try:
-        proof_v3 = importlib.import_module("ci_lint.proof_v3")
+        proof_v3 = cast(_ProofV3Module, importlib.import_module("ci_lint.proof_v3"))
         attest = importlib.import_module("ci_lint.attestations")
     except ModuleNotFoundError:
         return ["proof/all/external: untrusted-auth (ci_lint.proof_v3 unavailable)"]
-    _install_proof_v3_glob_cache(proof_v3)
     loaded = attest.load_definition(repo, rev=base)
     if (
         loaded is None
@@ -1087,39 +1137,37 @@ async def verify_external_pr(
         return [
             "proof/all/external: untrusted-auth (base ci-attestations.yml lacks v3 policy)"
         ]
-    with _memoized_domain_digests(proof_v3):
-        check = proof_v3.verify_external_pr_receipt_from_api(
-            repo,
-            slug,
-            head,
-            surface_name=surface_name,
-            policy=loaded.definition.proof_policy,
-            fetch=fetch,
-            token=token,
-            workflow_path=workflow_path,
-            job_name=job_name,
-            bundle_sha256=bundle_sha256,
-            bundle_payload=_claim_to_wire_payload(claimed),
-            oidc_verifier=oidc_verifier,
-            now=now,
-        )
-        if not getattr(check, "ok", False) or getattr(check, "receipt", None) is None:
-            reason = str(getattr(check, "reason", "untrusted-auth"))
-            detail = sanitize_receipt_detail(str(getattr(check, "detail", "") or ""))
-            return [
-                f"proof/all/external: {reason} ({detail})"
-                if detail
-                else f"proof/all/external: {reason}"
-            ]
-        return await verify(
-            repo,
-            base,
-            head,
-            allow_stamp=False,
-            expected_scope=slug,
-            external_receipts=(check.receipt,),
-            now=now,
-        )
+    try:
+        with _memoized_domain_digests(proof_v3):
+            check = proof_v3.verify_external_pr_receipt_from_api(
+                repo,
+                slug,
+                head,
+                surface_name=surface_name,
+                policy=loaded.definition.proof_policy,
+                fetch=fetch,
+                token=token,
+                workflow_path=workflow_path,
+                job_name=job_name,
+                bundle_sha256=bundle_sha256,
+                bundle_payload=_claim_to_wire_payload(claimed),
+                oidc_verifier=oidc_verifier,
+                now=now,
+            )
+            failure = _external_check_failure(check)
+            if failure is not None:
+                return [failure]
+            return await verify(
+                repo,
+                base,
+                head,
+                allow_stamp=False,
+                expected_scope=slug,
+                external_receipts=(check.receipt,),
+                now=now,
+            )
+    except AttributeError as exc:
+        return [_missing_member_failure(exc)]
 
 
 async def _declared_rust_targets(repo: Path, base: str, head: str) -> tuple[str, ...]:
@@ -1233,6 +1281,36 @@ async def verify(
     external_receipts: Sequence[object] = (),
     now: float | None = None,
 ) -> list[str]:
+    """Failures for `head`; an empty list means that every required gate is proven.
+
+    A member missing from a pinned module or result is a failure, not a traceback.
+    """
+    try:
+        return await _verify_receipts(
+            repo,
+            base,
+            head,
+            allow_stamp=allow_stamp,
+            expected_scope=expected_scope,
+            base_anchor=base_anchor,
+            external_receipts=external_receipts,
+            now=now,
+        )
+    except AttributeError as exc:
+        return [_missing_member_failure(exc)]
+
+
+async def _verify_receipts(
+    repo: Path,
+    base: str,
+    head: str,
+    *,
+    allow_stamp: bool,
+    expected_scope: str | None,
+    base_anchor: object | None,
+    external_receipts: Sequence[object],
+    now: float | None,
+) -> list[str]:
     # soldr#5798: defer legacy `python_attestation` / `python_test_attestation`
     # and `rust_attestation` imports via `_LazyLegacyDeps` until actually needed.
     lazy_deps = _LazyLegacyDeps(repo=repo, base=base, head=head)
@@ -1253,6 +1331,7 @@ async def verify(
         return list(v3_outcome.failures)
     attest = importlib.import_module("ci_lint.attestations")
     python = importlib.import_module("ci_lint.python_attestation")
+    # The default accepts the older basedpyright proof. Kept as it was: #6020.
     python_gates = (
         getattr(python, "PYTHON_LINT_PYRIGHTER", python.PYTHON_LINT)
         if python.python_changed(repo, base, head)
@@ -1283,7 +1362,7 @@ async def verify(
     out: list[str] = [sanitize_receipt_detail(str(item)) for item in result.malformed]
     for status in result.statuses:
         if status.gate in required and status.state != attest.VALID:
-            detail = sanitize_receipt_detail(str(getattr(status, "detail", "") or ""))
+            detail = sanitize_receipt_detail(str(status.detail or ""))
             out.append(
                 f"{status.gate}: {status.state} ({detail})"
                 if detail

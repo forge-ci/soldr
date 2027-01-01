@@ -55,8 +55,7 @@
     "getattr": 2
   },
   ".github/scripts/verify_owner_attestation.py": {
-    "getattr": 38,
-    "hasattr": 2
+    "getattr": 3
   },
   "ci/_tools/async_docker_types.py": {
     "object.__setattr__": 4
