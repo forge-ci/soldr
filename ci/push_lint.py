@@ -12,8 +12,8 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Protocol, cast
@@ -42,6 +42,11 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     SoldrLintAttestPlanRequest,
     SoldrLintFmtRequest,
     StdioMode,
+)
+from push_prooft import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GatePathLike,
+    PythonAttestationRule,
+    load_python_attestation_rule,
 )
 from push_rust_lint import (  # noqa: E402  # pylint: disable=wrong-import-position
     LintTool,
@@ -136,11 +141,6 @@ class PlanReportCheck:
         return self.detail
 
 
-class _HasPath(Protocol):
-    @property
-    def path(self) -> str: ...
-
-
 class _CommitLike(Protocol):
     @property
     def sha(self) -> str: ...
@@ -151,21 +151,76 @@ class _GitLike(Protocol):
 
 
 class _RepoLike(Protocol):
+    """The prooft `Repo` members the push lint reads."""
+
     @property
     def git(self) -> _GitLike: ...
+
+    @property
+    def root(self) -> Path: ...
 
     def commit(self) -> _CommitLike: ...
 
     def stamp(self, gates: list[str], *, secs: int) -> None: ...
 
 
-async def run_python_lint() -> int:
+class LocalGateRunner(Protocol):
+    """`local_gate.main_async`: run one lane argv, optionally against a base ref."""
+
+    def __call__(
+        self, argv: list[str], /, *, base_ref: str | None = None
+    ) -> Awaitable[int]: ...
+
+
+WhichFn = Callable[[str], str | None]
+SoldrClientFactory = Callable[[AsyncSoldrOptions], AsyncSoldrClient]
+
+
+class SupportsAttestPlan(Protocol):
+    """`soldr_supports_attest_plan`: probe the installed soldr for `attest-plan`."""
+
+    def __call__(
+        self,
+        root: Path,
+        /,
+        *,
+        with_python_tests: bool,
+        python_changed: bool,
+        which: WhichFn,
+        client_factory: SoldrClientFactory,
+    ) -> Awaitable[bool]: ...
+
+
+class CanUseUnchanged(Protocol):
+    """`can_use_rust_unchanged` and `can_use_python_tests_unchanged`."""
+
+    def __call__(
+        self, repo: Path, base: str, head: str, /, *, check_clean: bool = False
+    ) -> Awaitable[bool]: ...
+
+
+class LintAll(Protocol):
+    """`run_lint_async`: the whole lint for one base and head."""
+
+    def __call__(
+        self,
+        base: str,
+        python_changed: bool,
+        /,
+        *,
+        with_python_tests: bool | None,
+        rust_unchanged: bool | None,
+        deps: PushLintDeps | None,
+    ) -> Awaitable[int]: ...
+
+
+async def run_python_lint(run_gate: LocalGateRunner = local_gate.main_async) -> int:
     """Run the same static checks as the prooft Python gates."""
-    return await local_gate.main_async(["--lane", "py-static"])
+    return await run_gate(["--lane", "py-static"])
 
 
-async def run_python_tests() -> int:
-    return await local_gate.main_async(["--lane", "python-tests"])
+async def run_python_tests(run_gate: LocalGateRunner = local_gate.main_async) -> int:
+    return await run_gate(["--lane", "python-tests"])
 
 
 async def fetch_base_async(remote: str, branch: str) -> str:
@@ -601,6 +656,8 @@ async def soldr_supports_attest_plan(
     *,
     with_python_tests: bool = False,
     python_changed: bool = True,
+    which: Callable[[str], str | None] = shutil.which,
+    client_factory: Callable[[AsyncSoldrOptions], AsyncSoldrClient] = AsyncSoldrClient,
 ) -> bool:
     """Return True when the installed `soldr` binary supports `soldr lint attest-plan`
     with current policy/Rust/pyrighter gates and every planned command is on PATH
@@ -610,7 +667,7 @@ async def soldr_supports_attest_plan(
     (such as global-binary delegation banners) never corrupt JSON parsing, and
     fails closed on any non-zero exit, JSON error, or missing capability gate.
     """
-    soldr_bin = shutil.which("soldr") or "soldr"
+    soldr_bin = which("soldr") or "soldr"
     probe_req = SoldrLintAttestPlanRequest(
         python_changed=True,
         with_python_tests=with_python_tests,
@@ -619,7 +676,7 @@ async def soldr_supports_attest_plan(
         deadline_secs=30.0,
     )
     try:
-        probe = await AsyncSoldrClient(AsyncSoldrOptions(cwd=root)).lint_attest_plan(
+        probe = await client_factory(AsyncSoldrOptions(cwd=root)).lint_attest_plan(
             probe_req, cwd=root, check=False
         )
     except (OSError, AsyncSoldrError):
@@ -648,13 +705,14 @@ async def _run_legacy_fanout(
     base: str,
     python_changed: bool,
     run_py_tests: bool,
+    deps: PushLintDeps,
     *,
     rust_unchanged: bool = False,
 ) -> int:
-    policy_status = await local_gate.main_async(["--lane", "guards"], base_ref=base)
+    policy_status = await deps.run_local_gate(["--lane", "guards"], base_ref=base)
     if policy_status:
         return policy_status
-    py_status = await run_python_lint() if python_changed else 0
+    py_status = await deps.run_python_lint(deps.run_local_gate) if python_changed else 0
     if py_status:
         return py_status
     if rust_unchanged:
@@ -664,11 +722,11 @@ async def _run_legacy_fanout(
             flush=True,
         )
     else:
-        rust_status = await run_rust_lint_async()
+        rust_status = await deps.run_rust_lint()
         if rust_status:
             return rust_status
     if run_py_tests:
-        return await run_python_tests()
+        return await deps.run_python_tests(deps.run_local_gate)
     print(
         "Python tests skipped (python/all/pytest-unchanged): "
         "0 Python/workflow/test inputs changed vs verified base",
@@ -715,14 +773,16 @@ async def run_lint_async(
     with_python_tests: bool | None = None,
     remote_only: bool | None = None,
     rust_unchanged: bool | None = None,
+    deps: PushLintDeps | None = None,
 ) -> int:
+    active = PushLintDeps() if deps is None else deps
     repo_root = root if root is not None else Path.cwd()
     run_py_tests = (
         with_python_tests
         if with_python_tests is not None
         else (
             _env.flag(EnvKey.SOLDR_PUSH_PYTHON_TESTS)
-            or not await python_test_attestation.can_use_python_tests_unchanged(
+            or not await active.can_use_python_tests_unchanged(
                 repo_root, base, "HEAD", check_clean=False
             )
         )
@@ -733,21 +793,31 @@ async def run_lint_async(
     use_rust_unchanged = (
         rust_unchanged
         if rust_unchanged is not None
-        else await rust_attestation.can_use_rust_unchanged(repo_root, base, "HEAD")
+        else await active.can_use_rust_unchanged(repo_root, base, "HEAD")
     )
     if _env.flag(EnvKey.SOLDR_PUSH_LEGACY_FANOUT):
         return await _run_legacy_fanout(
-            base, python_changed, run_py_tests, rust_unchanged=use_rust_unchanged
+            base,
+            python_changed,
+            run_py_tests,
+            active,
+            rust_unchanged=use_rust_unchanged,
         )
 
     require_plan = use_remote_only or _env.flag(EnvKey.SOLDR_PUSH_REQUIRE_ATTEST_PLAN)
-    if not require_plan and not await soldr_supports_attest_plan(
+    if not require_plan and not await active.supports_attest_plan(
         repo_root,
         with_python_tests=run_py_tests,
         python_changed=python_changed,
+        which=active.which,
+        client_factory=active.soldr_client,
     ):
         return await _run_legacy_fanout(
-            base, python_changed, run_py_tests, rust_unchanged=use_rust_unchanged
+            base,
+            python_changed,
+            run_py_tests,
+            active,
+            rust_unchanged=use_rust_unchanged,
         )
 
     required = _required_plan_gates(
@@ -768,7 +838,9 @@ async def run_lint_async(
             remote_only=use_remote_only and not use_rust_unchanged,
         )
         status = (
-            await AsyncSoldrClient(AsyncSoldrOptions(cwd=repo_root)).lint_attest_plan(
+            await active.soldr_client(
+                AsyncSoldrOptions(cwd=repo_root)
+            ).lint_attest_plan(
                 plan_req,
                 cwd=repo_root,
                 stdio_mode=StdioMode.INHERIT,
@@ -807,6 +879,7 @@ def run_lint(
     with_python_tests: bool | None = None,
     remote_only: bool | None = None,
     rust_unchanged: bool | None = None,
+    deps: PushLintDeps | None = None,
 ) -> int:
     return asyncio.run(
         run_lint_async(
@@ -816,6 +889,7 @@ def run_lint(
             with_python_tests=with_python_tests,
             remote_only=remote_only,
             rust_unchanged=rust_unchanged,
+            deps=deps,
         )
     )
 
@@ -851,6 +925,76 @@ async def check_rustfmt() -> int:
             file=sys.stderr,
         )
         return 127
+
+
+class DefaultBase(Protocol):
+    """`prooft.runner.default_base`: the base branch to lint against."""
+
+    def __call__(self, repo: _RepoLike, remote: str, /) -> str: ...
+
+
+@dataclass(frozen=True)
+class ProoftModules:
+    """The `prooft` repo entry points and the Python attestation rule."""
+
+    open_repo: Callable[[str], _RepoLike]
+    default_base: DefaultBase
+    python_rule: PythonAttestationRule
+
+
+def _load_prooft_modules() -> ProoftModules:
+    """Load `prooft` at run time. Its members are read once, here, into typed fields."""
+    prooft = importlib.import_module("prooft")
+    runner = importlib.import_module("prooft.runner")
+    return ProoftModules(
+        open_repo=prooft.open,
+        default_base=runner.default_base,
+        python_rule=load_python_attestation_rule(),
+    )
+
+
+@dataclass(frozen=True)
+class PushLintDeps:
+    """Every call the push lint makes to another tool or module.
+
+    Each default is the real function, read when a `PushLintDeps` is built (each
+    entry point builds one per call). A test passes a `PushLintDeps` with only the
+    fields it replaces, so no test patches a module attribute.
+    """
+
+    run_local_gate: LocalGateRunner = field(
+        default_factory=lambda: local_gate.main_async
+    )
+    run_python_lint: Callable[[LocalGateRunner], Awaitable[int]] = field(
+        default_factory=lambda: run_python_lint
+    )
+    run_python_tests: Callable[[LocalGateRunner], Awaitable[int]] = field(
+        default_factory=lambda: run_python_tests
+    )
+    run_rust_lint: Callable[[], Awaitable[int]] = field(
+        default_factory=lambda: run_rust_lint_async
+    )
+    supports_attest_plan: SupportsAttestPlan = field(
+        default_factory=lambda: soldr_supports_attest_plan
+    )
+    can_use_rust_unchanged: CanUseUnchanged = field(
+        default_factory=lambda: rust_attestation.can_use_rust_unchanged
+    )
+    can_use_python_tests_unchanged: CanUseUnchanged = field(
+        default_factory=lambda: python_test_attestation.can_use_python_tests_unchanged
+    )
+    which: WhichFn = field(default_factory=lambda: shutil.which)
+    soldr_client: SoldrClientFactory = field(default_factory=lambda: AsyncSoldrClient)
+    fetch_base: Callable[[str, str], Awaitable[str]] = field(
+        default_factory=lambda: fetch_base_async
+    )
+    check_rustfmt: Callable[[], Awaitable[int]] = field(
+        default_factory=lambda: check_rustfmt
+    )
+    lint_all: LintAll = field(default_factory=lambda: run_lint_async)
+    load_prooft: Callable[[], ProoftModules] = field(
+        default_factory=lambda: _load_prooft_modules
+    )
 
 
 async def maybe_emit_v3_proof_async(
@@ -912,50 +1056,42 @@ def maybe_emit_v3_proof(
     )
 
 
-async def _main_async() -> int:
-    prooft = importlib.import_module("prooft")
-    runner = importlib.import_module("prooft.runner")
-    rule = importlib.import_module("ci_lint.python_attestation")
-    repo = cast(_RepoLike, prooft.open("."))
+async def _main_async(deps: PushLintDeps | None = None) -> int:
+    active = PushLintDeps() if deps is None else deps
+    modules = active.load_prooft()
+    repo = modules.open_repo(".")
     if not repo.git.is_clean():
         raise ValueError("commit the working tree before running the push lint lane")
     head = repo.commit()
     remote = _env.get(EnvKey.SOLDR_PUSH_REMOTE, "origin")
-    branch = _env.get(EnvKey.SOLDR_PUSH_BASE) or cast(
-        str, runner.default_base(repo, remote)
-    )
-    base = await fetch_base_async(remote, branch)
-    changed = cast(bool, rule.python_changed(Path.cwd(), base, head.sha))
-    rust_unchanged = await rust_attestation.can_use_rust_unchanged(
+    branch = _env.get(EnvKey.SOLDR_PUSH_BASE) or modules.default_base(repo, remote)
+    base = await active.fetch_base(remote, branch)
+    rule = modules.python_rule
+    changed = rule.python_changed(Path.cwd(), base, head.sha)
+    rust_unchanged = await active.can_use_rust_unchanged(
         Path.cwd(), base, head.sha, check_clean=True
     )
-    python_tests_unchanged = (
-        await python_test_attestation.can_use_python_tests_unchanged(
-            Path.cwd(), base, head.sha, check_clean=True
-        )
+    python_tests_unchanged = await active.can_use_python_tests_unchanged(
+        Path.cwd(), base, head.sha, check_clean=True
     )
     start = time.monotonic()
     # Even an unchanged Rust tree needs the current workflow policy scan.
-    status = await check_rustfmt()
+    status = await active.check_rustfmt()
     if status:
         return status
-    status = await run_lint_async(
+    status = await active.lint_all(
         base,
         changed,
         with_python_tests=not python_tests_unchanged,
         rust_unchanged=rust_unchanged,
+        deps=active,
     )
     if status:
         return status
     if repo.commit().sha != head.sha or not repo.git.is_clean():
         raise ValueError("lint changed the commit or worktree")
-    gates: tuple[_HasPath, ...] = (
-        cast(
-            tuple[_HasPath, ...],
-            getattr(rule, "PYTHON_LINT_PYRIGHTER", rule.PYTHON_LINT),
-        )
-        if changed
-        else (cast(_HasPath, rule.PYTHON_UNCHANGED),)
+    gates: tuple[GatePathLike, ...] = (
+        rule.PYTHON_LINT_PYRIGHTER if changed else (rule.PYTHON_UNCHANGED,)
     )
     pytest_gate = (
         PYTHON_PYTEST_UNCHANGED_GATE.wire()
@@ -971,21 +1107,19 @@ async def _main_async() -> int:
         ]
     elapsed = int(time.monotonic() - start)
     repo.stamp(to_stamp, secs=elapsed)
-    raw_root = getattr(repo, "root", None)
-    if isinstance(raw_root, Path):
-        await maybe_emit_v3_proof_async(
-            raw_root,
-            repo.commit().sha,
-            rust_unchanged=rust_unchanged,
-            python_changed=changed,
-            python_tests_unchanged=python_tests_unchanged,
-            secs=elapsed,
-        )
+    await maybe_emit_v3_proof_async(
+        repo.root,
+        repo.commit().sha,
+        rust_unchanged=rust_unchanged,
+        python_changed=changed,
+        python_tests_unchanged=python_tests_unchanged,
+        secs=elapsed,
+    )
     return 0
 
 
-def main() -> int:
-    return asyncio.run(_main_async())
+def main(deps: PushLintDeps | None = None) -> int:
+    return asyncio.run(_main_async(deps))
 
 
 if __name__ == "__main__":

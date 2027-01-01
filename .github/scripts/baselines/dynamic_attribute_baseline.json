@@ -73,12 +73,6 @@
   "ci/local_gate.py": {
     "getattr": 1
   },
-  "ci/push_lint.py": {
-    "getattr": 2
-  },
-  "ci/push_prooft.py": {
-    "getattr": 10
-  },
   "ci/release.py": {
     "getattr": 2
   },
@@ -224,9 +218,6 @@
   "tests/test_provision_macos_objcopy.py": {
     "monkeypatch.setattr": 1
   },
-  "tests/test_push_attest_plan.py": {
-    "monkeypatch.setattr": 28
-  },
   "tests/test_push_attestation.py": {
     "monkeypatch.setattr": 1
   },
@@ -234,10 +225,7 @@
     "monkeypatch.setattr": 2
   },
   "tests/test_push_lint_fail_fast.py": {
-    "monkeypatch.setattr": 24
-  },
-  "tests/test_push_lint_rustfmt.py": {
-    "monkeypatch.setattr": 10
+    "monkeypatch.setattr": 3
   },
   "tests/test_push_rust_lint.py": {
     "monkeypatch.setattr": 29
