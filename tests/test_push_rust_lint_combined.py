@@ -49,9 +49,9 @@ def _selected(runner: Any, changed: list[str]) -> tuple[Any, ...]:
     return runner.select_checks(targets, HOST, ROOT, changed).checks
 
 
-def _proofs(checks: tuple[Any, ...]) -> list[tuple[str, str]]:
+def _proofs(checks: tuple[Any, ...]) -> list[str]:
     return sorted(
-        (target, tool.value)
+        f"{target}/{tool.value}"
         for check in checks
         for target in check.batch_targets or (check.target,)
         for tool in check.proves
@@ -205,18 +205,16 @@ def test_failure_proves_neither_and_takes_a_dylint_slot(
     assert f"Clippy+dylint unproven: {members}" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(
-    ("version", "expected"), [((0, 9, 71), True), ((0, 9, 72), False), (None, True)]
-)
+@pytest.mark.parametrize(("patch", "expected"), [(71, True), (72, False), (None, True)])
 def test_an_installed_soldr_without_the_option_is_replaced(
     runner: Any,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    version: tuple[int, int, int] | None,
+    patch: int | None,
     expected: bool,
 ) -> None:
     async def installed() -> Any:
-        return None if version is None else runner.SoldrVersion(*version)
+        return None if patch is None else runner.SoldrVersion(0, 9, patch)
 
     monkeypatch.setattr(runner, "installed_soldr_version", installed)
     checks = _selected(runner, CLI_CHANGE)
