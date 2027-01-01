@@ -937,6 +937,29 @@ validated before any step starts: an unknown or repeated step name, an unknown
 key, or an `extra` tool that cannot be found (the error names it) is a hard
 error. Applies to the `rust` and `all` suites. The first failing step stops the run.
 
+**Clippy inside Dylint.** Clippy and Dylint each compile the workspace. soldr's
+prebuilt Dylint driver (6.8.0 and newer) contains Clippy, so one pass can do both:
+
+```toml
+[workspace.metadata.soldr.lint]
+clippy_in_dylint = true # default false: two passes
+```
+
+`soldr lint` then replaces a Clippy step and a Dylint step with one
+`clippy+dylint` step wherever both cover the same packages, features and
+platform, and Clippy covers at least the targets Dylint does. `dylint_targets`
+still limits the repository's lint libraries; Clippy checks every target it did
+before. Steps that do not match stay separate. The step proves both the Clippy
+and the Dylint gate. `SOLDR_LINT_SEPARATE_CLIPPY=1` restores two passes for one
+run, and removing the key restores them for the repository.
+
+Two differences from separate passes: `-D warnings` also applies to the
+repository's own lints, and Clippy sees `cfg(dylint_lib = "...")`, so an
+`allow` hidden behind it is subject to `clippy::allow_attributes`; write
+`expect(lint, reason = "...")`. A driver without Clippy is an error, never a
+skipped check. The direct form is `soldr cargo dylint --with-clippy[=lib,bins]
+--all -- <cargo check args>`, where the list limits the lint libraries.
+
 **Python lint (soldr#4486).** Any repository containing Python sources
 (`*.py`, `*.pyi`, `*.ipynb`) or a root `pyproject.toml` enables Python lint
 by default at the Git worktree root. Outside Git, Soldr uses the Cargo
@@ -1345,7 +1368,7 @@ what it compares. Package-manager and Docker layer caches are independent.
 In Soldr itself, the orchestration experiment compares explicit counts with
 an automatic row. The workspace timeout retry selects only the timed-out
 test names, and private test roots preserve operator settings (#4210).
-The Dylint 6.6.0 compiler crash workaround (#4967) stays in the Dylint
+The Dylint compiler crash workaround (#4967) stays in the Dylint
 toolchain code. It must not become a workspace Rust flag.
 
 #### Rule: `cross-compile-surface`

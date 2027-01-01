@@ -600,4 +600,23 @@ mod tests {
         );
         assert_ne!(a.values, b.values);
     }
+
+    /// A combined pass reads Clippy's configuration and takes its warning
+    /// policy from the environment, so both belong to a Dylint verdict.
+    #[test]
+    fn dylint_verdicts_depend_on_clippy_configuration_and_lint_flags() {
+        let dylint = crate::verdict::profiles::builtin()
+            .into_iter()
+            .find(|p| p.name == "dylint")
+            .unwrap();
+        assert_eq!(
+            classify_env("DYLINT_RUSTFLAGS", &dylint),
+            Some(KeyClass::Semantic)
+        );
+        assert_eq!(
+            classify_env("CLIPPY_CONF_DIR", &dylint),
+            Some(KeyClass::Path)
+        );
+        assert!(dylint.inputs.contains(&"**/clippy.toml".to_string()));
+    }
 }

@@ -52,7 +52,10 @@ impl SoldrBackendLauncher {
         }
     }
 
-    #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+    #[cfg_attr(
+        dylint_lib = "soldr_dylints",
+        expect(ban_raw_sync_primitive, reason = "reviewed soldr_dylints exception")
+    )]
     fn placement_lock_for(
         &self,
         service_name: &str,
@@ -673,7 +676,10 @@ impl SoldrBackendLauncher {
         Ok(None)
     }
 
-    #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+    #[cfg_attr(
+        dylint_lib = "soldr_dylints",
+        expect(ban_raw_sync_primitive, reason = "reviewed soldr_dylints exception")
+    )]
     #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
     fn place_backend_image(
         &self,

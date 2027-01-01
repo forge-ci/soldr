@@ -517,12 +517,14 @@ pub fn step_matches_push_scope(
             let passthrough = outer.passthrough_args(&step.args);
             let has_deny_warnings =
                 passthrough.len() >= 2 && passthrough[0] == "-D" && passthrough[1] == "warnings";
-            if !matches!(
+            let separate = matches!(
                 outer.subcommand,
                 Some(CargoSubcommand::Builtin(BuiltinCargoVerb::Clippy))
-            ) || step.args.first().map(String::as_str) != Some("clippy")
-                || !has_deny_warnings
-            {
+            ) && step.args.first().map(String::as_str) == Some("clippy")
+                && has_deny_warnings;
+            // A combined pass always denies warnings, and `inner_cargo` is
+            // the scope Clippy checked.
+            if !separate && !soldr_core::cargo_args::dylint_runs_clippy(&step.args) {
                 return false;
             }
             match tier {
@@ -589,9 +591,15 @@ pub fn step_evidences_from_cargo(
     if targets.is_empty() {
         targets.push(host_triple.to_owned());
     }
+    // A combined pass proves both of its gates.
+    let mut tools = vec![tool];
+    if soldr_core::cargo_args::dylint_runs_clippy(args) {
+        tools.push("clippy".to_owned());
+    }
     targets
-        .into_iter()
-        .map(|target| {
+        .iter()
+        .flat_map(|target| tools.iter().map(move |tool| (target.clone(), tool.clone())))
+        .map(|(target, tool)| {
             let gate = match tool.as_str() {
                 "clippy" | "dylint" => Some(format!("rust/{target}/{tool}")),
                 _ => None,

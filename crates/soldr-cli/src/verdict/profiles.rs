@@ -222,6 +222,22 @@ pub fn builtin() -> Vec<Profile> {
         true,
     );
     clippy.env.push("CLIPPY_CONF_DIR".into());
+    // The driver is built and resolved by soldr, so soldr's own version is
+    // part of the tool identity. `--with-clippy` makes it read Clippy's
+    // configuration too.
+    let mut dylint = row(
+        "dylint",
+        "dylint",
+        &[],
+        &[],
+        &["--fix", "--new", "--upgrade", "--list"],
+        &["**/dylint.toml", "**/clippy.toml", "**/.clippy.toml"],
+        &["soldr"],
+        true,
+    );
+    dylint
+        .env
+        .extend(["CLIPPY_CONF_DIR".into(), "DYLINT_RUSTFLAGS".into()]);
     // rustfmt reads syntax only, so one crate's result never depends on
     // which other crates are selected.
     let mut fmt = row(
@@ -241,18 +257,7 @@ pub fn builtin() -> Vec<Profile> {
         fmt,
         nextest_unit,
         nextest,
-        // The dylint driver is built and resolved by soldr, so soldr's own
-        // version is part of the tool identity.
-        row(
-            "dylint",
-            "dylint",
-            &[],
-            &[],
-            &["--fix", "--new", "--upgrade", "--list"],
-            &["**/dylint.toml"],
-            &["soldr"],
-            true,
-        ),
+        dylint,
         row("doctest", "test", &["--doc"], &[], &[], &[], &[], true),
         // `check` with no named check includes `advisories`, which reads the
         // network, so only the explicitly pure checks are skippable.

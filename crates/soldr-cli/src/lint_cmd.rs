@@ -381,6 +381,12 @@ impl LintPlan {
             };
             resolve_builtin_rust_steps(start, ws_root, &input, include_extras).await?
         };
+        let built_ins = match crate::clippy_in_dylint::clippy_pass(&config) {
+            crate::clippy_in_dylint::ClippyPass::InDylint => {
+                crate::clippy_in_dylint::fold_lint_steps(built_ins)
+            }
+            crate::clippy_in_dylint::ClippyPass::Separate => built_ins,
+        };
         append_configured_steps(
             &mut plan,
             &config,
