@@ -14,9 +14,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Sends every connection through the relay instead of handing it to the
-/// daemon. Read by debug builds of the broker only.
-const DISABLE_HANDOFF: &str = "SOLDR_TEST_BROKER_DISABLE_HANDOFF";
 const CLIENTS: usize = 12;
 
 struct Fixture {
@@ -48,7 +45,9 @@ impl Fixture {
             .current_dir(&self.home)
             .stdin(Stdio::null());
         if self.relay_everything {
-            command.env(DISABLE_HANDOFF, "1");
+            // Debug builds of the broker only: relay instead of handing the
+            // connection over to the daemon.
+            command.env_key(soldr_cli::core::EnvKey::SoldrTestBrokerDisableHandoff, "1");
         }
         command
     }

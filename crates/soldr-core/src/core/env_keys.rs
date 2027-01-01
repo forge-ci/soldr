@@ -673,6 +673,7 @@ env_keys! {
     SoldrTestAffinityChild = "SOLDR_TEST_AFFINITY_CHILD": String, owned, internal, "Child fixture variable `SOLDR_TEST_AFFINITY_CHILD`.";
     SoldrTestAssumeAdmin = "SOLDR_TEST_ASSUME_ADMIN": String, owned, internal, "Soldr internal variable `SOLDR_TEST_ASSUME_ADMIN` (tests and child plumbing).";
     SoldrTestBash = "SOLDR_TEST_BASH": String, owned, internal, "Soldr internal variable `SOLDR_TEST_BASH` (tests and child plumbing).";
+    SoldrTestBrokerDisableHandoff = "SOLDR_TEST_BROKER_DISABLE_HANDOFF": Bool, owned, internal, "Soldr internal variable `SOLDR_TEST_BROKER_DISABLE_HANDOFF` (tests and child plumbing).";
     SoldrTestBrokerLeasePauseMs = "SOLDR_TEST_BROKER_LEASE_PAUSE_MS": String, owned, internal, "Soldr internal variable `SOLDR_TEST_BROKER_LEASE_PAUSE_MS` (tests and child plumbing).";
     SoldrTestBrokerLeaseReadyFile = "SOLDR_TEST_BROKER_LEASE_READY_FILE": Path, owned, internal, "Soldr internal variable `SOLDR_TEST_BROKER_LEASE_READY_FILE` (tests and child plumbing).";
     SoldrTestBrokerPostSyncMarker = "SOLDR_TEST_BROKER_POST_SYNC_MARKER": String, owned, internal, "Soldr internal variable `SOLDR_TEST_BROKER_POST_SYNC_MARKER` (tests and child plumbing).";
