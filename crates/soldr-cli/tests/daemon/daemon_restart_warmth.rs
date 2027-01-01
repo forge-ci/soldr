@@ -280,6 +280,150 @@ fn an_up_to_date_rebuild_records_fresh_units() {
     );
 }
 
+/// soldr#5962: a stored file that was damaged on disk must never reach a build.
+///
+/// The damage keeps the size and mtime, so only a content check can notice it.
+/// The stored copies are found by matching bytes, not by the store's layout.
+#[test]
+fn a_damaged_cache_entry_is_never_used() {
+    if !matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Linux
+    ) {
+        return;
+    }
+
+    let workdir = unique_temp_dir("damaged-cache-entry");
+    let cache_dir = workdir.join("cache-root");
+    let home_dir = workdir.join("home");
+    fs::create_dir_all(&cache_dir).expect("create cache dir");
+    fs::create_dir_all(&home_dir).expect("create home dir");
+    let guard = DaemonGuard {
+        workdir: workdir.clone(),
+        cache_dir: cache_dir.clone(),
+        home_dir: home_dir.clone(),
+    };
+    let crate_dir = workdir.join("fixture-crate");
+    create_test_crate(&crate_dir);
+    fs::write(
+        crate_dir.join("src").join("lib.rs"),
+        "pub fn answer() -> u32 { 42 }\n",
+    )
+    .expect("write src/lib.rs");
+
+    let cold_target = workdir.join("cold-target");
+    match run_soldr(
+        &guard,
+        &crate_dir,
+        &cold_target,
+        &["cargo", "build", "--lib"],
+    ) {
+        Ok(_) => {}
+        Err(BuildSkip::NoDefaultToolchain(detail)) => {
+            eprintln!("skipping damaged-entry E2E (soldr#2614): {detail}");
+            return;
+        }
+    }
+    let original = built_rlib(&cold_target);
+    guard.stop_and_assert_exited();
+
+    // Control: undamaged, the restarted daemon serves this exact build from the
+    // cache, so a later miss can only come from the damage.
+    let (stats, output) = rebuild_lib(&guard, &crate_dir, &workdir.join("intact-target"));
+    assert_eq!(u64_field(&stats, "misses"), 0, "{stats:#}\n{output}");
+    assert!(u64_field(&stats, "hits") > 0, "{stats:#}\n{output}");
+    guard.stop_and_assert_exited();
+
+    let stored = files_with_contents(&cache_dir.join("cache").join("zccache"), &original);
+    assert!(
+        !stored.is_empty(),
+        "the cold build stored no copy of its rlib"
+    );
+    for path in &stored {
+        damage_in_place(path);
+    }
+
+    let rebuild_target = workdir.join("rebuild-target");
+    let (stats, output) = rebuild_lib(&guard, &crate_dir, &rebuild_target);
+    assert!(
+        built_rlib(&rebuild_target) == original,
+        "a damaged cache entry changed the build; damaged: {stored:#?}; {stats:#}\n{output}"
+    );
+    assert!(
+        u64_field(&stats, "misses") > 0,
+        "the damaged entry was not rejected: {stats:#}\n{output}"
+    );
+}
+
+/// Build into a new target; returns the session stats and the build output.
+fn rebuild_lib(guard: &DaemonGuard, crate_dir: &Path, target: &Path) -> (Value, String) {
+    let earlier = archived_session_stats(&guard.cache_dir);
+    let output = run_soldr(guard, crate_dir, target, &["cargo", "build", "--lib"])
+        .expect("the rebuild cannot lose the toolchain the cold build resolved");
+    let stats = read_json(&new_archived_session_stats(
+        &guard.cache_dir,
+        &earlier,
+        &output,
+    ));
+    (stats, output)
+}
+
+/// The bytes of the fixture's one rlib. Cargo may keep several links to it.
+fn built_rlib(target_dir: &Path) -> Vec<u8> {
+    let files = files_under(target_dir);
+    let mut rlibs: Vec<Vec<u8>> = files
+        .iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rlib"))
+        .map(|path| fs::read(path).expect("read built rlib"))
+        .collect();
+    rlibs.dedup();
+    assert_eq!(rlibs.len(), 1, "expected one distinct rlib: {files:#?}");
+    rlibs.remove(0)
+}
+
+fn files_with_contents(root: &Path, contents: &[u8]) -> Vec<PathBuf> {
+    let mut files = files_under(root);
+    files.retain(|path| fs::read(path).expect("read stored file") == contents);
+    files
+}
+
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in
+            fs::read_dir(&dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+        {
+            let entry = entry.expect("read directory entry");
+            let kind = entry.file_type().expect("read file type");
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                files.push(entry.path());
+            }
+        }
+    }
+    files
+}
+
+/// Flip one byte in the middle, then put the mtime and permissions back.
+fn damage_in_place(path: &Path) {
+    let before = fs::metadata(path).expect("stat stored file");
+    let mut bytes = fs::read(path).expect("read stored file");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+
+    soldr_platform::fs::permissions::restore_mode(path, Some(0o644))
+        .expect("make stored file writable");
+    fs::write(path, &bytes).expect("damage stored file");
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(before.modified()?))
+        .expect("restore stored file mtime");
+    fs::set_permissions(path, before.permissions()).expect("restore stored file mode");
+}
+
 fn create_test_crate(dir: &Path) {
     fs::create_dir_all(dir.join("src")).expect("create src/");
     fs::write(
@@ -322,9 +466,18 @@ fn soldr_cargo_check(
     worktree: &Path,
     target_dir: &Path,
 ) -> Result<String, BuildSkip> {
+    run_soldr(guard, worktree, target_dir, &["cargo", "check"])
+}
+
+fn run_soldr(
+    guard: &DaemonGuard,
+    worktree: &Path,
+    target_dir: &Path,
+    soldr_args: &[&str],
+) -> Result<String, BuildSkip> {
     let mut command = common::isolated_soldr_command();
     command
-        .args(["cargo", "check"])
+        .args(soldr_args)
         .current_dir(worktree)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &guard.cache_dir)
         // Anchor toolchain_store under the fixture root so daemon maintenance
@@ -350,7 +503,7 @@ fn soldr_cargo_check(
     }
     assert!(
         output.status.success(),
-        "soldr cargo check failed in {}: {rendered}",
+        "soldr {soldr_args:?} failed in {}: {rendered}",
         worktree.display(),
     );
     Ok(rendered)
