@@ -27,13 +27,17 @@ pub fn set_open_file_soft_limit(soft: u64) -> std::io::Result<()> {
     Ok(())
 }
 
+/// `OPEN_MAX` from `<sys/syslimits.h>`. The `libc` crate does not export it for
+/// Apple targets.
+const OPEN_MAX: u64 = 10_240;
+
 /// Raise the soft limit as far as the host allows. Returns `(inherited, now)`.
 pub fn raise_open_file_limit() -> std::io::Result<(u64, u64)> {
     let (soft, hard) = open_file_limits()?;
     // Darwin fails with EINVAL above `kern.maxfilesperproc`, even under an
     // unlimited hard limit. `OPEN_MAX` is accepted, so retry with it.
     let mut failure = None;
-    for target in [hard, hard.min(libc::OPEN_MAX as u64)] {
+    for target in [hard, hard.min(OPEN_MAX)] {
         if soft >= target {
             break;
         }
