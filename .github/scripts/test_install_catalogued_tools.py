@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from _script_loader import load_sibling_script
-from catalogue_http import SafeRedirectHandler
+from network_client import SafeRedirectHandler
 
 script = load_sibling_script("install_catalogued_tools")
 
