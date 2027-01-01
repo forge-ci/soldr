@@ -6,12 +6,13 @@ import hashlib
 import io
 import json
 import tarfile
-import urllib.error
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from conftest import load_script_module
+from network_faults import Action, Fault, FaultServer, Reply, Script
 
 REPO_ROOT = Path(__file__).parents[1]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
@@ -21,6 +22,19 @@ CONTRACT = REPO_ROOT / "ci" / "canonical-targets.json"
 support = load_script_module(
     SCRIPTS / "fetch_release_support_binaries.py", "fetch_release_support_binaries"
 )
+
+
+NO_REQUESTS = support.HttpClient(
+    transport=lambda request, *, timeout: pytest.fail("unexpected download")
+)
+
+
+def publication_fetch(client: object) -> object:
+    return support.PublicationFetch(client, "https://example.invalid", float("inf"))
+
+
+def catalog_of(document: object) -> object:
+    return support.ToolCatalog("https://example.invalid/crgx.json", document)
 
 
 def zip_with(path: str, contents: bytes) -> bytes:
@@ -60,33 +74,26 @@ class TestTargetPlatformMapping:
 
 class TestCatalogueIntegrity:
     def test_signed_download_failure_never_logs_query_token(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         secret = "release-token-must-not-leak"
         url = f"https://example.invalid/tool.zip?token={secret}"
 
-        def failed_read(_url: str, timeout: int) -> bytes:
-            del timeout
-            raise urllib.error.URLError(f"transport included {secret}")
-
-        monkeypatch.setattr(support, "read_url", failed_read)
-
-        with pytest.raises(support.SupportBinaryError) as raised:
-            support.download_verified([url], "0" * 64, tmp_path / "tool.zip")
+        with FaultServer({"https://example.invalid/tool.zip": [Fault.RESET]}) as server:
+            with pytest.raises(support.SupportBinaryError) as raised:
+                support.download_verified(
+                    server.client(), [url], "0" * 64, tmp_path / "tool.zip"
+                )
 
         output = capsys.readouterr()
-        assert secret not in output.out
-        assert secret not in output.err
-        assert secret not in str(raised.value)
+        assert secret in server.request_heads[0]
+        for text in (output.out, output.err, str(raised.value), *server.log):
+            assert secret not in text
 
     def test_descriptor_digest_mismatch_is_rejected_before_json_is_trusted(
-        self, monkeypatch: pytest.MonkeyPatch
+        self,
     ) -> None:
-        descriptor = b'{"releases": []}'
-        monkeypatch.setattr(support, "read_url", lambda _url, timeout: descriptor)
+        url = "https://example.invalid/catalogues/crgx.json"
         index = {
             "tools": {
                 "crgx": {
@@ -98,18 +105,16 @@ class TestCatalogueIntegrity:
             }
         }
 
-        with pytest.raises(support.SupportBinaryError, match="sha256 mismatch"):
-            support.load_tool_catalog("https://example.invalid", index, "crgx", "#47")
+        with FaultServer({url: [Reply(b'{"releases": []}')]}) as server:
+            fetch = publication_fetch(server.client())
+            with pytest.raises(support.SupportBinaryError, match="sha256 mismatch"):
+                support.load_tool_catalog(fetch, index, "crgx", "#47")
+        assert server.hits[url] == 1
 
     @pytest.mark.parametrize("digest", ["", "not-a-sha256"])
     def test_missing_or_malformed_descriptor_digest_is_rejected_before_download(
-        self, digest: str, monkeypatch: pytest.MonkeyPatch
+        self, digest: str
     ) -> None:
-        monkeypatch.setattr(
-            support,
-            "read_url",
-            lambda url, timeout: pytest.fail(f"unexpected download: {url} ({timeout})"),
-        )
         index = {
             "tools": {
                 "crgx": {
@@ -119,50 +124,50 @@ class TestCatalogueIntegrity:
         }
 
         with pytest.raises(support.SupportBinaryError, match="lacks a valid sha256"):
-            support.load_tool_catalog("https://example.invalid", index, "crgx", "#47")
+            support.load_tool_catalog(
+                publication_fetch(NO_REQUESTS), index, "crgx", "#47"
+            )
 
     def test_fetch_checks_asset_before_extracting(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         archive = zip_with("bin/crgx", b"crgx")
-        monkeypatch.setattr(
-            support,
-            "load_tool_catalog",
-            lambda *_args: support.ToolCatalog(
-                "https://example.invalid/crgx.json",
-                {
-                    "releases": [
-                        {
-                            "version": "v1.2.3",
-                            "platforms": [
-                                {
-                                    "platform": support.platform_for_target(
-                                        "x86_64-unknown-linux-gnu"
-                                    ).to_dict(),
-                                    "asset": {
-                                        "filename": "crgx.zip",
-                                        "urls": ["https://example.invalid/crgx.zip"],
-                                        "sha256": "0" * 64,
-                                        "size_bytes": len(archive),
-                                    },
-                                }
-                            ],
-                        }
-                    ]
-                },
-            ),
+        catalog = catalog_of(
+            {
+                "releases": [
+                    {
+                        "version": "v1.2.3",
+                        "platforms": [
+                            {
+                                "platform": support.platform_for_target(
+                                    "x86_64-unknown-linux-gnu"
+                                ).to_dict(),
+                                "asset": {
+                                    "filename": "crgx.zip",
+                                    "urls": ["https://example.invalid/crgx.zip"],
+                                    "sha256": "0" * 64,
+                                    "size_bytes": len(archive),
+                                },
+                            }
+                        ],
+                    }
+                ]
+            }
         )
-        monkeypatch.setattr(support, "read_url", lambda _url, timeout: archive)
         monkeypatch.setattr(
             support,
             "extract_archive",
             lambda *_args: pytest.fail("must not extract a digest mismatch"),
         )
 
-        with pytest.raises(support.SupportBinaryError, match="sha256 mismatch"):
+        url = "https://example.invalid/crgx.zip"
+        with (
+            FaultServer({url: [Reply(archive)]}) as server,
+            pytest.raises(support.SupportBinaryError, match="sha256 mismatch"),
+        ):
             support.fetch_tool(
-                origin="https://example.invalid",
-                index={},
+                client=server.client(),
+                loaded=catalog,
                 target="x86_64-unknown-linux-gnu",
                 tool="crgx",
                 version="1.2.3",
@@ -171,11 +176,12 @@ class TestCatalogueIntegrity:
                 issue_url="#47",
                 github_env=tmp_path / "github-env",
             )
+        assert server.hits[url] == 1
 
 
 class TestStaging:
     def test_multipart_asset_is_reconstructed_and_verified(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path
     ) -> None:
         archive = zip_with("release/bin/crgx", b"multipart")
         split = len(archive) // 2
@@ -209,39 +215,32 @@ class TestStaging:
                 }
             ]
         }
-        monkeypatch.setattr(
-            support,
-            "load_tool_catalog",
-            lambda *_args: support.ToolCatalog(
-                "https://example.invalid/crgx.json", catalog
-            ),
-        )
-        monkeypatch.setattr(
-            support,
-            "read_url",
-            lambda url, timeout: chunks[int(url.rsplit("/", 1)[1]) - 1],
-        )
         package = tmp_path / "package"
         package.mkdir()
         github_env = tmp_path / "github-env"
         github_env.touch()
 
-        support.fetch_tool(
-            origin="https://example.invalid",
-            index={},
-            target="x86_64-unknown-linux-gnu",
-            tool="crgx",
-            version="1.2.3",
-            output_dir=package,
-            driver=tmp_path / "soldr",
-            issue_url="#47",
-            github_env=github_env,
-        )
+        script: dict[str, list[Action]] = {
+            f"https://parts.invalid/{number}": [Reply(chunk)]
+            for number, chunk in enumerate(chunks, start=1)
+        }
+        with FaultServer(script) as server:
+            support.fetch_tool(
+                client=server.client(),
+                loaded=catalog_of(catalog),
+                target="x86_64-unknown-linux-gnu",
+                tool="crgx",
+                version="1.2.3",
+                output_dir=package,
+                driver=tmp_path / "soldr",
+                issue_url="#47",
+                github_env=github_env,
+            )
 
         assert (package / "crgx").read_bytes() == b"multipart"
 
     def test_multipart_part_over_publication_limit_is_rejected(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path
     ) -> None:
         asset = {
             "filename": "crgx.zip",
@@ -256,16 +255,9 @@ class TestStaging:
                 }
             ],
         }
-        monkeypatch.setattr(
-            support,
-            "read_url",
-            lambda *_args: pytest.fail(
-                "oversized part must be rejected before download"
-            ),
-        )
 
         with pytest.raises(support.SupportBinaryError, match="invalid size_bytes"):
-            support.download_catalogued_asset(asset, tmp_path / "crgx.zip")
+            support.download_catalogued_asset(NO_REQUESTS, asset, tmp_path / "crgx.zip")
 
     @pytest.mark.parametrize(
         ("field", "value", "message"),
@@ -283,7 +275,6 @@ class TestStaging:
         value: object,
         message: str,
         tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         parts = [
             {
@@ -305,17 +296,12 @@ class TestStaging:
             parts[0]["number"] = value
         else:
             parts[0]["size_bytes"] = value
-        monkeypatch.setattr(
-            support,
-            "read_url",
-            lambda *_args: pytest.fail("malformed metadata must fail before download"),
-        )
 
         with pytest.raises(support.SupportBinaryError, match=message):
-            support.download_catalogued_asset(asset, tmp_path / "crgx.zip")
+            support.download_catalogued_asset(NO_REQUESTS, asset, tmp_path / "crgx.zip")
 
     def test_verified_zip_stages_preferred_bin_and_writes_provenance(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path
     ) -> None:
         archive = zip_with("release/bin/crgx", b"preferred")
         digest = hashlib.sha256(archive).hexdigest()
@@ -341,46 +327,29 @@ class TestStaging:
                 }
             ]
         }
-        monkeypatch.setattr(
-            support,
-            "load_tool_catalog",
-            lambda *_args: support.ToolCatalog(
-                "https://example.invalid/crgx.json", catalog
-            ),
-        )
-        attempts: list[str] = []
-
-        def fake_read_url(url: str, timeout: int) -> bytes:
-            attempts.append(url)
-            assert timeout == 600
-            if url == "https://primary.invalid/crgx.zip":
-                raise urllib.error.URLError("primary mirror unavailable")
-            assert url == "https://fallback.invalid/crgx.zip"
-            return archive
-
-        monkeypatch.setattr(support, "read_url", fake_read_url)
         package = tmp_path / "package"
         package.mkdir()
         github_env = tmp_path / "github-env"
         github_env.touch()
 
-        support.fetch_tool(
-            origin="https://example.invalid",
-            index={},
-            target="x86_64-unknown-linux-gnu",
-            tool="crgx",
-            version="1.2.3",
-            output_dir=package,
-            driver=tmp_path / "soldr",
-            issue_url="#47",
-            github_env=github_env,
+        primary, fallback = (
+            f"https://{host}.invalid/crgx.zip" for host in ("primary", "fallback")
         )
+        with FaultServer({fallback: [Reply(archive)]}) as server:
+            support.fetch_tool(
+                client=server.client(),
+                loaded=catalog_of(catalog),
+                target="x86_64-unknown-linux-gnu",
+                tool="crgx",
+                version="1.2.3",
+                output_dir=package,
+                driver=tmp_path / "soldr",
+                issue_url="#47",
+                github_env=github_env,
+            )
 
         assert (package / "crgx").read_bytes() == b"preferred"
-        assert attempts == [
-            "https://primary.invalid/crgx.zip",
-            "https://fallback.invalid/crgx.zip",
-        ]
+        assert server.hits == {primary: 1, fallback: 1}
         assert (
             github_env.read_text(encoding="utf-8")
             == "CRGX_SOURCE_COMMIT=soldr-toolchain:v1.2.3\n"
@@ -398,6 +367,152 @@ class TestStaging:
             github_env.read_text(encoding="utf-8")
             == "CARGO_CHEF_SOURCE_COMMIT=soldr-toolchain:v0.1.73\n"
         )
+
+
+@dataclass(frozen=True)
+class Origin:
+    """One complete soldr-toolchain publication, tagged by its origin name."""
+
+    name: str
+
+    @property
+    def base(self) -> str:
+        return f"https://{self.name}.invalid"
+
+    def catalogue_url(self, tool: str) -> str:
+        return f"{self.base}/catalogues/{tool}.json"
+
+    def archive_url(self, tool: str) -> str:
+        return f"{self.base}/assets/{tool}.zip"
+
+    def script(self) -> Script:
+        pins = {
+            "crgx": support.CRGX_VERSION,
+            "cargo-chef": support.CARGO_CHEF_VERSION,
+        }
+        served = Script()
+        index = support.JsonDict()
+        for tool, pin in pins.items():
+            archive = zip_with(f"bin/{tool}", f"{tool} from {self.name}".encode())
+            version = support.read_pinned_version(REPO_ROOT, pin).removeprefix("v")
+            asset = {
+                "filename": f"{tool}.zip",
+                "urls": [self.archive_url(tool)],
+                "sha256": hashlib.sha256(archive).hexdigest(),
+                "size_bytes": len(archive),
+            }
+            platform = support.platform_for_target(TARGET).to_dict()
+            release = {
+                "version": f"v{version}",
+                "platforms": [{"platform": platform, "asset": asset}],
+            }
+            catalogue = json.dumps({"releases": [release]}).encode()
+            index[tool] = {
+                "descriptor": {
+                    "url": f"catalogues/{tool}.json",
+                    "sha256": hashlib.sha256(catalogue).hexdigest(),
+                }
+            }
+            served[self.catalogue_url(tool)] = [Reply(catalogue)]
+            served[self.archive_url(tool)] = [Reply(archive)]
+        served[f"{self.base}/manifest.json"] = [
+            Reply(json.dumps({"tools": index}).encode())
+        ]
+        return served
+
+
+TARGET = "x86_64-unknown-linux-gnu"
+PRIMARY = Origin("primary")
+LEGACY = Origin("legacy")
+
+
+class TestNetworkFailures:
+    """The whole script against a local server that breaks connections."""
+
+    @pytest.fixture
+    def run(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            support, "toolchain_origins", lambda _explicit: [PRIMARY.base, LEGACY.base]
+        )
+        github_env = tmp_path / "github-env"
+        github_env.touch()
+
+        def run_script(server: FaultServer) -> int:
+            argv = ["--target", TARGET, "--driver", str(tmp_path / "soldr")]
+            argv += ["--package-dir", str(tmp_path / "package")]
+            argv += ["--github-env", str(github_env)]
+            return support.main(argv, server.client())
+
+        return run_script
+
+    @pytest.mark.parametrize(
+        "fault",
+        [Fault.RESET, Fault.RESET_MID_BODY, Fault.TRUNCATE, Reply(http_status=502)],
+    )
+    @pytest.mark.parametrize(
+        "url",
+        [
+            f"{PRIMARY.base}/manifest.json",
+            PRIMARY.catalogue_url("crgx"),
+            PRIMARY.archive_url("crgx"),
+        ],
+    )
+    def test_one_failure_of_any_file_is_survived_on_the_same_origin(
+        self, url: str, fault: Action, run, tmp_path: Path
+    ) -> None:
+        script = PRIMARY.script() | LEGACY.script()
+        script[url].insert(0, fault)
+        with FaultServer(script) as server:
+            assert run(server) == 0
+        assert server.hits[url] == 2
+        assert not any(LEGACY.base in hit for hit in server.hits)
+        assert (tmp_path / "package/crgx").read_bytes() == b"crgx from primary"
+
+    def test_a_dead_catalogue_moves_the_whole_publication(
+        self, run, tmp_path: Path
+    ) -> None:
+        script = PRIMARY.script() | LEGACY.script()
+        script[PRIMARY.catalogue_url("cargo-chef")] = [Fault.RESET]
+        with FaultServer(script) as server:
+            assert run(server) == 0
+        for tool in ("crgx", "cargo-chef"):
+            staged = (tmp_path / "package" / tool).read_bytes()
+            assert staged == f"{tool} from legacy".encode()
+            assert server.hits[PRIMARY.archive_url(tool)] == 0
+
+    def test_a_lasting_outage_names_the_failure(
+        self, run, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        script = PRIMARY.script() | LEGACY.script()
+        for origin in (PRIMARY, LEGACY):
+            script[origin.catalogue_url("crgx")] = [Fault.RESET]
+        with FaultServer(script) as server:
+            assert run(server) == 1
+        error = capsys.readouterr().err
+        assert "GET legacy.invalid/catalogues/crgx.json failed: kind=reset" in error
+        assert "attempt=5/5 elapsed=" in error
+
+    def test_a_permanent_404_is_not_retried(self, run) -> None:
+        script = PRIMARY.script()
+        del script[PRIMARY.archive_url("crgx")]
+        with FaultServer(script) as server:
+            assert run(server) == 1
+        assert server.hits[PRIMARY.archive_url("crgx")] == 1
+        assert not server.waits
+
+    @pytest.mark.parametrize(
+        "url", [PRIMARY.catalogue_url("crgx"), PRIMARY.archive_url("crgx")]
+    )
+    def test_a_wrong_digest_is_fatal_without_retry_or_failover(
+        self, url: str, run, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        script = PRIMARY.script() | LEGACY.script()
+        script[url] = [Reply(b"substituted")]
+        with FaultServer(script) as server:
+            assert run(server) == 1
+        assert "sha256 mismatch" in capsys.readouterr().err
+        assert server.hits[url] == 1 and not server.waits
+        assert not any(LEGACY.base in hit for hit in server.hits)
 
 
 class TestArchiveSafety:

@@ -1,0 +1,187 @@
+"""A scripted local HTTP server whose connections really fail (soldr#6004).
+
+`FaultServer` listens on a loopback socket and plays a list of actions per
+URL. `client()` returns the production `HttpClient` with a transport that keeps
+the HTTPS-only check but connects to this server, and with waits that are
+recorded instead of slept.
+"""
+
+# pyright: strict
+
+from __future__ import annotations
+
+import socket
+import struct
+import sys
+import threading
+import urllib.request
+from collections import Counter
+from dataclasses import dataclass, field
+from enum import Enum, auto
+from pathlib import Path
+from types import TracebackType
+from typing import Callable, Mapping, Sequence
+from urllib.parse import urlsplit
+
+_SCRIPTS = Path(__file__).resolve().parents[1] / ".github" / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))  # pyright: ignore[reportSysPathMutation]
+
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    HttpHeaders,
+    OpenedResponse,
+    validate_https_url,
+)
+
+
+class Fault(Enum):
+    RESET = auto()
+    """Abort the connection (RST) before any response byte."""
+    RESET_MID_BODY = auto()
+    """Send the headers and half of the body, then abort the connection."""
+    TRUNCATE = auto()
+    """Send half of the body, then close the connection normally."""
+
+
+@dataclass(frozen=True)
+class Reply:
+    body: bytes = b""
+    http_status: int = 200
+    headers: HttpHeaders = field(default_factory=HttpHeaders)
+
+
+Action = Reply | Fault
+
+
+class Script(dict[str, list[Action]]):
+    """The actions to play for each URL (PY-002)."""
+
+
+HALF_BODY = b"half of the body"
+
+
+def _abort(connection: socket.socket) -> None:
+    """Close with a zero linger time, which makes the kernel send RST."""
+    connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    connection.close()
+
+
+class FaultServer:
+    """Plays each URL's actions in order and repeats the last one."""
+
+    def __init__(self, script: Mapping[str, Sequence[Action]]) -> None:
+        self._script = {url: list(actions) for url, actions in script.items()}
+        self.hits: Counter[str] = Counter()
+        self.request_heads: list[str] = []
+        self.waits: list[float] = []
+        self.log: list[str] = []
+        self._halves_read = threading.Semaphore(0)
+        self._stopping = threading.Event()
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self) -> FaultServer:
+        self._thread.start()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        # Closing a listener does not wake a blocked accept on every platform.
+        self._stopping.set()
+        socket.create_connection(self._listener.getsockname(), timeout=5).close()
+        self._thread.join(timeout=5)
+        self._listener.close()
+
+    def _serve(self) -> None:
+        while True:
+            connection, _ = self._listener.accept()
+            with connection:
+                if self._stopping.is_set():
+                    return
+                self._answer(connection)
+
+    def _answer(self, connection: socket.socket) -> None:
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = connection.recv(65536)
+            if not chunk:
+                return
+            head += chunk
+        text = head.decode("latin-1")
+        self.request_heads.append(text)
+        host = next(
+            line.split(":", 1)[1].strip()
+            for line in text.split("\r\n")
+            if line.lower().startswith("host:")
+        )
+        url = f"https://{host}{urlsplit(text.split(' ')[1]).path}"
+        self.hits[url] += 1
+        actions = self._script.get(url, [Reply(http_status=404)])
+        action = actions.pop(0) if len(actions) > 1 else actions[0]
+        if isinstance(action, Reply):
+            self._send(connection, action, len(action.body))
+            return
+        if action is not Fault.RESET:
+            self._send(connection, Reply(HALF_BODY), 2 * len(HALF_BODY))
+        if action is Fault.TRUNCATE:
+            return
+        if action is Fault.RESET_MID_BODY:
+            # Abort only once the client has read the half, so the reset
+            # surfaces from `response.read()` and not from `open()`.
+            self._halves_read.acquire(timeout=5)
+        _abort(connection)
+
+    @staticmethod
+    def _send(connection: socket.socket, reply: Reply, declared: int) -> None:
+        headers = {"Content-Length": str(declared), **reply.headers}
+        lines = [f"HTTP/1.1 {reply.http_status} Scripted", "Connection: close"]
+        lines += [f"{name}: {value}" for name, value in headers.items()]
+        connection.sendall("\r\n".join([*lines, "", ""]).encode() + reply.body)
+
+    def transport(
+        self, request: urllib.request.Request, *, timeout: float
+    ) -> OpenedResponse:
+        """Keep the production HTTPS rule, then connect to this server."""
+        parsed = urlsplit(validate_https_url(request.full_url, label="request URL"))
+        port = self._listener.getsockname()[1]
+        local = urllib.request.Request(
+            parsed._replace(scheme="http", netloc=f"127.0.0.1:{port}").geturl(),
+            data=request.data,
+            method=request.get_method(),
+            headers={**dict(request.header_items()), "Host": parsed.netloc},
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return _SignallingResponse(
+            opener.open(local, timeout=timeout), self._halves_read.release
+        )
+
+    def client(self) -> HttpClient:
+        return HttpClient(
+            transport=self.transport,
+            sleep=self.waits.append,
+            jitter=lambda: 1.0,
+            log=self.log.append,
+        )
+
+
+class _SignallingResponse:
+    """Delegates to the real response and reports each completed body read."""
+
+    def __init__(self, opened: OpenedResponse, on_read: Callable[[], None]) -> None:
+        self._opened = opened
+        self._on_read = on_read
+        self.status = opened.status
+        self.headers = opened.headers
+
+    def read1(self, n: int = -1, /) -> bytes:
+        chunk = self._opened.read1(n)
+        self._on_read()
+        return chunk
+
+    def close(self) -> None:
+        self._opened.close()

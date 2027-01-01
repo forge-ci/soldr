@@ -32,12 +32,10 @@ import stat
 import sys
 import tarfile
 import tempfile
-import urllib.error
-import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Any, NamedTuple, cast
+from typing import Any, Mapping, NamedTuple, cast
 from urllib.parse import urljoin
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -57,10 +55,13 @@ from _tools.targets import (  # noqa: E402  # pylint: disable=wrong-import-posit
 )
 from catalogue_http import (  # noqa: E402  # pylint: disable=wrong-import-position
     display_url,
-    open_url,
     toolchain_origins,
-    validate_https_url,
     with_origin_failover,
+)
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HttpClient,
+    NetworkFailure,
+    RetryPolicy,
 )
 from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
     binary_suffix,
@@ -123,6 +124,10 @@ CARGO_CHEF_VERSION = PinnedConstant(
     "CARGO_CHEF_PINNED_VERSION",
 )
 MAX_PART_BYTES = 95 * 1024 * 1024
+# One publication is the root index plus the per-tool catalogues, over every
+# origin together. One archive (or archive part) covers all of its mirrors.
+PUBLICATION_BUDGET_SECS = 240.0
+ARCHIVE_POLICY = RetryPolicy(timeout_secs=60.0, budget_secs=600.0)
 
 
 class SupportBinaryError(RuntimeError):
@@ -176,16 +181,6 @@ def read_pinned_version(root: Path, spec: PinnedConstant) -> str:
     return match.group(1)
 
 
-def read_url(url: str, timeout: int) -> bytes:
-    try:
-        validate_https_url(url, label="soldr-toolchain URL")
-        request = urllib.request.Request(url, headers={"Accept-Encoding": "identity"})
-        with open_url(request, timeout=timeout) as response:
-            return cast(bytes, response.read())
-    except SystemExit as error:
-        raise SupportBinaryError(str(error)) from None
-
-
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -204,34 +199,31 @@ def is_sha256(value: str) -> bool:
     )
 
 
-def download_verified(urls: list[object], expected_sha: str, destination: Path) -> str:
-    """Download the first reachable, digest-matching catalogue mirror."""
+def download_verified(
+    client: HttpClient, urls: list[object], expected_sha: str, destination: Path
+) -> str:
+    """Download the first reachable mirror; a wrong digest stops the release."""
     if not is_sha256(expected_sha):
         raise SupportBinaryError("catalogued asset has no valid sha256")
-    last_error: urllib.error.URLError | None = None
-    for url in urls:
-        source = str(url)
-        try:
-            destination.write_bytes(read_url(source, timeout=600))
-        except urllib.error.URLError as error:
-            last_error = error
-            print(
-                f"could not fetch {display_url(source)}: {type(error).__name__}; "
-                "trying the next catalogue URL"
-            )
-            continue
-        actual_sha = sha256_file(destination)
-        if actual_sha != expected_sha:
-            raise SupportBinaryError(
-                f"catalogued asset sha256 mismatch from {display_url(source)}: "
-                f"expected {expected_sha}, got {actual_sha}"
-            )
-        return source
-    error_kind = type(last_error).__name__ if last_error is not None else "unknown"
-    raise SupportBinaryError(f"all catalogue URLs failed: {error_kind}")
+    if not urls:
+        raise SupportBinaryError("catalogued asset has no URLs")
+    try:
+        response = client.fetch_first([str(url) for url in urls], policy=ARCHIVE_POLICY)
+    except NetworkFailure as error:
+        raise SupportBinaryError(f"all catalogue URLs failed: {error}") from None
+    destination.write_bytes(response.body)
+    actual_sha = sha256_file(destination)
+    if actual_sha != expected_sha:
+        raise SupportBinaryError(
+            f"catalogued asset sha256 mismatch from {display_url(response.url)}: "
+            f"expected {expected_sha}, got {actual_sha}"
+        )
+    return response.url
 
 
-def download_catalogued_asset(asset: JsonDict, destination: Path) -> str:  # noqa: C901
+def download_catalogued_asset(  # noqa: C901
+    client: HttpClient, asset: JsonDict, destination: Path
+) -> str:
     """Download a direct asset or reconstruct a catalogue-v2 multipart asset."""
     expected_sha = str(asset.get("sha256", "")).lower()
     if not is_sha256(expected_sha):
@@ -253,7 +245,7 @@ def download_catalogued_asset(asset: JsonDict, destination: Path) -> str:  # noq
             "catalogued asset mixes direct URLs and multipart data"
         )
     if urls:
-        source = download_verified(urls, expected_sha, destination)
+        source = download_verified(client, urls, expected_sha, destination)
     elif parts:
         sources: list[str] = []
         with destination.open("wb") as output:
@@ -281,6 +273,7 @@ def download_catalogued_asset(asset: JsonDict, destination: Path) -> str:  # noq
                 )
                 part_urls: list[object] = cast(list[object], part.get("urls") or [])
                 source = download_verified(
+                    client,
                     part_urls,
                     str(part.get("sha256", "")).lower(),
                     part_path,
@@ -313,10 +306,23 @@ def download_catalogued_asset(asset: JsonDict, destination: Path) -> str:  # noq
     return source
 
 
+@dataclass(frozen=True)
+class PublicationFetch:
+    """Reads one origin's publication under a deadline shared by its files."""
+
+    client: HttpClient
+    origin: str
+    deadline: float
+
+    def read(self, url: str) -> bytes:
+        return self.client.fetch(url, deadline=self.deadline).body
+
+
 def load_tool_catalog(
-    origin: str, index: JsonDict, tool: str, issue_url: str
+    fetch: PublicationFetch, index: JsonDict, tool: str, issue_url: str
 ) -> ToolCatalog:
     """Load a per-tool catalogue after verifying its index-recorded digest."""
+    origin = fetch.origin
     index_url = f"{origin}/manifest.json"
     tools_map: JsonDict = cast(JsonDict, index.get("tools") or {})
     entry: JsonDict = cast(JsonDict, tools_map.get(tool) or {})
@@ -333,7 +339,7 @@ def load_tool_catalog(
         raise SupportBinaryError(
             f"{display_url(index_url)} descriptor for {tool} lacks a valid sha256"
         )
-    raw = read_url(catalog_url, timeout=60)
+    raw = fetch.read(catalog_url)
     if sha256_bytes(raw) != expected_sha:
         raise SupportBinaryError(
             f"{display_url(catalog_url)} sha256 mismatch against "
@@ -443,8 +449,8 @@ def write_source_commit(github_env: Path, tool: str, release_version: str) -> No
 
 def fetch_tool(
     *,
-    origin: str,
-    index: JsonDict,
+    client: HttpClient,
+    loaded: ToolCatalog,
     target: str,
     tool: str,
     version: str,
@@ -455,7 +461,6 @@ def fetch_tool(
 ) -> None:
     """Download, verify, extract, and stage one tool for the requested target."""
     release_version = version if version.startswith("v") else f"v{version}"
-    loaded = load_tool_catalog(origin, index, tool, issue_url)
     catalog_url, catalog = loaded.url, loaded.document
     release = next(
         (
@@ -489,7 +494,7 @@ def fetch_tool(
     with tempfile.TemporaryDirectory(prefix=f"{tool}-support-") as temp_dir:
         temporary = Path(temp_dir)
         archive = temporary / asset["filename"]
-        source_url = download_catalogued_asset(asset, archive)
+        source_url = download_catalogued_asset(client, asset, archive)
         print(
             f"fetched {tool} {release_version} for {target}: {display_url(source_url)}"
         )
@@ -516,25 +521,28 @@ def fetch_tool(
         print(f"staged {destination} from {matches[0]}")
 
 
-@dataclass(frozen=True)
-class ToolchainIndex:
-    """A soldr-toolchain root index and the origin that served it."""
-
-    origin: str
-    document: JsonDict
-
-
-def load_toolchain_index(origin: str) -> ToolchainIndex:
-    """Fetch ``<origin>/manifest.json`` from one origin."""
-    origin = origin.rstrip("/")
-    index_url = f"{origin}/manifest.json"
+def parse_index(raw: bytes, index_url: str) -> JsonDict:
+    """Decode the root index, which must be a JSON object."""
     try:
-        document = json.loads(read_url(index_url, timeout=60).decode("utf-8"))
+        decoded: object = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise SupportBinaryError(
             f"invalid toolchain index at {display_url(index_url)}: {error}"
         ) from error
-    return ToolchainIndex(origin, document)
+    if not isinstance(decoded, dict):
+        raise SupportBinaryError(
+            f"toolchain index at {display_url(index_url)} is not a JSON object"
+        )
+    return JsonDict(cast(dict[str, Any], decoded))
+
+
+def load_publication(
+    fetch: PublicationFetch, tools: tuple[str, ...], issue_url: str
+) -> Mapping[str, ToolCatalog]:
+    """Fetch the root index and every tool's catalogue from one origin."""
+    index_url = f"{fetch.origin}/manifest.json"
+    index = parse_index(fetch.read(index_url), index_url)
+    return {tool: load_tool_catalog(fetch, index, tool, issue_url) for tool in tools}
 
 
 class CliArgs(NamedTuple):
@@ -562,26 +570,28 @@ def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArg
     )
 
 
-def stage_support_binaries(args: CliArgs) -> None:
+def stage_support_binaries(args: CliArgs, client: HttpClient) -> None:
     output_dir: Path = args.package_dir
     output_dir.mkdir(parents=True, exist_ok=True)
-    # Every later fetch (per-tool catalogues, relative descriptor URLs) stays
-    # on the origin that served the index, so one run reads one publication.
-    loaded = with_origin_failover(
-        toolchain_origins(args.origin),
-        load_toolchain_index,
-        label="soldr-toolchain index",
-    )
-    origin, index = loaded.origin, loaded.document
-
     versions = {
         "crgx": read_pinned_version(args.repo_root, CRGX_VERSION),
         "cargo-chef": read_pinned_version(args.repo_root, CARGO_CHEF_VERSION),
     }
+    origins = toolchain_origins(args.origin)
+    origin_budget_secs = PUBLICATION_BUDGET_SECS / len(origins)
+
+    def load(origin: str) -> Mapping[str, ToolCatalog]:
+        deadline = client.monotonic() + origin_budget_secs
+        fetch = PublicationFetch(client, origin.rstrip("/"), deadline)
+        return load_publication(fetch, tuple(versions), args.issue_url)
+
+    # The index and every catalogue fail over together, before anything is
+    # staged: a run never pairs one origin's index with another's catalogue.
+    catalogs = with_origin_failover(origins, load, label="soldr-toolchain publication")
     for tool, version in versions.items():
         fetch_tool(
-            origin=origin,
-            index=index,
+            client=client,
+            loaded=catalogs[tool],
             target=args.target,
             tool=tool,
             version=version,
@@ -592,7 +602,7 @@ def stage_support_binaries(args: CliArgs) -> None:
         )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, client: HttpClient | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
     parser.add_argument("--driver", type=Path, required=True)
@@ -610,7 +620,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--github-env", type=Path, default=_env.get(EnvKey.GITHUB_ENV))
     args = parse_cli(parser, argv)
     try:
-        stage_support_binaries(args)
+        stage_support_binaries(args, client or HttpClient())
     except (OSError, AsyncSoldrError, SupportBinaryError) as error:
         print(str(error), file=sys.stderr)
         return 1

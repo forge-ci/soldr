@@ -11,102 +11,25 @@ import sys
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Mapping, TextIO, TypeVar, cast
-from urllib.parse import urlsplit, urlunsplit
+from typing import Callable, Mapping, TextIO, TypeVar, cast
+from urllib.parse import urlsplit
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_SCRIPT_DIR = Path(__file__).resolve().parent
+for _p in (_SCRIPT_DIR.parents[1] / "src", _SCRIPT_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+# The URL policy lives with the client; it is re-exported for existing callers.
+from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
+    NetworkFailure,
+    display_url,
+    open_url,
+    validate_https_url,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-
-MAX_URL_BYTES = 8192
-
-
-class _UrlScheme(Enum):
-    HTTPS = "https"
-    OTHER = "other"
-
-
-# stringly: edge
-def _parse_url_scheme(raw: str) -> _UrlScheme:
-    return _UrlScheme.HTTPS if raw == "https" else _UrlScheme.OTHER
-
-
-# stringly: edge
-def _is_ipv6_host(hostname: str) -> bool:
-    return ":" in hostname
-
-
-def validate_https_url(value: object, *, label: str) -> str:
-    """Require a bounded, credential-free absolute HTTPS URL."""
-    if not isinstance(value, str) or not value or len(value) > MAX_URL_BYTES:
-        raise SystemExit(f"{label} has invalid URL length")
-    if any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise SystemExit(f"{label} contains control characters")
-    try:
-        parsed = urlsplit(value)
-        hostname = parsed.hostname
-        username = parsed.username
-        password = parsed.password
-        _ = parsed.port
-    except ValueError as error:
-        raise SystemExit(f"{label} is not a valid absolute URL: {error}") from error
-    if (
-        _parse_url_scheme(parsed.scheme) is not _UrlScheme.HTTPS
-        or hostname is None
-        or username is not None
-        or password is not None
-    ):
-        raise SystemExit(f"{label} must be credential-free absolute HTTPS")
-    return value
-
-
-def display_url(value: object) -> str:
-    """Render a URL for logs without userinfo, query credentials, or fragments."""
-    if not isinstance(value, str):
-        return "<invalid-url>"
-    try:
-        parsed = urlsplit(value)
-        hostname = parsed.hostname
-        port = parsed.port
-    except ValueError:
-        return "<invalid-url>"
-    if not parsed.scheme or hostname is None:
-        return "<invalid-url>"
-    display_host = f"[{hostname}]" if _is_ipv6_host(hostname) else hostname
-    netloc = f"{display_host}:{port}" if port is not None else display_host
-    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
-
-
-class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Retain the credential-free HTTPS policy across every redirect hop."""
-
-    max_redirections = 5
-
-    # urllib defines this six-argument callback; the override must match it.
-    # pylint: disable-next=too-many-positional-arguments
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        validate_https_url(newurl, label=f"redirect from {display_url(req.full_url)}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-SAFE_URL_OPENER = urllib.request.build_opener(SafeRedirectHandler())
-
-
-def open_url(request: urllib.request.Request, *, timeout: int) -> Any:
-    """Open a request through the shared redirect-revalidating opener."""
-    validate_https_url(request.full_url, label="request URL")
-    return SAFE_URL_OPENER.open(request, timeout=timeout)
-
 
 # --- Toolchain origin list (redirect manifest + failover) -------------------
 #
@@ -156,6 +79,9 @@ def is_failover_error(error: BaseException) -> bool:
     """Whether ``error`` is an unavailable origin rather than bad content."""
     if isinstance(error, OriginFetchError):
         return error.failover
+    if isinstance(error, NetworkFailure):
+        status = error.http_status
+        return status is None or status_fails_over(status)
     if isinstance(error, urllib.error.HTTPError):
         return status_fails_over(error.code)
     return isinstance(
