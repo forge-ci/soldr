@@ -22,11 +22,11 @@ jobs:
       SOLDR_CANONICAL: "off"
       T: x86_64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           ref: 57a6f3be428e6a4b7f018bf4614e6922b4b30f1a
           submodules: recursive
-      - uses: zackees/setup-soldr@dev
+      - uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd # dev
         with:
           repo: forge-ci/soldr
           ref: 57a6f3be428e6a4b7f018bf4614e6922b4b30f1a
