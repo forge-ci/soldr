@@ -6,6 +6,19 @@ pub use crate::platform_imp::process::inspect::{
     process_start_token, working_directory, ProcessHolder,
 };
 
+use kernal_api::platform::process::{capture_identity, ProcessIdentity, ProcessIdentityCapture};
+
+/// Whether the very process `identity` was captured from is still running.
+///
+/// The identity alone does not say. A Windows process that has exited keeps its
+/// PID and creation time for as long as anyone holds a handle to it (its parent
+/// does), so capturing its identity still succeeds. Liveness is asked first.
+pub fn is_running_instance(identity: ProcessIdentity) -> bool {
+    let pid = identity.pid();
+    is_alive(pid)
+        && matches!(capture_identity(pid), ProcessIdentityCapture::Found(current) if current == identity)
+}
+
 #[cfg(test)]
 mod tests {
     use super::process_start_token;

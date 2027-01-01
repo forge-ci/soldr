@@ -1,8 +1,12 @@
 //! Fault injection for the broker's own listener: one failed `accept()` used to
 //! end the serve loop and take the broker with it.
+//!
+//! Linux only: the fault is injected by lowering the broker's open-file limit
+//! with `prlimit(1)` and reading it back from `/proc`.
 
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
+use soldr_platform::host::facts::{os, HostOs};
 use soldr_platform::ipc::connect::connect_unix;
 
 use std::process::{Command, Stdio};
@@ -32,6 +36,11 @@ fn set_soft_limit_of(pid: u32, soft: &str, hard: &str) -> bool {
 
 #[test]
 fn the_broker_keeps_serving_after_accept_fails() {
+    // Before anything is spawned: on Windows the home is `USERPROFILE`, so a
+    // broker started with only `HOME` set would use the caller's own endpoint.
+    if os() != HostOs::Linux {
+        return;
+    }
     let home = common::unique_temp_dir("broker-accept-fault-home");
     let broker_dir = home.join(".soldr").join("broker");
     std::fs::create_dir_all(&broker_dir).expect("create broker directory");

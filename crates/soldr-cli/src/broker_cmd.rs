@@ -334,14 +334,6 @@ enum VerifiedBrokerStop {
     },
 }
 
-/// Whether the process verified as the broker is still running. Identity only:
-/// a successor rewrites the stable image, after which the old broker's
-/// executable path reads `(deleted)` and fails the path check while it lives.
-fn generation_alive(pid: u32, identity: ProcessIdentity) -> bool {
-    !crate::platform::process::inspect::is_zombie(pid)
-        && matches!(process::capture_identity(pid), ProcessIdentityCapture::Found(current) if current == identity)
-}
-
 /// The complete, PID-verified broker teardown shared by explicit removal and
 /// the soldr#2920 known-bad exception. An expected instance re-probes STATUS
 /// immediately before signaling, so a winner can never retire a broker that
@@ -354,6 +346,9 @@ fn stop_verified_broker(
     retirement_lease: Option<&crate::broker_lease::BrokerLease>,
     emit_diagnostics: bool,
 ) -> Result<VerifiedBrokerStop, SoldrError> {
+    // Identity, not image path: a successor rewrites the stable image, after which
+    // the old broker's path reads `(deleted)` and fails a path check while it lives.
+    use crate::platform::process::inspect::is_running_instance;
     use running_process::broker::backend_lifecycle::verify_pid::{
         force_kill_pid, signal_terminate,
     };
@@ -404,7 +399,7 @@ fn stop_verified_broker(
     }
     for (kind, pid) in &terminate {
         maintain_retirement_lease(retirement_lease)?;
-        if !generation_alive(*pid, broker_start_token) {
+        if !is_running_instance(broker_start_token) {
             continue;
         }
         if let Err(err) = signal_terminate(*pid) {
@@ -424,13 +419,16 @@ fn stop_verified_broker(
         let alive: Vec<(&str, u32, ProcessIdentity)> = watch
             .iter()
             .copied()
-            .filter(|(_, pid, token)| generation_alive(*pid, *token))
+            .filter(|(_, _, token)| is_running_instance(*token))
             .collect();
         if alive.is_empty() {
             break;
         }
         if std::time::Instant::now() >= deadline {
             shutdown_path = BrokerShutdownPath::Forced;
+            // A kill can be refused because the process is already on its way
+            // out, so the refusal is reported only if it is still there after.
+            let mut refused = None;
             for (kind, pid, token) in &alive {
                 maintain_retirement_lease(retirement_lease)?;
                 if emit_diagnostics {
@@ -439,12 +437,12 @@ fn stop_verified_broker(
                          force-killing"
                     );
                 }
-                if generation_alive(*pid, *token) {
-                    force_kill_pid(*pid).map_err(|error| {
-                        SoldrError::Other(format!(
+                if is_running_instance(*token) {
+                    if let Err(error) = force_kill_pid(*pid) {
+                        refused = Some(format!(
                             "soldr broker: could not force-kill verified {kind} pid {pid}: {error}"
-                        ))
-                    })?;
+                        ));
+                    }
                 }
             }
             let reap_deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -452,7 +450,7 @@ fn stop_verified_broker(
                 maintain_retirement_lease(retirement_lease)?;
                 if watch
                     .iter()
-                    .all(|(_, pid, token)| !generation_alive(*pid, *token))
+                    .all(|(_, _, token)| !is_running_instance(*token))
                 {
                     return Ok(VerifiedBrokerStop::Stopped {
                         broker_pid,
@@ -461,9 +459,11 @@ fn stop_verified_broker(
                 }
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
-            return Err(SoldrError::Other(format!(
-                "soldr broker: verified broker pid {broker_pid} survived forced {operation}; refusing endpoint/image cleanup"
-            )));
+            return Err(SoldrError::Other(refused.unwrap_or_else(|| {
+                format!(
+                    "soldr broker: verified broker pid {broker_pid} survived forced {operation}; refusing endpoint/image cleanup"
+                )
+            })));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
