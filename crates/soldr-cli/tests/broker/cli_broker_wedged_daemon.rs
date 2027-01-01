@@ -10,12 +10,10 @@
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
-
-/// A daemon younger than this counts as still starting.
-const PAST_STARTUP: Duration = Duration::from_secs(11);
 
 struct Fixture {
     cache: PathBuf,
@@ -75,11 +73,11 @@ impl Fixture {
     fn wedged_daemon(&self) -> u32 {
         self.succeed(&["daemon", "start"]);
         let pid = self.daemon_pid();
-        std::thread::sleep(PAST_STARTUP);
-        let mut removed = Vec::new();
-        remove_data_sockets(&self.home, &mut removed);
-        remove_data_sockets(&self.cache, &mut removed);
-        assert_eq!(removed.len(), 2, "data sockets removed: {removed:?}");
+        let sockets = data_sockets(pid);
+        assert_eq!(sockets.len(), 2, "data sockets of {pid}: {sockets:?}");
+        for socket in sockets {
+            std::fs::remove_file(socket).expect("remove data socket");
+        }
         pid
     }
 
@@ -93,30 +91,35 @@ fn text(output: &Output) -> String {
     )
 }
 
-fn remove_data_sockets(dir: &Path, removed: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            remove_data_sockets(&path, removed);
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".session.sock") || name.ends_with(".handoff.sock") {
-            std::fs::remove_file(&path).expect("remove data socket");
-            removed.push(path);
-        }
-    }
+/// The SESSION and handoff socket files `pid` is listening on, wherever the
+/// host put them.
+fn data_sockets(pid: u32) -> BTreeSet<PathBuf> {
+    let inodes: BTreeSet<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .expect("read the daemon's descriptors")
+        .flatten()
+        .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+        .filter_map(|target| {
+            let target = target.to_string_lossy();
+            let inode = target.strip_prefix("socket:[")?.strip_suffix(']')?;
+            Some(inode.to_owned())
+        })
+        .collect();
+    std::fs::read_to_string("/proc/net/unix")
+        .expect("read /proc/net/unix")
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().skip(6);
+            let inode = fields.next()?;
+            let path = fields.next()?;
+            let data = path.ends_with(".session.sock") || path.ends_with(".handoff.sock");
+            (data && inodes.contains(inode)).then(|| PathBuf::from(path))
+        })
+        .collect()
 }
 
-/// Windows named pipes cannot be unlinked from outside their process.
+/// The tests find the daemon's sockets through `/proc`.
 fn unsupported_host() -> bool {
-    matches!(
-        soldr_platform::host::facts::os(),
-        soldr_platform::host::facts::HostOs::Windows
-    )
+    !Path::new("/proc/net/unix").exists()
 }
 
 #[test]
@@ -152,7 +155,7 @@ fn daemon_stop_is_bounded_while_a_compile_is_in_flight() {
     let rustc = fake.join("rustc");
     let real = Path::new(
         &soldr_cli::core::EnvKey::Cargo
-            .var_os()
+            .get_os()
             .expect("cargo sets CARGO for its tests"),
     )
     .with_file_name("rustc");

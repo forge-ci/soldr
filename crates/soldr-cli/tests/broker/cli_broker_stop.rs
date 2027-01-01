@@ -213,7 +213,7 @@ fn broker_stop_drains_cooperatively_without_hitting_the_deadline() {
 fn broker_stop_does_not_report_a_broker_stopped_while_it_lives() {
     use soldr_platform::ipc::connect::connect_unix;
 
-    let home = common::unique_temp_dir("broker-stop-replaced-image-home");
+    let home = common::unique_temp_dir("bs-image");
     let broker_dir = home.join(".soldr").join("broker");
     std::fs::create_dir_all(&broker_dir).expect("create broker directory");
     let image = broker_dir.join("soldr-broker");
