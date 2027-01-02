@@ -257,10 +257,10 @@ jobs:
         env:
           SOLDR_CACHE_DIR: ${{ runner.temp }}/cache-delta-exp-baseline
           ZCCACHE_CACHE_DIR: ${{ runner.temp }}/cache-delta-exp-baseline/cache/zccache
-        run: |
-          set -euo pipefail
-          soldr cook
-          soldr cargo build --package soldr-cli
+        # The allow marker sits on `run:` so that it is a YAML comment: ci-lint
+        # reads a marker inside the script as a lint command.
+        run: |  # soldr-lint-ci: allow canonical-cargo-invocation -- measured baseline build shape
+          set -euo pipefail && soldr cook && soldr cargo build --package soldr-cli
 
       - name: Flush + shutdown baseline cache
         if: always()

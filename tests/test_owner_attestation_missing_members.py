@@ -25,8 +25,13 @@ TARGET = "x86_64-unknown-linux-gnu"
 PROOF_V3 = "ci_lint.proof_v3"
 
 if TYPE_CHECKING:
+    import owner_external_attestation as external
     import verify_owner_attestation as verifier
 else:
+    external = load_script_module(
+        ".github/scripts/owner_external_attestation.py",
+        "owner_external_missing_members",
+    )
     verifier = load_script_module(
         ".github/scripts/verify_owner_attestation.py", "verify_owner_missing_members"
     )
@@ -140,7 +145,8 @@ def test_external_check_without_a_field_is_rejected_by_name(
         verify_external_pr_receipt_from_api=lambda *_a, **_k: check,
     )
     failures = asyncio.run(
-        verifier.verify_external_pr(
+        external.verify_external_pr(
+            verifier,
             repo.root,
             "forge-ci/soldr",
             repo.base,

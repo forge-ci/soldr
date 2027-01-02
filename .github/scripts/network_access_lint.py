@@ -90,7 +90,7 @@ ALLOWED: tuple[Allowed, ...] = (
     Allowed(_CLIENT, RawCall.BUILD_OPENER, 1, "the client's own HTTPS transport"),
     Allowed(_CLIENT, RawCall.URLOPEN, 1, "the client's own plain-HTTP LAN transport"),
     Allowed(
-        ".github/scripts/verify_owner_attestation.py",
+        ".github/scripts/owner_external_attestation.py",
         RawCall.URLOPEN,
         1,
         "runs under `python -I` from a staged copy without the client, so it has "

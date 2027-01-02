@@ -152,6 +152,7 @@ jobs:
           set -euo pipefail
           # Build the one soldr executable, then materialize the daemon
           # argv[0] alias used by the canaries.
+          # soldr-lint-ci: allow canonical-cargo-invocation -- builds only the soldr binary under benchmark
           soldr cargo build --release -p soldr-cli --bin soldr
           BIN_DIR="$HOME/soldr-under-test/bin"
           mkdir -p "$BIN_DIR"

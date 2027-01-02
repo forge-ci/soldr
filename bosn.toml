@@ -47,6 +47,7 @@ repo = { source = ".", destination = "/repo", readonly = true }
 
 [task.strip-rematerialization-test]
 stack = "cook"
+# soldr-lint-ci: allow canonical-cargo-invocation -- one focused regression test for the cook preset
 cmd = "cd /repo && CARGO_TARGET_DIR=/target soldr cargo test -p soldr-cache cook_preset_preserves_build_script_binaries_for_rematerialization --lib"
 
 [task.test]

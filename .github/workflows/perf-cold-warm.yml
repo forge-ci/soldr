@@ -252,6 +252,7 @@ jobs:
         run: |
           set -o pipefail
           start_ms=$(date +%s%3N)
+          # soldr-lint-ci: allow canonical-cargo-invocation -- measured cold build of the perf fixture
           soldr cargo build --release
           end_ms=$(date +%s%3N)
           elapsed_ms=$((end_ms - start_ms))
@@ -411,6 +412,7 @@ jobs:
         run: |
           set -o pipefail
           start_ms=$(date +%s%3N)
+          # soldr-lint-ci: allow canonical-cargo-invocation -- measured warm build of the perf fixture
           soldr cargo build --release
           end_ms=$(date +%s%3N)
           elapsed_ms=$((end_ms - start_ms))
