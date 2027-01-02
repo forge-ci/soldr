@@ -303,6 +303,7 @@ fn classify_key(key: &EnvName) -> KeyKind {
             EnvFamily::CargoTargetRustflags => KeyKind::RustFlagsWhitespace,
             EnvFamily::Cflags | EnvFamily::Cxxflags => KeyKind::CFlags,
             EnvFamily::Ar
+            | EnvFamily::BindgenExtraClangArgs
             | EnvFamily::CargoBinExe
             | EnvFamily::SoldrRealTool
             | EnvFamily::CargoProfileCodegenUnits
@@ -342,6 +343,7 @@ pub fn flag_global_key(key: &EnvName) -> Option<EnvKey> {
             EnvFamily::Cflags => Some(EnvKey::Cflags),
             EnvFamily::Cxxflags => Some(EnvKey::Cxxflags),
             EnvFamily::Ar
+            | EnvFamily::BindgenExtraClangArgs
             | EnvFamily::CargoBinExe
             | EnvFamily::SoldrRealTool
             | EnvFamily::CargoProfileCodegenUnits

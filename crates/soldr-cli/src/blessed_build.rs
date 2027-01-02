@@ -379,6 +379,15 @@ fn configure_msvc_sdk(
                     .set_target_underscored(EnvFamily::Cflags, target_triple, cflags.clone())
                     .set_target_underscored(EnvFamily::Cxxflags, target_triple, cflags);
             }
+            // bindgen parses with libclang, which reads none of the above.
+            let clang_args = xwin_bindgen_clang_args(&xwin_location);
+            if !clang_args.is_empty() && !caller_sets_bindgen_args(target) {
+                msvc_env.set_target_underscored(
+                    EnvFamily::BindgenExtraClangArgs,
+                    target_triple,
+                    clang_args,
+                );
+            }
 
             // Read the caller's CRT policy at dispatch (soldr#2794).
             let linkage = requested_crt_linkage(target);
