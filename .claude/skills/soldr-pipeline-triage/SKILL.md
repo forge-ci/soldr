@@ -87,5 +87,5 @@ pipeline, use one of the explicit pipeline-fix paths:
 ```
 
 Branches named `fix/ci-*`, `fix/release-*`, or `fix/pipeline-*` are also
-recognized automatically as pipeline fixes. Never bypass branch protections with
-`gh pr merge --admin`.
+recognized automatically as pipeline fixes. Admin-merge only CI improvements, by
+the rules in [`pr-stack-land`](../pr-stack-land/SKILL.md).

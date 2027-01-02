@@ -55,7 +55,7 @@ When Phase A reports `JAMMED_STOP_THE_LINE`:
    soldr test -p <crate> -E '<filter>'
    uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_<name>.py -q
    ```
-5. **Land via normal merge queue (never `--admin`):**
+5. **Land it.** An attested fix to CI itself may be admin-merged by the "CI improvements" rules in [`pr-stack-land`](../pr-stack-land/SKILL.md). A fix in product code uses the merge queue:
    ```bash
    ./push --pipeline-fix
    uv run --no-project python .claude/skills/pr-wait-fast/pr_wait_fast.py <pr>
@@ -71,7 +71,7 @@ Once `ci/pipeline_health.py` returns `GREEN` (exit `0`) on the recovered `main`:
    ```bash
    uv run --no-project python .claude/skills/soldr-ci-sentinel/ci_jam_scan.py --json
    ```
-2. **Re-arm `--auto --squash` on stranded green READY PRs** whose `autoMergeRequest` was cleared by a prior merge-queue eviction (never `--admin`):
+2. **Re-arm `--auto --squash` on stranded green READY PRs** whose `autoMergeRequest` was cleared by a prior merge-queue eviction (never `--admin` someone else's PR):
    ```bash
    gh pr merge <pr> --repo forge-ci/soldr --auto --squash
    ```
@@ -81,6 +81,6 @@ Once `ci/pipeline_health.py` returns `GREEN` (exit `0`) on the recovered `main`:
 ## Guardrails
 
 - Never spawn a parallel subagent wave while `ci_jam_scan.py` returns `JAMMED_STOP_THE_LINE` (exit `2`).
-- Never bypass CI or the merge queue with `gh pr merge --admin`.
+- Use `gh pr merge --admin` only for CI improvements, by the rules in [`pr-stack-land`](../pr-stack-land/SKILL.md).
 - Always route Python through `uv run --no-project ...` and Rust through `soldr ...`.
 - See retrospective and forensic evidence in [`docs/knowledge/ci-jam-sentinel-retrospective.md`](../../docs/knowledge/ci-jam-sentinel-retrospective.md).

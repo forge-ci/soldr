@@ -20,7 +20,7 @@ Governance, consent tiers (`POL-CONSENT-BOUNDARY`), bad-rule pruning (`BR-1..BR-
 
 | Skill | Use when | Path |
 |---|---|---|
-| `pr-stack-land` | Pushing PRs or stacked rollups into the merge queue (never admin-merge) | [SKILL.md](.claude/skills/pr-stack-land/SKILL.md) |
+| `pr-stack-land` | Pushing PRs or stacked rollups into the merge queue; admin-merging CI improvements | [SKILL.md](.claude/skills/pr-stack-land/SKILL.md) |
 | `pr-wait-fast` | Waiting on PR checks and failing fast on first red lane | [SKILL.md](.claude/skills/pr-wait-fast/SKILL.md) |
 | `soldr-ci-sentinel` | Periodic CI-jam detection, single-owner unjam fixes, and MQ-eviction rebound | [SKILL.md](.claude/skills/soldr-ci-sentinel/SKILL.md) |
 | `soldr-release` | Cutting, verifying, or recovering a `soldr` release end to end | [SKILL.md](.claude/skills/soldr-release/SKILL.md) |
@@ -66,6 +66,7 @@ uv run --no-project --python 3.13 --with pyzest==0.2.3 --with pyyaml python -m p
 ## Hard Universal Invariants
 
 - **Draft-PR-First ([`org:forge-ci` `SOUL.md`](https://github.com/forge-ci/.github/blob/main/SOUL.md)):** as soon as you start coding in a worktree, push an initial WIP commit (`--allow-empty` if before first edit) and open a Draft PR (`gh pr create --draft`); keep it Draft until verified and attested (`./push`), then mark Ready (`gh pr ready`).
+- **Bias to progress:** admin-merge locally attested CI improvements; features use the merge queue ([rules](.claude/skills/pr-stack-land/SKILL.md)).
 - **All Rust & Python commands go through `soldr` / `uv`:** never run bare `cargo`, `rustc`, `rustfmt`, `clippy-driver`, `python`, `python3`, `pip`, or `pip3` in agent shells (enforced by `.clud/settings.json` and `.claude/hooks/tool_guard.py`).
 - **`soldr lint`-only mandate (`forge-ci/ci.yml#775`):** all Rust and Python linting MUST run exclusively through `soldr lint` (no alternative linting strategy); warm SLA `< 120s` (`~12s` target), cached client-side via `zccache fp` (`zccache::fingerprint::TwoLayerCache`).
 - **Toolchain & MSRV:** Builds, Clippy and Dylint `6.8.0` share Rust `nightly-2026-11-13` in `rust-toolchain.toml` and `dylints/soldr_dylints/rust-toolchain.toml` (#5935). Keep edition 2021 and **MSRV 1.100** (two-component train matching `[workspace.package].rust-version`, guarded by `crates/soldr-cli/tests/guards/msrv_doc_matches_manifest.rs`). Python `>=3.10`; PyO3 extensions always use `abi3-py310`.
