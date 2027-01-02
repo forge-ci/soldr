@@ -362,3 +362,84 @@ fn stable_project_fails_before_ci_scan_even_in_a_nested_member() {
         assert!(stderr.contains(detail), "{stderr}");
     }
 }
+
+fn git(root: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        text(&output.stderr)
+    );
+}
+
+/// soldr#5337: with the real pinned `ci-lint`, `soldr lint` fails on a new
+/// direct linter call and names the command that replaces it. The repository's
+/// default branch is `master`: a base fixed at `origin/main` let every call
+/// through there.
+#[test]
+#[ignore = "network-touching; opt in with SOLDR_TEST_NETWORK=1 and --run-ignored all"]
+fn a_new_legacy_linter_call_fails_soldr_lint() {
+    if soldr_cli::core::EnvKey::SoldrTestNetwork.get_os().is_none() {
+        eprintln!("skipping: SOLDR_TEST_NETWORK not set");
+        return;
+    }
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = dir.path();
+    // No ci.toml: soldr uses its compiled-in pin.
+    std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    std::fs::create_dir_all(root.join("tools")).unwrap();
+    std::fs::write(root.join("tools/old.sh"), "soldr cargo clippy\n").unwrap();
+    git(root, &["init", "-q", "-b", "master"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "base"]);
+    git(
+        root,
+        &["remote", "add", "origin", "https://example.invalid/r.git"],
+    );
+    git(root, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+
+    let lint = || {
+        let output = soldr(root, &["lint", "--check", "--only", "ci-lint"]);
+        let all = text(&output.stdout) + &text(&output.stderr);
+        (output.status.code(), all)
+    };
+    let (code, report) = lint();
+    assert_eq!(code, Some(0), "an existing call only warns: {report}");
+    assert!(report.contains("tools/old.sh"), "{report}");
+
+    for (call, replacement) in [
+        (
+            "soldr cargo clippy",
+            "soldr lint rust --check --only clippy",
+        ),
+        (
+            "soldr dylint --with-clippy=lib,bins",
+            "soldr lint rust --check --only clippy --only dylint",
+        ),
+        (
+            "cargo fmt --all --check",
+            "soldr lint rust --check --only fmt",
+        ),
+    ] {
+        std::fs::write(root.join("tools/new.sh"), format!("{call}\n")).unwrap();
+        let (code, report) = lint();
+        assert_eq!(code, Some(1), "{call}: {report}");
+        assert!(report.contains("GEN-039"), "{call}: {report}");
+        assert!(report.contains("tools/new.sh:1"), "{call}: {report}");
+        assert!(report.contains(replacement), "{call}: {report}");
+    }
+
+    std::fs::write(
+        root.join("tools/new.sh"),
+        "soldr cargo clippy  # ci-lint: allow GEN-039 measures the command\n",
+    )
+    .unwrap();
+    let (code, report) = lint();
+    assert_eq!(code, Some(0), "{report}");
+}
