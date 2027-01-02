@@ -107,7 +107,7 @@ uv run --no-project python ci/release.py start --sha <40-hex-sha> \
     --promote-run-id <earlier-release-run-id> \
     --macos-arm64-runner macos-15-large
   ```
-- **Dev prerelease for fleet pins (`dev-<sha>`):** dispatch with `-f channel=dev` (builds Linux gnu archives only; never updates `latest`, PyPI, or npm).
+- **Dev prerelease for fleet pins (`dev-<sha>`):** dispatch with `-f channel=dev` (builds Linux gnu archives only; never updates `latest`, PyPI, or npm). To refresh `setup-soldr@dev` with it, use the `soldr-dev-channel` skill.
 - **Partial publish recovery:** re-dispatch the exact same `candidate_sha` + `full_ci_run_id` (`release_detect.py` skips already-complete surfaces).
   - Immutable GitHub Release that is incomplete: never try to republish the same tag — cut a new patch version.
   - PyPI-only failure: pass `-f force_pypi_publish=true` after fixing PyPI-side issues.

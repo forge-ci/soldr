@@ -189,6 +189,9 @@ gh release view vX.Y.Z --repo forge-ci/soldr
 
 Report the version, the bump PR URL, the CI run URL, and the release run URL.
 
+Then check `setup-soldr@dev` with the `soldr-dev-channel` skill, and refresh it if
+it is out of date.
+
 ## 7. Clean up release scratch
 
 Before concluding the release handoff, remove any temporary scratch directories
