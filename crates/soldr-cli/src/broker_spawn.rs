@@ -170,6 +170,44 @@ pub(crate) fn maybe_spawn_broker_front_door(raw_args: &[String]) {
     }
 }
 
+/// Why the broker could not be started for a command that needs the daemon.
+#[derive(Debug, Clone, thiserror::Error)]
+pub(crate) enum BrokerStartError {
+    #[error("{0}")]
+    NotReady(String),
+    #[error("broker start worker panicked")]
+    WorkerPanicked,
+}
+
+/// Start the broker for a command that turned out to need the daemon after
+/// dispatch (soldr#5951). The front door decides from argv alone, so a command
+/// outside its allowlist can reach daemon admission with no broker running.
+///
+/// Same start as the front door: an existing broker is kept, and
+/// `SOLDR_BROKER_AUTOSPAWN=0` still wins. It runs at most once per process,
+/// because callers ask from loops and from parallel lint waves and every start
+/// opens the lease database (soldr#5148). A `OnceLock`, not a `Mutex`: a slow
+/// start may outlast the mutex hold limit, which aborts the process.
+pub(crate) fn ensure_broker_for_daemon_route() -> Result<(), BrokerStartError> {
+    static OUTCOME: std::sync::OnceLock<Result<(), BrokerStartError>> = std::sync::OnceLock::new();
+    if !broker_enabled() {
+        return Ok(());
+    }
+    OUTCOME.get_or_init(start_broker_off_runtime).clone()
+}
+
+/// On its own thread, because the caller may already be inside a Tokio
+/// runtime. Silent, because it may be printing a machine-readable payload.
+fn start_broker_off_runtime() -> Result<(), BrokerStartError> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| ensure_stable_broker_ready(false))
+            .join()
+            .map_err(|_| BrokerStartError::WorkerPanicked)?
+            .map_err(BrokerStartError::NotReady)
+    })
+}
+
 /// `diagnostics_eligible` mirrors [`ci_endpoint_diagnostics_eligible`]: when a
 /// caller asked for `--json` / `--shell-export` / `--github-env`, it is going
 /// to parse or `eval` this process's output, very possibly with stdout and

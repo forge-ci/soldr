@@ -507,6 +507,15 @@
       "reason": "Windows cold storage must not lose an uncontended lease while staging the broker image."
     },
     {
+      "id": "broker-first-command",
+      "source_id": "broker-target-replay",
+      "test_name": "cli_broker_resurrection::issue_5951_first_command_needing_the_daemon_starts_the_broker",
+      "domains": [
+        "broker"
+      ],
+      "reason": "On a fresh install the first command that needs the daemon must start the native broker."
+    },
+    {
       "id": "broker-resurrection-stage-takeover",
       "source_id": "broker-target-replay",
       "test_name": "cli_broker_resurrection::stale_image_stager_does_not_replace_a_successor_after_lease_takeover",
