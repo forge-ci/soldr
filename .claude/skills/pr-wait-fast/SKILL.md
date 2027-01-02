@@ -30,7 +30,7 @@ uv run --no-project python .claude/skills/pr-wait-fast/pr_wait_fast.py <pr> [--c
 
 | Code | Meaning | What to do next |
 |---|---|---|
-| 0 | every check passed or was skipped | check `uv run --no-project python ci/pipeline_health.py`, then enqueue into the merge queue (`gh pr merge <pr> --auto --squash` or `clud tool run github/pr_merge.py -- <pr> --repo forge-ci/soldr --match-head-commit <sha>`); never `--admin` |
+| 0 | every check passed or was skipped | check `uv run --no-project python ci/pipeline_health.py`, then enqueue into the merge queue (`gh pr merge <pr> --auto --squash` or `clud tool run github/pr_merge.py -- <pr> --repo forge-ci/soldr --match-head-commit <sha>`); `--admin` only for CI improvements, by the rules in `pr-stack-land` |
 | 1 | at least one check failed; names and job links are printed | inspect annotations first (`ci/pipeline_health.py --annotations <run-id>`), then open the first link with `gh run view <run> --job <job> --log-failed`, fix, push, run this again |
 | 2 | deadline hit or no checks ever appeared | report pending lanes; do not claim green |
 | 3 | `gh` error (auth, unknown PR) | fix the invocation |

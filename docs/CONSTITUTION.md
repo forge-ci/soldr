@@ -63,7 +63,7 @@ The following actions are unconditionally banned:
 | `B-1` | Disabling tests, weakening ceilings (`loc_ceiling`, `AGENTS.md` budget), raising shrink-only baselines, or silently bumping a `version_caps` `at_version` / `feature_gates` `promote_at` milestone forward or raising `max_total` without Tier-2 consent (anti-evergreen-flag rule). |
 | `B-2` | Blanket suppressions (`#[allow(...)]`, `# noqa`, `# type: ignore`, `# stringly-ok`) without an explicit inline reason and narrow scope. |
 | `B-3` | Bypassing `./push`, `soldr`, `uv`, or prooft/local-gate attestations (or invoking bare `cargo`, `rustc`, `python`, `pip` in agent shells). |
-| `B-4` | Admin-merging (`gh pr merge --admin`) feature PRs or bypassing ruleset `25877035` / merge queue. |
+| `B-4` | Admin-merging (`gh pr merge --admin`) feature PRs or bypassing ruleset `25877035` / merge queue. Exception by owner decision (2027-01-01): locally attested CI improvements, by the rules in [`pr-stack-land`](../.claude/skills/pr-stack-land/SKILL.md). |
 | `B-5` | Normalizing red `main` CI or red `Auto Release` as *"rerun before blaming"* (Stop-the-Line violation). |
 | `B-6` | Cross-run caching `target/dylint/tests/` or linked test binaries (cache-ownership violation). |
 | `B-7` | Leaving emergency fleet patches (`0.9.x+dell.*`) active `> 48h`, minting manual `vX.Y.Z` release tags, or pinning `soldr==X.Y.Z` in call sites. |
