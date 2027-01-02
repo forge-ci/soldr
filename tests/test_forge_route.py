@@ -303,6 +303,7 @@ def test_main_writes_normalized_github_outputs(
         f"pool-unavailable={str(not use_pool).lower()}",
         f"lease-eligible={expected_eligible}",
         f"runs-on={expected_runs_on}",
+        f"runner-map={fr.runner_map(expected_runs_on)}",
         f"quick-runs-on={expected_quick}",
         f"lease-fallback={expected_runs_on}",
         f"reason={expected_reason}",
@@ -658,3 +659,9 @@ def test_quick_route_falls_back_to_hosted_only_when_quick_offline_and_dell_unava
     assert decision.signal_probe.quick_state is fr.QuickPoolState.OFFLINE
     # Absolute last resort: both DO quick offline AND Dell pool unavailable.
     assert json.loads(decision.quick_runs_on) == "ubuntu-24.04"
+
+
+@pytest.mark.parametrize("runs_on", [LABELS, "ubuntu-24.04"])
+def test_runner_map_routes_only_the_hosted_linux_x64_names(runs_on: object) -> None:
+    table = json.loads(fr.runner_map(json.dumps(runs_on)))
+    assert table == {"ubuntu-24.04": runs_on, "ubuntu-latest": runs_on}

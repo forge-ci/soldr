@@ -198,7 +198,7 @@ jobs:
         include:
           - platform: linux
             runs_on: ubuntu-24.04
-    runs-on: ${{ (matrix.runs_on == 'ubuntu-24.04' || matrix.runs_on == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runs_on }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runner-map || '{}')[matrix.runs_on] || matrix.runs_on }}
     steps:
       # Platform gate is a step (not job-level `if:`) because GHA
       # rejects `matrix.X` references in job-level `if:` expressions
@@ -336,7 +336,7 @@ jobs:
           - platform: linux
             fixture: sqlite-link
             runs_on: ubuntu-24.04
-    runs-on: ${{ (matrix.runs_on == 'ubuntu-24.04' || matrix.runs_on == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runs_on }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runner-map || '{}')[matrix.runs_on] || matrix.runs_on }}
     steps:
       - name: Gate cell against resolved scope
         id: gate
@@ -549,7 +549,7 @@ jobs:
           - platform: linux
             runs_on: ubuntu-24.04
             min_speedup: "3.0"
-    runs-on: ${{ (matrix.runs_on == 'ubuntu-24.04' || matrix.runs_on == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runs_on }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runner-map || '{}')[matrix.runs_on] || matrix.runs_on }}
     steps:
       - name: Gate cell against resolved scope
         id: gate

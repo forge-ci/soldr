@@ -230,6 +230,7 @@ def test_target_run_plan(
     assert out["timeout_minutes"] == expected_timeout
     assert out["runs_on"] == expected_runs_on
     assert out["provision_arm_objcopy"] == expected_objcopy
+    assert out["require_wasm_materialization"] == "0"
 
 
 def test_cli_subcommands_write_github_output(

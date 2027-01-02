@@ -193,9 +193,8 @@ def test_reusable_cross_workflows_route_dell_jobs_with_hosted_fallbacks() -> Non
         "      use_forge_pool:\n        type: boolean\n        default: true\n" in cross
     )
     assert (
-        "runs-on: ${{ inputs.use_forge_pool && "
-        "fromJSON(inputs.runs_on || needs.route.outputs.runs-on || '\"ubuntu-24.04\"') "
-        "|| 'ubuntu-24.04' }}" in cross
+        "runs-on: ${{ fromJSON(inputs.runs_on || needs.route.outputs.runs-on "
+        "|| '\"ubuntu-24.04\"') }}" in cross
     )
 
     target_run = (WORKFLOWS / "_ci-target-run.yml").read_text(encoding="utf-8")

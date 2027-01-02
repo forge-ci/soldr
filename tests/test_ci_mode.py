@@ -364,7 +364,7 @@ def test_manual_run_passes_candidate_sha_to_every_checkout_surface() -> None:
     target_run = (ROOT / ".github" / "workflows" / "_ci-target-run.yml").read_text()
     assert "source_ref:" in target_run
     assert (
-        "ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}"
+        "ref: ${{ inputs.source_ref || github.sha }}"
         in target_run
     )
     for name in (
@@ -787,7 +787,11 @@ def test_selector_rejects_a_different_checkout_without_sha_override(
 def test_selector_executes_trusted_base_source_with_read_only_token() -> None:
     job = _job("ci-mode")
     assert "ref: ${{ github.event.pull_request.base.sha || github.sha }}" in job
-    assert "'.ci-selector/.github/scripts/ci_event.py'" in job
+    # The selector checkout runs or is skipped; a failure ends the job first.
+    assert (
+        '{"success":".ci-selector/.github/scripts/ci_event.py",'
+        '"skipped":".github/scripts/ci_event.py"}' in job
+    )
     assert 'python3 "$SCRIPT_DIR/ci_mode.py"' in job
     assert "resolve-head" not in job
     assert "--checked-out-sha" not in job
@@ -1068,3 +1072,20 @@ def test_ci_job_conditions_read_at_most_one_planner_decision() -> None:
             len(re.findall(r"fromJSON\(needs\.[\w-]+\.outputs\.plan\b", condition)) <= 1
         ), name
         assert "needs.ci-mode.outputs.skip_lint" not in condition, name
+
+
+@pytest.mark.parametrize(
+    ("event", "requested", "expected"),
+    [
+        ("schedule", "", SHA),
+        ("workflow_dispatch", "b" * 40, "b" * 40),
+        ("workflow_dispatch", "", ""),
+        ("pull_request", "", ""),
+        ("merge_group", "", ""),
+        ("push", "", ""),
+    ],
+)
+def test_only_a_nightly_run_falls_back_to_the_workflow_commit(
+    event: str, requested: str, expected: str
+) -> None:
+    assert MODE.resolve_candidate_sha(event, requested, SHA) == expected

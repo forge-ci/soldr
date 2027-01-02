@@ -12,17 +12,17 @@ EDGE = load_script_module(
 
 
 @pytest.mark.parametrize(
-    ("provider", "source", "reviewed", "review", "queue", "schedule"),
+    ("provider", "source", "reviewed", "review", "queue"),
     [
-        ("github", "pull_request", True, True, False, False),
-        ("github", "workflow_dispatch", True, False, False, False),
-        ("github", "merge_group", False, False, True, False),
-        ("github", "schedule", False, False, False, True),
-        ("github", "push", False, False, False, False),
-        ("gitlab", "merge_request_event", True, True, False, False),
-        ("gitlab", "web", True, False, False, False),
-        ("gitlab", "schedule", False, False, False, True),
-        ("gitlab", "push", False, False, False, False),
+        ("github", "pull_request", True, True, False),
+        ("github", "workflow_dispatch", True, False, False),
+        ("github", "merge_group", False, False, True),
+        ("github", "schedule", False, False, False),
+        ("github", "push", False, False, False),
+        ("gitlab", "merge_request_event", True, True, False),
+        ("gitlab", "web", True, False, False),
+        ("gitlab", "schedule", False, False, False),
+        ("gitlab", "push", False, False, False),
     ],
 )
 def test_provider_plan(
@@ -31,7 +31,6 @@ def test_provider_plan(
     reviewed: bool,
     review: bool,
     queue: bool,
-    schedule: bool,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     EDGE.main(["--provider", provider, "--source", source])
@@ -43,7 +42,6 @@ def test_provider_plan(
         "is_review": review,
         "is_queue": queue,
         "prefetch_proofs": review or queue,
-        "use_workflow_sha": schedule,
     }
 
 

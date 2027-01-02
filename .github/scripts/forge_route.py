@@ -13,6 +13,7 @@ Outputs written to ``GITHUB_OUTPUT``:
   pool-unavailable  ``true`` / ``false``
   lease-eligible    ``true`` / ``false`` (eligible and ``FORGE_POOL_LEASE_CLASS`` set)
   runs-on           JSON runs-on value for pool jobs (or hosted fallback)
+  runner-map        JSON table from a pool-eligible hosted runner name to ``runs-on``
   quick-runs-on     JSON runs-on value for forge-quick jobs (or hosted fallback)
   lease-fallback    JSON fallback for ``actions/pool-select`` (Forge-ci first)
   reason            Machine-readable routing reason
@@ -65,6 +66,8 @@ STATUS_URL = "https://signal.forge-ci.com/v1/pool"
 DRAIN_REASONS = frozenset({"drain", "drained", "draining"})
 DISPATCHER_MAX_AGE_SECONDS = 180
 DEFAULT_HOSTED_FALLBACK = "ubuntu-24.04"
+# Hosted runners whose jobs the Dell pool can take.
+_POOL_ELIGIBLE_RUNNERS = ("ubuntu-24.04", "ubuntu-latest")
 SIGNAL_OPERATORS = "Forge-CI / Signal operators"
 SIGNAL_AND_REPO_ADMINS = "Forge-CI / Signal operators and repository admins"
 
@@ -179,6 +182,16 @@ class OutputEntry:
     value: str
 
 
+def runner_map(runs_on: str) -> str:
+    """Table a matrix job looks its hosted runner name up in.
+
+    Only these Linux x64 names move to the pool. A name that is missing here,
+    such as ``windows-2025``, keeps its own runner.
+    """
+    routed: object = json.loads(runs_on)
+    return json.dumps({name: routed for name in _POOL_ELIGIBLE_RUNNERS})
+
+
 @dataclass(frozen=True)
 class RouteDecision:
     """Normalized routing decision for a workflow's ``route`` job."""
@@ -201,6 +214,7 @@ class RouteDecision:
             OutputEntry("pool-unavailable", str(self.pool_unavailable).lower()),
             OutputEntry("lease-eligible", str(self.lease_eligible).lower()),
             OutputEntry("runs-on", self.runs_on),
+            OutputEntry("runner-map", runner_map(self.runs_on)),
             OutputEntry("quick-runs-on", self.quick_runs_on),
             OutputEntry("lease-fallback", self.lease_fallback),
             OutputEntry("reason", self.detail),

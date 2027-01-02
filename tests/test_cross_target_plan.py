@@ -134,7 +134,7 @@ def test_bootstrap_and_target_specific_probes() -> None:
     assert win_arm.run_windows_archive_roundtrip is False
 
 
-def test_cli_writes_all_seventeen_outputs(tmp_path: Path) -> None:
+def test_cli_writes_every_output(tmp_path: Path) -> None:
     out = tmp_path / "target_plan.out"
     rc = PLAN.main(
         [
@@ -169,6 +169,7 @@ def test_cli_writes_all_seventeen_outputs(tmp_path: Path) -> None:
         "need_local_bootstrap": "false",
         "expose_bootstrap": "true",
         "cook_enabled": "true",
+        "cook_save_profile": "cook",
         "build_local_gnu_proof_driver": "false",
         "run_glibc_container_smoke": "false",
         "run_windows_archive_roundtrip": "true",
@@ -190,3 +191,9 @@ def test_cross_target_plan_is_stdlib_only() -> None:
         and name not in sys.stdlib_module_names
     }
     assert not non_stdlib, non_stdlib
+
+
+def test_only_the_bootstrap_soldr_gets_the_cook_save_profile() -> None:
+    target = "x86_64-pc-windows-msvc"
+    assert _plan(target, has_bootstrap_artifact=True).cook_save_profile == "cook"
+    assert _plan(target, has_bootstrap_artifact=False).cook_save_profile == ""

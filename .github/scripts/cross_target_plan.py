@@ -151,6 +151,7 @@ class CrossTargetPlan:
     need_local_bootstrap: bool
     expose_bootstrap: bool
     cook_enabled: bool
+    cook_save_profile: str
     build_local_gnu_proof_driver: bool
     run_glibc_container_smoke: bool
     run_windows_archive_roundtrip: bool
@@ -182,6 +183,7 @@ class CrossTargetPlan:
             OutputEntry("need_local_bootstrap", bool_wire(self.need_local_bootstrap)),
             OutputEntry("expose_bootstrap", bool_wire(self.expose_bootstrap)),
             OutputEntry("cook_enabled", bool_wire(self.cook_enabled)),
+            OutputEntry("cook_save_profile", self.cook_save_profile),
             OutputEntry(
                 "build_local_gnu_proof_driver",
                 bool_wire(self.build_local_gnu_proof_driver),
@@ -230,6 +232,9 @@ def compute_cross_target_plan(inp: CrossTargetInput) -> CrossTargetPlan:
         need_local_bootstrap=need_local_bootstrap,
         expose_bootstrap=expose_bootstrap,
         cook_enabled=triple is not None and triple in COOK_ALLOWLIST,
+        # Only the source-built bootstrap soldr knows the `cook` profile. Empty
+        # is a valid spelling of `full` for the released one.
+        cook_save_profile="cook" if inp.has_bootstrap_artifact else "",
         build_local_gnu_proof_driver=family.is_linux_gnu
         and not inp.has_bootstrap_artifact,
         run_glibc_container_smoke=triple

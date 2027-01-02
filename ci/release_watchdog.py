@@ -499,12 +499,7 @@ def _run_canary() -> int:
     return 0 if result.ok else 1
 
 
-def main(
-    argv: Sequence[str] | None = None,
-    *,
-    runner: _ph.CommandRunner = _ph.default_runner,
-    clock: _ph.Clock = _ph.default_clock,
-) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -512,15 +507,25 @@ def main(
     p_watch.add_argument("--repo", default=_ph.DEFAULT_REPO)
     p_watch.add_argument("--lease-file", type=Path, default=_lease.DEFAULT_LEASE_PATH)
     p_watch.add_argument("--timeout", type=float, default=_ph.DEFAULT_TIMEOUT_SECS)
-    p_watch.add_argument("--dry-run", action="store_true")
+    p_watch.add_argument(
+        "--dry-run", nargs="?", const=True, default=False, type=_parse_bool_flag
+    )
     p_watch.add_argument("--fail-on-red", action="store_true")
     p_watch.add_argument("--schedule", default="")
     p_watch.add_argument("--run-canary", default="")
     p_watch.add_argument("--github-output", default="")
 
     sub.add_parser("canary", help="run weekly dry-run release-planner canary check")
+    return parser
 
-    args = _parse_cli_args(parser, list(argv) if argv is not None else None)
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    runner: _ph.CommandRunner = _ph.default_runner,
+    clock: _ph.Clock = _ph.default_clock,
+) -> int:
+    args = _parse_cli_args(build_parser(), list(argv) if argv is not None else None)
     match args:
         case _WatchdogArgs():
             return asyncio.run(_run_watchdog_async(args, runner=runner, clock=clock))

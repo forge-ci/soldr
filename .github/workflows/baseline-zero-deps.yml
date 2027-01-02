@@ -299,12 +299,14 @@ jobs:
         include:
           - libc: glibc
             target: x86_64-unknown-linux-gnu
+            base_image: debian:bookworm-slim
             dockerfile: .github/docker/baseline-glibc/Dockerfile
             context: .github/docker/baseline-glibc
             image_tag: soldr-baseline-glibc:test
             native_target: x86_64-unknown-linux-gnu
           - libc: musl
             target: x86_64-unknown-linux-musl
+            base_image: alpine:3.20
             dockerfile: .github/docker/baseline-musl/Dockerfile
             context: .github/docker/baseline-musl
             image_tag: soldr-baseline-musl:test
@@ -520,7 +522,7 @@ jobs:
           {
             echo "### Baseline Zero-Deps (${{ matrix.libc }})"
             echo
-            echo "- Base image: ${{ matrix.libc == 'glibc' && 'debian:bookworm-slim' || 'alpine:3.20' }}"
+            echo "- Base image: ${{ matrix.base_image }}"
             echo "- Pre-installed build tools: **none**"
             echo "- Compile reply timeout: ${SOLDR_BASELINE_COMPILE_REPLY_TIMEOUT_SECS}s"
             echo "- Exercise watchdogs: native ${BASELINE_NATIVE_TIMEOUT}, darwin ${BASELINE_DARWIN_TIMEOUT}, xwin ${BASELINE_XWIN_TIMEOUT}"

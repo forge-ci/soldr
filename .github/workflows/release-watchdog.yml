@@ -61,7 +61,7 @@ jobs:
         id: watchdog
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 ci/release_watchdog.py watchdog --repo "${{ github.repository }}" --schedule "${{ github.event.schedule }}" --run-canary "${{ inputs.run_canary }}" --github-output "$GITHUB_OUTPUT" ${{ inputs.dry_run_alerts && '--dry-run' || '' }}
+        run: python3 ci/release_watchdog.py watchdog --repo "${{ github.repository }}" --schedule "${{ github.event.schedule }}" --run-canary "${{ inputs.run_canary }}" --github-output "$GITHUB_OUTPUT" --dry-run "${{ inputs.dry_run_alerts }}"
 
   dry_run_canary:
     name: Weekly dry-run release-planner canary

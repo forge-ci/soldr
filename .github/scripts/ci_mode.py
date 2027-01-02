@@ -293,8 +293,8 @@ def select_mode(
     aliases = label_aliases or LabelAliases()
     parsed_event = parse_github_event(event_name)
     if parsed_event in (_GitHubEvent.WORKFLOW_DISPATCH, _GitHubEvent.SCHEDULE):
-        # Nightly (schedule) is the deferred full matrix; the workflow passes
-        # github.sha as its candidate so both events bind one exact commit.
+        # Nightly (schedule) is the deferred full matrix; main() passes
+        # GITHUB_SHA as its candidate so both events bind one exact commit.
         if not re.fullmatch(r"[0-9a-fA-F]{40}", candidate_sha):
             raise ValueError(f"{event_name} requires a full 40-character candidate SHA")
         return ModeSelection(CiMode.FULL, candidate_sha.lower())
@@ -504,6 +504,17 @@ def parse_cli(argv: Sequence[str] | None = None) -> CliArgs:
     )
 
 
+def resolve_candidate_sha(event_name: str, requested: str, github_sha: str) -> str:
+    """A nightly run has no candidate input, so it tests the workflow's commit.
+
+    A dispatch without a candidate stays empty: select_mode() refuses it.
+    """
+    if requested:
+        return requested
+    nightly = parse_github_event(event_name) is _GitHubEvent.SCHEDULE
+    return github_sha if nightly else ""
+
+
 # The lookup is read at call time, so a caller may pass a typed fake. CI passes none.
 AuthorPermissionLookup = Callable[[object, str, str], str | None]
 
@@ -541,7 +552,11 @@ def main(
         selection = select_mode(
             args.event_name,
             event,
-            args.candidate_sha,
+            resolve_candidate_sha(
+                args.event_name,
+                args.candidate_sha,
+                _env.get(EnvKey.GITHUB_SHA, ""),
+            ),
             author_permission=permission,
             label_aliases=(
                 label_aliases_from_adapter(adapter) if adapter is not None else None

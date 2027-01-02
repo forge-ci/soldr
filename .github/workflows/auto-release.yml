@@ -246,7 +246,7 @@ jobs:
       - prepare
       - full_ci_gate
     if: ${{ fromJSON(needs.prepare.outputs.plan).run_build }}
-    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runner-map || '{}')[matrix.runner] || matrix.runner }}
     # Azure Artifact Signing trusts this repo's OIDC subject for
     # refs/heads/main, tags, or a GitHub environment. Releases are dispatched
     # with `--ref main` (RELEASE.md), so the Windows signing steps get a
@@ -1815,7 +1815,7 @@ jobs:
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/dev_build_gate.py gate --candidate-sha '${{ inputs.candidate_sha }}' ${{ inputs.force && '--force' || '' }}
+        run: python3 .github/scripts/dev_build_gate.py gate --candidate-sha '${{ inputs.candidate_sha }}' --force '${{ inputs.force }}'
 
   dev_build:
     name: Dev build ${{ matrix.target }}
@@ -1935,7 +1935,7 @@ jobs:
         continue-on-error: true
         run: soldr rustup component add llvm-tools-preview
       - name: Stage, package and smoke the release-layout archive
-        run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py package --target '${{ matrix.target }}' --commit '${{ inputs.candidate_sha }}' --out dev-dist ${{ matrix.shared_cache && format('--build-dir target/{0}/debug', matrix.target) || '' }}
+        run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py package --target '${{ matrix.target }}' --commit '${{ inputs.candidate_sha }}' --out dev-dist --shared-cache '${{ matrix.shared_cache }}'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: dev-soldr-${{ matrix.target }}

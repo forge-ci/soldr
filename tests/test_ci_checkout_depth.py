@@ -99,7 +99,7 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     # PR code stays in the object store. Last matching rule wins in
     # non-cone mode, so no PR file can shadow a reviewed import.
     entries = primary["sparse-checkout"].splitlines()
-    assert entries[-1] == "${{ github.event.pull_request.number && '!/**' || '' }}"
+    assert entries[-1] == "${{ github.event.pull_request.number && '!/**' }}"
     assert set(entries[:-1]) == {
         "ci.toml",
         "local-gate.toml",

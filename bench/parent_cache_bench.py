@@ -224,7 +224,20 @@ class _CliArgs(NamedTuple):
     no_control: bool
 
 
-def parse_args() -> _CliArgs:
+@dataclass(frozen=True)
+class BenchShape:
+    """What stage B builds and gates, and whether the stage C control runs."""
+
+    layouts: str
+    hit_floors: str
+    control: bool
+
+
+# soldr#4632: both layouts, no control, and a floor on the in-tree sibling only.
+NIGHTLY_SHAPE = BenchShape("in-tree,external", "in-tree=0.95", control=False)
+
+
+def parse_args(argv: list[str] | None = None) -> _CliArgs:
     parser = argparse.ArgumentParser(
         description="Parent-cache benchmark for soldr issue #352",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -291,23 +304,39 @@ def parse_args() -> _CliArgs:
         ),
     )
     parser.add_argument(
+        "--skip-control",
+        default=False,
+        type=_env.flag_value,
+        metavar="BOOL",
+        help="The workflow's no_control input; true is the same as --no-control.",
+    )
+    parser.add_argument(
+        "--schedule",
+        default="",
+        metavar="CRON",
+        help="Cron line of a scheduled run; nonempty selects the nightly shape.",
+    )
+    parser.add_argument(
         "--json-out",
         default=None,
         help="Write the stage timings and sibling hit counts as JSON here.",
     )
-    raw = parser.parse_args()
-    raw.hit_floor += [s for s in raw.hit_floors.split(",") if s]
+    raw = parser.parse_args(argv)
+    control = raw.control and not raw.skip_control
+    requested = BenchShape(raw.layouts, raw.hit_floors, control)
+    shape = NIGHTLY_SHAPE if raw.schedule else requested
+    raw.hit_floor += [s for s in shape.hit_floors.split(",") if s]
     return _CliArgs(
         target=raw.target,
         threshold=raw.threshold,
         keep=raw.keep,
         stall_profile_seconds=raw.stall_profile_seconds,
-        layouts=raw.layouts,
+        layouts=shape.layouts,
         hit_floor=raw.hit_floor,
-        hit_floors=raw.hit_floors,
-        control=raw.control,
+        hit_floors=shape.hit_floors,
+        control=shape.control,
         json_out=raw.json_out,
-        no_control=not raw.control,
+        no_control=not shape.control,
     )
 
 

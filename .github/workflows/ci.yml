@@ -186,7 +186,7 @@ jobs:
           # #5918. Only public same-repository PRs into main can use a
           # bounded checkout. Resolve the comparison graph below before
           # policy, lint receipts or planner code inspects any changes.
-          fetch-depth: ${{ github.event.pull_request.number && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && 12 || 0 }}
+          fetch-depth: ${{ github.event.pull_request.number && !github.event.repository.private && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'main' && 12 || 0 }} # ci-lint: allow GEN-043h first checkout of the root job: no planner script exists before it
           # #5918. PRs run the reviewed selector below and read candidate
           # files strictly as Git data. Excluding every PR path last avoids
           # fetching a second set of helpers and checking out untrusted code.
@@ -223,7 +223,7 @@ jobs:
             src/soldr/_async_process.py
             src/soldr/_async_pipeline.py
             ci/_tools
-            ${{ github.event.pull_request.number && '!/**' || '' }}
+            ${{ github.event.pull_request.number && '!/**' }}
           sparse-checkout-cone-mode: false
       # On pull_request / workflow_dispatch, the selector executes base-repository
       # code, never the PR/candidate helper. On merge_group / push / schedule the
@@ -264,7 +264,7 @@ jobs:
       - name: Normalize the provider event
         id: edge
         env:
-          ADAPTER: ${{ steps.selector.outcome == 'success' && '.ci-selector/.github/scripts/ci_event.py' || '.github/scripts/ci_event.py' }}
+          ADAPTER: ${{ fromJSON('{"success":".ci-selector/.github/scripts/ci_event.py","skipped":".github/scripts/ci_event.py"}')[steps.selector.outcome] }}
         run: python3 -I "$ADAPTER" --provider github --source "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
       - name: Prepare the reviewed comparison graph
         id: pr-history
@@ -312,7 +312,7 @@ jobs:
       - name: Select mode and verify checkout
         id: mode
         env:
-          CANDIDATE_SHA: ${{ inputs.candidate_sha || (fromJSON(steps.edge.outputs.event).use_workflow_sha && github.sha) || '' }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           GITHUB_TOKEN: ${{ github.token }}
           SCRIPT_DIR: ${{ fromJSON(steps.edge.outputs.event).script_dir }}
         # The reviewed selector resolves HEAD from the candidate checkout
@@ -433,7 +433,7 @@ jobs:
           PLAN_REPO_PRIVATE: ${{ github.event.repository.private || false }}
           AUTHOR_PERMISSION: ${{ steps.mode.outputs.author_permission }}
           FORGE_PR_IS_FORK: ${{ fromJSON(steps.edge.outputs.event).is_review && github.event.pull_request.head.repo.full_name != github.repository }}
-          CANDIDATE_SHA: ${{ inputs.candidate_sha || (fromJSON(steps.edge.outputs.event).use_workflow_sha && github.sha) || '' }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           SCRIPT_DIR: ${{ fromJSON(steps.edge.outputs.event).script_dir }}
         run: >-
           python3 "$SCRIPT_DIR/ci_plan.py"
@@ -915,8 +915,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/_build-and-test.yml
     with:
-      runs_on: ${{ needs.ci-mode.outputs.runs-on }}
-      runner: ubuntu-24.04
+      runs_on: ${{ needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"' }}
       target: x86_64-unknown-linux-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       dylint_test_targets: ${{ fromJSON(needs.ci-mode.outputs.plan).run_full_e2e }}
@@ -1117,8 +1116,7 @@ jobs:
     if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}
     uses: ./.github/workflows/_bootstrap-e2e.yml
     with:
-      runs_on: ${{ needs.ci-mode.outputs.runs-on }}
-      runner: ubuntu-24.04
+      runs_on: ${{ needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"' }}
       target: x86_64-unknown-linux-gnu
       binary_name: soldr
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
@@ -1763,7 +1761,7 @@ jobs:
     needs: [ci-mode, wheel-cross-policy, e2e-cross-bootstrap-soldr]
     # An empty matrix schedules zero jobs. See wheel_lane_policy.py.
     if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_wheel_cross && needs.wheel-cross-policy.outputs.matrix != '[]' }}
-    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
+    runs-on: ${{ fromJSON(needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') }}
     # Cross-compiling the whole workspace cold, plus catalogue sysroot download.
     timeout-minutes: 90
     strategy:

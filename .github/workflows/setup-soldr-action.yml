@@ -42,7 +42,7 @@ jobs:
   smoke:
     needs: route
     name: ${{ matrix.name }}
-    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
     timeout-minutes: 90
     env:
@@ -55,7 +55,6 @@ jobs:
       matrix:
         include:
           - name: Linux
-            runner: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
