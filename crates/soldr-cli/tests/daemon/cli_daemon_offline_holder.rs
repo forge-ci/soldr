@@ -80,6 +80,40 @@ fn assert_serving_then_stop(fixture: &Fixture, mut daemon: TrackedChild) {
     assert!(!exit.timed_out, "{}", exit.disposition());
 }
 
+/// A state database that nobody else can open until this is dropped, which is
+/// what a stalled disk looks like to the daemon.
+fn lock_database(path: PathBuf) -> rusqlite::Connection {
+    let holder = soldr_cli::cache_lib::sqlite_open::open_read_write(&path, Duration::ZERO)
+        .expect("create database");
+    holder
+        .execute_batch("BEGIN EXCLUSIVE")
+        .expect("lock database");
+    holder
+}
+
+/// soldr#6053: the broker probes the SESSION endpoint as soon as the route
+/// claim exists. Opening the state databases once took 37 s on a busy disk, so
+/// every probe timed out and the broker refused a healthy daemon.
+#[test]
+fn a_daemon_answers_before_its_state_databases_open() {
+    let fixture = Fixture::new();
+    let paths = fixture.paths();
+    let builds = lock_database(soldr_cli::cache_lib::builds_db_path(&paths));
+    let events = lock_database(soldr_cli::cache_lib::events_db_path(&paths));
+    let cook = lock_database(soldr_cli::cache_lib::cook_db_path(&paths));
+
+    let mut daemon = spawn_daemon(&fixture);
+    await_line(&mut daemon, "bringup phase=endpoint_servers");
+    assert!(
+        !daemon.wait_for_stderr("bringup phase=state_store", Instant::now()),
+        "the daemon waited for its databases before it answered"
+    );
+
+    drop((builds, events, cook));
+    await_line(&mut daemon, "bringup phase=state_store");
+    assert_serving_then_stop(&fixture, daemon);
+}
+
 /// What a recycled PID leaves behind: a claim naming a running process.
 fn write_live_claim(paths: &SoldrPaths) {
     let claim = soldr_cli::daemon::backend_handle_adoption::current_daemon_process(paths, Some(30))

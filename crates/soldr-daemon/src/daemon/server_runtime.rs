@@ -307,33 +307,12 @@ async fn run_async_recording(
     let session_mux = Arc::new(crate::daemon::session_endpoint::soldr_session_endpoint_mux(
         session_identity,
     ));
-    // Initialize each isolated WAL store (`builds.sqlite3`, `events.sqlite3`,
-    // `cook.sqlite3`) without taking `PRAGMA locking_mode=EXCLUSIVE`, so
-    // `EventBatcher`, `TargetTouchBatcher`, build-session handlers, `logs`,
-    // `gc`, and `cook` all run concurrently via SQLite WAL MVCC with zero
-    // cross-domain or reader-vs-writer starvation. Startup DB init is
-    // non-fatal bookkeeping (soldr#3950): log elapsed wait + busy budget if
-    // contended rather than aborting daemon readiness.
-    let startup_builds_path = db_path.clone();
-    let startup_events_path = events_db.clone();
-    let startup_cook_path = cook_db.clone();
-    let db_result = kernal_api::rt::tokio::task::spawn_blocking(move || {
-        init_startup_db_non_fatal("builds.sqlite3", || {
-            db::ensure_builds_initialized(&startup_builds_path)
-        });
-        init_startup_db_non_fatal("events.sqlite3", || {
-            db::ensure_events_initialized(&startup_events_path)
-        });
-        init_startup_db_non_fatal("cook.sqlite3", || {
-            cook_index::ensure_initialized(&startup_cook_path)
-        });
-        Ok::<_, std::io::Error>(())
-    })
-    .await;
-    if let Err(error) = db_result {
-        return Err(ServerError::Io(std::io::Error::other(error.to_string())));
-    }
-    bringup.phase(crate::daemon::bringup::phase::STATE_STORE);
+    crate::daemon::startup_dbs::prepare_in_background(
+        db_path.clone(),
+        events_db.clone(),
+        crate::core::NormalizedPath::new(&cook_db),
+        bringup.for_background_phase(),
+    );
 
     // L4 (issue soldr#980): start the background event-flusher BEFORE we
     // accept any IPC traffic so the very first compile event lands on
@@ -375,18 +354,6 @@ async fn run_async_recording(
         }
         result
     });
-
-    // soldr#4354: index legacy `daemon_events` rows once in `events.sqlite3`
-    // after startup init owns the schema, so per-build reads stop decoding the
-    // whole table.
-    let backfill_events_path = events_db.clone();
-    drop(kernal_api::rt::tokio::task::spawn_blocking(
-        move || match db::backfill_event_sessions(&backfill_events_path) {
-            Ok(0) => {}
-            Ok(rows) => kernal_api::log::tracing::info!(rows, "indexed legacy daemon_events rows by session"),
-            Err(error) => kernal_api::log::tracing::warn!(%error, "daemon_events session backfill failed"),
-        },
-    ));
 
     let compile_service = match compile_handle.await {
         Ok(Ok(service)) => service,
@@ -944,23 +911,6 @@ where
     let _ = timeout(DRAIN_READ_TIMEOUT, stream.write_all(&record)).await;
     let _ = timeout(DRAIN_READ_TIMEOUT, stream.flush()).await;
     drain_then_close(stream).await;
-}
-
-fn init_startup_db_non_fatal<E: std::fmt::Display>(
-    label: &str,
-    init: impl FnOnce() -> Result<(), E>,
-) {
-    let started = std::time::Instant::now();
-    if let Err(error) = init() {
-        kernal_api::log::tracing::warn!(
-            db = label,
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            busy_budget_ms =
-                crate::cache_lib::state_store::REQUIRED_BUSY_TIMEOUT.as_millis() as u64,
-            error = %error,
-            "non-fatal daemon startup state DB initialization deferred (soldr#3950)"
-        );
-    }
 }
 
 /// Half-close and drain queued bytes on Unix sockets before dropping so peers
