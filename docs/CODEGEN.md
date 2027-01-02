@@ -32,6 +32,10 @@ When neither an installed plugin nor a catalogue entry is available,
 `auto` logs the reason and uses LLVM. Explicit Forge fails in that case.
 A digest mismatch stops the build in both modes.
 
+The published Linux plugins need glibc 2.34. On a host with an older glibc,
+such as a manylinux_2_28 container, rustc cannot load them, so `auto` logs
+that and uses LLVM, and explicit Forge fails.
+
 Forge v0.2.3 writes line tables and function names but no variables in
 optimized builds (checked on x86-64 GNU Linux and ARM64 macOS). Breakpoints
 and backtraces work on macOS; the Linux check was of the DWARF only. To inspect

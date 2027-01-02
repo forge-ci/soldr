@@ -90,6 +90,25 @@ fn candidate(mode: &str, verb: &str, host: &str, args: &[String]) -> Result<bool
     Ok(true)
 }
 
+/// Whether this host's glibc can load the plugin. An old one, such as in a
+/// manylinux_2_28 container, cannot, and then rustc fails on every unit.
+fn plugin_loads(
+    backend: CodegenBackend,
+    plugin: &crate::fetch::forge::Plugin,
+    host_glibc: Option<&str>,
+) -> Result<bool, SoldrError> {
+    let Some(host) = host_glibc.and_then(crate::fetch::forge::GlibcVersion::parse) else {
+        return Ok(true);
+    };
+    match plugin.needs_newer_glibc_than(host) {
+        Some(required) => fallback(
+            backend,
+            &format!("the Forge plugin needs glibc {required} and this host has {host}"),
+        ),
+        None => Ok(true),
+    }
+}
+
 #[path = "codegen_flags.rs"]
 mod flags;
 
@@ -146,13 +165,18 @@ pub(crate) async fn configure(
         return fallback(backend, "incompatible compiler host").map(drop);
     }
     let commit = info.commit_hash.as_deref().unwrap_or("unknown");
-    let Some((path, digest)) = crate::fetch::forge::resolve(paths, &host, commit).await? else {
+    let Some(plugin) = crate::fetch::forge::resolve(paths, &host, commit).await? else {
         return fallback(
             backend,
             &format!("no installed or catalogued Forge plugin for rustc {commit} on {host}"),
         )
         .map(drop);
     };
+    let host_glibc = crate::platform::host::facts::glibc_version();
+    if !plugin_loads(backend, &plugin, host_glibc.as_deref())? {
+        return Ok(());
+    }
+    let crate::fetch::forge::Plugin { path, digest, .. } = plugin;
     let stable = !info.is_nightly();
     if stable && EnvKey::RustcBootstrap.get_os().is_some() {
         return fallback(backend, "respecting existing RUSTC_BOOTSTRAP").map(drop);
