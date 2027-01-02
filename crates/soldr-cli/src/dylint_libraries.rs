@@ -273,8 +273,8 @@ fn describe(pinned: &[(String, String)]) -> String {
         .join(", ")
 }
 
-/// Every directory named by `workspace.metadata.dylint.libraries`, with `*`
-/// expanded. Sorted and de-duplicated so two entries whose globs overlap
+/// Every directory named by `workspace.metadata.dylint.libraries` in `Cargo.toml`
+/// or `dylint.toml`, with `*` expanded. Sorted and de-duplicated so two entries whose globs overlap
 /// (`dylints/*` plus `dylints/one`) do not report the same
 /// library twice.
 ///
@@ -291,31 +291,36 @@ pub(crate) fn library_directories(workspace_root: &Path) -> Result<Vec<PathBuf>,
     Ok(directories)
 }
 
+/// The `libraries` entries of both files cargo-dylint reads them from: the
+/// root `Cargo.toml` and a `dylint.toml` beside it.
 fn declared_library_paths(workspace_root: &Path) -> Result<Vec<String>, SoldrError> {
-    let manifest_path = workspace_root.join("Cargo.toml");
-    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
-        return Ok(Vec::new());
-    };
-    let manifest: toml::Value = toml::from_str(&text).map_err(|error| {
-        SoldrError::Other(format!(
-            "failed to parse {}: {error}",
-            manifest_path.display()
-        ))
-    })?;
-    let Some(libraries) = manifest
-        .get("workspace")
-        .and_then(|value| value.get("metadata"))
-        .and_then(|value| value.get("dylint"))
-        .and_then(|value| value.get("libraries"))
-        .and_then(toml::Value::as_array)
-    else {
-        return Ok(Vec::new());
-    };
-    Ok(libraries
-        .iter()
-        .filter_map(|library| library.get("path").and_then(toml::Value::as_str))
-        .map(str::to_string)
-        .collect())
+    let mut paths = Vec::new();
+    for file in ["Cargo.toml", "dylint.toml"] {
+        let manifest_path = workspace_root.join(file);
+        let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        let manifest: toml::Value = toml::from_str(&text).map_err(|error| {
+            SoldrError::Other(format!(
+                "failed to parse {}: {error}",
+                manifest_path.display()
+            ))
+        })?;
+        let libraries = manifest
+            .get("workspace")
+            .and_then(|value| value.get("metadata"))
+            .and_then(|value| value.get("dylint"))
+            .and_then(|value| value.get("libraries"))
+            .and_then(toml::Value::as_array);
+        paths.extend(
+            libraries
+                .into_iter()
+                .flatten()
+                .filter_map(|library| library.get("path").and_then(toml::Value::as_str))
+                .map(str::to_string),
+        );
+    }
+    Ok(paths)
 }
 
 /// Expand one declared `path` against `root`.
@@ -461,6 +466,20 @@ mod tests {
         std::fs::write(temp.path().join("dylints/README.md"), "x").expect("stray file");
         let directories = library_directories(temp.path()).expect("expand libraries");
         assert_eq!(directories, vec![temp.path().join("dylints").join("one")]);
+    }
+
+    #[test]
+    fn libraries_declared_in_dylint_toml_are_found() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        std::fs::write(temp.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::write(
+            temp.path().join("dylint.toml"),
+            "[workspace.metadata.dylint]\nlibraries = [{ path = \"lints/one\" }]\n",
+        )
+        .unwrap();
+        let library = temp.path().join("lints").join("one");
+        std::fs::create_dir_all(&library).unwrap();
+        assert_eq!(library_directories(temp.path()).unwrap(), [library]);
     }
 
     #[test]
