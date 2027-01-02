@@ -1138,7 +1138,9 @@ jobs:
     # evaluates build, build_sdist, all three native smokes, and
     # release_execution_contract inside `.github/scripts/release_plan.py` (#5404).
     if: ${{ always() && !cancelled() && needs.pre_publish_gate.result == 'success' && fromJSON(needs.pre_publish_gate.outputs.plan).allow_publish_github }}
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
+    # These files go out to the internet, and the forge uplink sent 483 MB in
+    # 20 minutes (run 53239545176). GitHub's own runners do not share it.
+    runs-on: ubuntu-24.04
     # Artifact download + attestation; observed max 0.6 min.
     timeout-minutes: 30
 
@@ -1323,7 +1325,9 @@ jobs:
     # publish made the corresponding GitHub Release immutable. Evaluated in
     # `post_verify_gate` via `.github/scripts/release_plan.py` (#5404).
     if: ${{ always() && !cancelled() && needs.post_verify_gate.result == 'success' && fromJSON(needs.post_verify_gate.outputs.plan).allow_publish_pypi }}
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
+    # These files go out to the internet, and the forge uplink sent 483 MB in
+    # 20 minutes (run 53239545176). GitHub's own runners do not share it.
+    runs-on: ubuntu-24.04
     # Wheel download + twine upload; observed max 1.9 min.
     timeout-minutes: 30
 
