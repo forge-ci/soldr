@@ -69,6 +69,32 @@ fn xwin_msvc_cflags(xwin: &crate::core::BundleLocation) -> String {
     flags
 }
 
+/// The SDK include directories as clang arguments for bindgen's libclang.
+/// Without them a `*-sys` crate that runs bindgen cannot find `stdio.h` and
+/// falls back to bindings for another platform, whose layout checks then fail.
+/// bindgen adds `--target` itself. It splits the value like a POSIX shell, so
+/// each path is single-quoted.
+fn xwin_bindgen_clang_args(xwin: &crate::core::BundleLocation) -> String {
+    let existing = xwin_include_dirs(xwin.as_path());
+    let mut args: Vec<String> = existing
+        .iter()
+        .map(|dir| format!("-isystem '{}'", dir.display()))
+        .collect();
+    if let Some(overlay) = xwin_case_overlay(xwin, &existing) {
+        args.push(format!("-ivfsoverlay '{}'", overlay.display()));
+    }
+    args.join(" ")
+}
+
+/// Whether the caller already passes bindgen arguments for `target`. A
+/// target-scoped value from soldr would hide the caller's unscoped one.
+fn caller_sets_bindgen_args(target: crate::core::TargetTriple) -> bool {
+    let family = crate::core::EnvFamily::BindgenExtraClangArgs;
+    EnvKey::BindgenExtraClangArgs.get_os().is_some()
+        || family.target(target.as_str()).get_os().is_some()
+        || family.target_underscored(target.as_str()).get_os().is_some()
+}
+
 /// Keep the Cargo/cc-rs route's intrinsic headers in the same order as the
 /// standalone driver. The composed resource tree includes the matching builtins.
 fn xwin_msvc_resource_cflags(

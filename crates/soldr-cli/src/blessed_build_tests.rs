@@ -455,6 +455,21 @@ fn xwin_cflags_empty_for_empty_cache() {
 }
 
 #[test]
+fn xwin_bindgen_args_name_each_present_include_dir() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let ucrt = temp.path().join("sdk").join("include").join("ucrt");
+    std::fs::create_dir_all(&ucrt).unwrap();
+    let loc = crate::core::BundleLocation::WritableManaged(temp.path().to_path_buf());
+    assert_eq!(
+        xwin_bindgen_clang_args(&loc),
+        format!("-isystem '{}'", ucrt.display())
+    );
+
+    std::fs::write(ucrt.join("stdio.h"), "#pragma once\n").unwrap();
+    assert!(xwin_bindgen_clang_args(&loc).contains(" -ivfsoverlay '"));
+}
+
+#[test]
 fn xwin_resource_headers_are_first_for_cc_rs() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::create_dir_all(temp.path().join("crt/include")).unwrap();

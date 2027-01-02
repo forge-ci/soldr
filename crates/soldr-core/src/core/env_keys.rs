@@ -14,6 +14,7 @@ env_keys! {
     Ar = "AR": String, foreign, public, "Foreign variable `AR` read from or set for child tools.";
     AuthorPermission = "AUTHOR_PERMISSION": String, foreign, public, "Foreign variable `AUTHOR_PERMISSION` read from or set for child tools.";
     BaseSha = "BASE_SHA": String, foreign, public, "Foreign variable `BASE_SHA` read from or set for child tools.";
+    BindgenExtraClangArgs = "BINDGEN_EXTRA_CLANG_ARGS": String, foreign, public, "Foreign variable `BINDGEN_EXTRA_CLANG_ARGS` read from or set for child tools.";
     Buildkite = "BUILDKITE": Bool, foreign, public, "Foreign variable `BUILDKITE` read from or set for child tools.";
     CanonicalLog = "CANONICAL_LOG": String, foreign, internal, "Child fixture variable `CANONICAL_LOG`.";
     CanonicalMetadata = "CANONICAL_METADATA": String, foreign, internal, "Child fixture variable `CANONICAL_METADATA`.";

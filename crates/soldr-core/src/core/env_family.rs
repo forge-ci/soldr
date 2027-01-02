@@ -26,6 +26,8 @@ use super::env::EnvKey;
 pub enum EnvFamily {
     /// cc-rs `AR_<target>`.
     Ar,
+    /// bindgen `BINDGEN_EXTRA_CLANG_ARGS_<target>`.
+    BindgenExtraClangArgs,
     /// Cargo integration test binary path by executable name.
     CargoBinExe,
     /// Absolute executable handed off to a toolchain shim.
@@ -96,6 +98,7 @@ impl EnvFamily {
         Self::PkgConfigLibdir,
         Self::CmakeToolchainFile,
         Self::Cxx,
+        Self::BindgenExtraClangArgs,
         Self::Cxxflags,
         Self::Cxxstdlib,
         Self::Dlltool,
@@ -122,6 +125,7 @@ impl EnvFamily {
             Self::SoldrRealTool => ("SOLDR_REAL_", ""),
             Self::CargoBinExe => ("CARGO_BIN_EXE_", ""),
             Self::Ar => ("AR_", ""),
+            Self::BindgenExtraClangArgs => ("BINDGEN_EXTRA_CLANG_ARGS_", ""),
             Self::Cc => ("CC_", ""),
             Self::Cflags => ("CFLAGS_", ""),
             Self::CmakeSysroot => ("CMAKE_SYSROOT_", ""),
