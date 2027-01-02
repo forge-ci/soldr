@@ -16,6 +16,7 @@
 //!   triggers serialize per volume and back off after low-yield / zero-reclaim
 //!   passes.
 
+use super::purge::GcAllowlist;
 use crate::cache_lib::auto_gc::{
     clamp_age_to_floor, effective_headroom_bytes, free_space_thresholds, DiskFreeProbe,
     VolumeProbe, GIB,
@@ -29,6 +30,7 @@ use crate::cache_lib::target_registry::{is_under_any_root, looks_like_cargo_targ
 use crate::core::{AutoGcConfig, SoldrPaths};
 use kernal_api::log::tracing;
 use kernal_api::platform::fs::{try_lock_exclusive_owned, OwnedFileLock};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -43,7 +45,7 @@ pub(super) const DEFAULT_NO_PROGRESS_COOLDOWN_SECS: u64 = 15 * 60;
 #[derive(Debug, Clone)]
 pub(super) struct PressureOptions {
     pub(super) min_age_secs: u64,
-    pub(super) dev_roots: Vec<PathBuf>,
+    pub(super) allowlist: GcAllowlist,
     pub(super) now_unix: i64,
     pub(super) cooldown_secs: u64,
     pub(super) budget: Duration,
@@ -69,10 +71,21 @@ pub(super) struct PressureVolumeReport {
     pub(super) pruned_targets: Vec<PathBuf>,
     pub(super) removed_targets: Vec<PathBuf>,
     pub(super) skipped_targets: Vec<(PathBuf, String)>,
+    pub(super) skip_totals: BTreeMap<String, SkipTotal>,
     pub(super) critical_warning_emitted: bool,
     pub(super) skipped_cooldown: bool,
     pub(super) skipped_in_flight: bool,
     pub(super) target_reached: bool,
+}
+
+/// What one pass declined for one reason.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SkipTotal {
+    pub(super) count: u64,
+    /// Sum of the sizes the inventory knows.
+    pub(super) bytes: u64,
+    /// Skips whose size the inventory does not know.
+    pub(super) unsized_count: u64,
 }
 
 /// Percentage of volume capacity currently free, or `None` if capacity is
@@ -310,7 +323,15 @@ pub(super) fn reclaim_volume_from_shortlist<D: DiskFreeProbe>(
         // Test seam: allows simulating a build becoming active between
         // planning and reclaim.
         before_reclaim(&entry.path);
-        reclaim_one_pressure_entry(inventory, &entry, options, deadline, log_path, &mut report);
+        reclaim_one_pressure_entry(
+            paths,
+            inventory,
+            &entry,
+            options,
+            deadline,
+            log_path,
+            &mut report,
+        );
 
         // Decide whether to stop based on ACTUAL probed free space / quota
         // headroom, not estimated reclaimed bytes (#4227, #4579).
@@ -354,6 +375,7 @@ fn finalize_pressure_report(
     if current_free >= target_bytes {
         report.target_reached = true;
     }
+    log_skip_summary(volume_key, log_path, report);
 
     if !report.target_reached
         && (report.reclaimed_bytes == 0 || report.free_bytes_after <= report.free_bytes_before)
@@ -374,6 +396,7 @@ fn finalize_pressure_report(
 }
 
 fn reclaim_one_pressure_entry(
+    paths: &SoldrPaths,
     inventory: &TargetInventory,
     entry: &TargetInventoryEntry,
     options: &PressureOptions,
@@ -383,7 +406,7 @@ fn reclaim_one_pressure_entry(
 ) {
     if let Some(excluded) = options.exclude_tree.as_deref() {
         if is_excluded_tree(&entry.path, excluded) {
-            record_skip(report, &entry.path, "active_build_tree", log_path);
+            record_skip(report, entry, "active_build_tree", log_path);
             return;
         }
     }
@@ -392,35 +415,39 @@ fn reclaim_one_pressure_entry(
         Ok(m) => m,
         Err(_) => {
             let _ = inventory.remove_entry(&entry.path);
-            record_skip(report, &entry.path, "missing", log_path);
+            // Nothing is there, so no bytes were declined.
+            report
+                .skipped_targets
+                .push((entry.path.clone(), "missing".to_string()));
+            log_skip(log_path, "missing", &entry.path);
             return;
         }
     };
     if !meta.is_dir() || is_link_or_reparse(&meta) {
-        record_skip(report, &entry.path, "not_real_directory", log_path);
+        record_skip(report, entry, "not_real_directory", log_path);
         return;
     }
-    if !options.dev_roots.is_empty() && !is_under_any_root(&entry.path, &options.dev_roots) {
-        record_skip(report, &entry.path, "outside_allowlist", log_path);
+    if !pressure_permits(paths, &options.allowlist, &entry.path) {
+        record_skip(report, entry, "outside_allowlist", log_path);
         return;
     }
     if !looks_like_cargo_target(&entry.path) {
-        record_skip(report, &entry.path, "no_cargo_markers", log_path);
+        record_skip(report, entry, "no_cargo_markers", log_path);
         return;
     }
     if is_pinned_target(&entry.path) {
-        record_skip(report, &entry.path, "pinned", log_path);
+        record_skip(report, entry, "pinned", log_path);
         return;
     }
 
     let lock_guard = match cargo_lock::probe(&entry.path) {
         Ok(CargoLockProbe::Idle(guard)) => guard,
         Ok(CargoLockProbe::Active(_)) => {
-            record_skip(report, &entry.path, "active_cargo_lock", log_path);
+            record_skip(report, entry, "active_cargo_lock", log_path);
             return;
         }
         Err(_) => {
-            record_skip(report, &entry.path, "lock_probe_failed", log_path);
+            record_skip(report, entry, "lock_probe_failed", log_path);
             return;
         }
     };
@@ -430,7 +457,7 @@ fn reclaim_one_pressure_entry(
     if let Ok(Some(latest)) = inventory.get(&entry.path) {
         let idle = options.now_unix.saturating_sub(latest.last_build_unix);
         if idle < options.min_age_secs as i64 {
-            record_skip(report, &entry.path, "became_fresh", log_path);
+            record_skip(report, entry, "became_fresh", log_path);
             return;
         }
     }
@@ -459,12 +486,7 @@ fn reclaim_one_pressure_entry(
             );
         }
         Err(error) => {
-            record_skip(
-                report,
-                &entry.path,
-                &format!("remove_failed:{error}"),
-                log_path,
-            );
+            record_skip(report, entry, &format!("remove_failed:{error}"), log_path);
         }
     }
 }
@@ -508,20 +530,80 @@ fn try_keep_latest_prune_under_lock(
     true
 }
 
+/// Whether the allowlist lets this tier delete `target`. Soldr's own root is
+/// always its to clean. Outside it, configured roots are authoritative; with
+/// none configured, a registered directory cargo itself made also qualifies.
+fn pressure_permits(paths: &SoldrPaths, allowlist: &GcAllowlist, target: &Path) -> bool {
+    if target != paths.root && is_under_any_root(target, std::slice::from_ref(&paths.root)) {
+        return true;
+    }
+    match allowlist {
+        GcAllowlist::Configured(roots) => is_under_any_root(target, roots),
+        GcAllowlist::Default(roots) => {
+            is_under_any_root(target, roots) || was_made_by_cargo(target)
+        }
+    }
+}
+
+/// Stronger evidence than [`looks_like_cargo_target`], whose `debug`,
+/// `release` and `doc` markers also occur in ordinary directories. A source
+/// tree never qualifies, even when `CARGO_TARGET_DIR` pointed at it.
+fn was_made_by_cargo(dir: &Path) -> bool {
+    if dir.join("Cargo.toml").exists() || dir.join(".git").exists() {
+        return false;
+    }
+    dir.join(".rustc_info.json").is_file()
+        || std::fs::read_to_string(dir.join("CACHEDIR.TAG"))
+            .is_ok_and(|tag| tag.contains("created by cargo"))
+}
+
 fn record_skip(
     report: &mut PressureVolumeReport,
-    path: &Path,
+    entry: &TargetInventoryEntry,
     reason: &str,
     log_path: Option<&Path>,
 ) {
+    let kind = reason.split(':').next().unwrap_or(reason);
+    let total = report.skip_totals.entry(kind.to_string()).or_default();
+    total.count += 1;
+    total.bytes = total.bytes.saturating_add(entry.allocated_bytes);
+    total.unsized_count += u64::from(entry.allocated_bytes == 0);
     report
         .skipped_targets
-        .push((path.to_path_buf(), reason.to_string()));
+        .push((entry.path.clone(), reason.to_string()));
+    log_skip(log_path, reason, &entry.path);
+}
+
+fn log_skip(log_path: Option<&Path>, reason: &str, path: &Path) {
     log_line(
         log_path,
         &format!(
             "auto-gc target-gc tier=pressure action=skipped:{reason} path={}",
             path.display()
+        ),
+    );
+}
+
+/// One line per pass saying how much was declined, and why.
+fn log_skip_summary(volume_key: &str, log_path: Option<&Path>, report: &PressureVolumeReport) {
+    if report.skip_totals.is_empty() {
+        return;
+    }
+    let reasons = report
+        .skip_totals
+        .iter()
+        .map(|(reason, total)| {
+            format!(
+                "{reason}:count={},bytes={},unsized={}",
+                total.count, total.bytes, total.unsized_count
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";");
+    log_line(
+        log_path,
+        &format!(
+            "auto-gc target-gc tier=pressure action=skip_summary volume={volume_key} reasons={reasons}"
         ),
     );
 }
@@ -566,14 +648,16 @@ pub(super) fn run_pressure_reclaim_for_volumes<D: DiskFreeProbe, V: VolumeProbe>
     volumes: &V,
 ) -> Vec<PressureVolumeReport> {
     let now_unix = super::inventory_sync::now_unix_or_zero();
-    let dev_roots = super::purge::resolve_gc_dev_roots(paths).unwrap_or_default();
+    // An unreadable config allows nothing outside soldr's root.
+    let allowlist = super::purge::resolve_gc_allowlist(paths)
+        .unwrap_or_else(|_| GcAllowlist::Configured(Vec::new()));
     let reclaim_all = |inventory: &TargetInventory, requests: Vec<VolumePressureRequest<'_>>| {
         requests
             .into_iter()
             .map(|request| {
                 let options = PressureOptions {
                     min_age_secs: clamp_age_to_floor(config.min_age_secs, 3600),
-                    dev_roots: dev_roots.clone(),
+                    allowlist: allowlist.clone(),
                     now_unix,
                     cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
                     budget: super::auto::BLOCK_TIER_PRUNE_BUDGET,
@@ -668,3 +752,7 @@ fn pressure_inventory_from_daemon<V: VolumeProbe>(
 #[cfg(test)]
 #[path = "pressure_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pressure_allowlist_tests.rs"]
+mod allowlist_tests;
