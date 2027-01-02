@@ -67,6 +67,7 @@ from .async_soldr_types import (
     SoldrSdistMetadata,
     SoldrSessionEndJsonRequest,
     SoldrShimsJsonRequest,
+    SoldrTestCapacityRunnerRequest,
     SoldrToolchainDoctorJsonRequest,
     SoldrToolchainLinkRequest,
     SoldrVersionJsonRequest,
@@ -713,7 +714,10 @@ def _render_soldr_toolchain(
 
 def _render_soldr_service(
     request: (
-        SoldrCacheActionRequest | SoldrDaemonActionRequest | SoldrBrokerActionRequest
+        SoldrCacheActionRequest
+        | SoldrDaemonActionRequest
+        | SoldrBrokerActionRequest
+        | SoldrTestCapacityRunnerRequest
     ),
 ) -> _RenderedSoldrOp:
     match request:
@@ -743,6 +747,12 @@ def _render_soldr_service(
         case SoldrBrokerActionRequest(action=action, deadline_secs=deadline):
             verb = _broker_action_wire(action)
             return _RenderedSoldrOp(f"broker-{verb}", ("broker", verb), deadline)
+        case SoldrTestCapacityRunnerRequest():
+            return _RenderedSoldrOp(
+                "test-capacity-runner",
+                ("test-capacity-runner", str(request.program), *request.args),
+                request.deadline_secs,
+            )
         case _:
             assert_never(request)
 
@@ -752,6 +762,7 @@ def _render_soldr_runtime(
         SoldrCacheActionRequest
         | SoldrDaemonActionRequest
         | SoldrBrokerActionRequest
+        | SoldrTestCapacityRunnerRequest
         | SoldrDylintPrepareRequest
         | SoldrDylintRunRequest
         | SoldrLintAttestPlanRequest
@@ -766,6 +777,7 @@ def _render_soldr_runtime(
             SoldrCacheActionRequest()
             | SoldrDaemonActionRequest()
             | SoldrBrokerActionRequest()
+            | SoldrTestCapacityRunnerRequest()
         ):
             return _render_soldr_service(request)
         case SoldrDylintPrepareRequest(deadline_secs=deadline):
@@ -860,6 +872,7 @@ def _render_soldr_request(request: SoldrCliRequest) -> _RenderedSoldrOp:
             SoldrCacheActionRequest()
             | SoldrDaemonActionRequest()
             | SoldrBrokerActionRequest()
+            | SoldrTestCapacityRunnerRequest()
             | SoldrDylintPrepareRequest()
             | SoldrDylintRunRequest()
             | SoldrLintAttestPlanRequest()

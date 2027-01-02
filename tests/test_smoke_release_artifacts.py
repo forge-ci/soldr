@@ -8,11 +8,15 @@ release run.
 
 import hashlib
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from conftest import assert_recovery_verify_collected_contract, load_script_module
+from conftest import (
+    assert_recovery_verify_collected_contract,
+    load_script_module,
+)
 from network_faults import Reply, canned_client
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -330,6 +334,7 @@ def test_allow_unsigned_flag_skips_authenticode_only_when_requested(
         (destination / "soldr.pdb").write_bytes(b"pdb")
 
     auth_calls: list[Path] = []
+    proved: list[Path] = []
 
     async def fake_auth(_extract: Path, wheel_path: Path) -> None:
         auth_calls.append(wheel_path)
@@ -342,6 +347,7 @@ def test_allow_unsigned_flag_skips_authenticode_only_when_requested(
         check_version_output=AsyncMock(side_effect=lambda *_args: None),
         run=lambda *_args: None,
         is_windows=lambda: True,
+        prove_first_command=proved.append,
     )
     base_argv = [
         "--target",
@@ -353,7 +359,16 @@ def test_allow_unsigned_flag_skips_authenticode_only_when_requested(
     ]
     assert MODULE.main(base_argv, deps=deps) == 0
     assert auth_calls == [wheel]
+    # soldr#5951: every native smoke proves the first command in a fresh home.
+    assert proved == [Path("extracted/soldr.exe")]
 
     auth_calls.clear()
     assert MODULE.main([*base_argv, "--allow-unsigned"], deps=deps) == 0
     assert auth_calls == []
+
+    # soldr#5951: a package that cannot start its daemon must not be published.
+    def no_daemon(_soldr: Path) -> None:
+        raise MODULE.PublishedDylintSmokeError("could not start the daemon")
+
+    with pytest.raises(SystemExit, match="could not start the daemon"):
+        MODULE.main(base_argv, deps=replace(deps, prove_first_command=no_daemon))

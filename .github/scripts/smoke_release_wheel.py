@@ -49,6 +49,10 @@ from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-po
     normalized_release_version,
     version_json_status,
 )
+from smoke_published_dylint import (  # noqa: E402  # pylint: disable=wrong-import-position
+    PublishedDylintSmokeError,
+    prove_first_command_starts_daemon,
+)
 
 
 class WheelSmokeError(RuntimeError):
@@ -162,6 +166,10 @@ def smoke_wheel(*, expected_version: str, dist: Path, venv: Path) -> None:
     asyncio.run(
         smoke_wheel_async(expected_version=expected_version, dist=dist, venv=venv)
     )
+    try:
+        prove_first_command_starts_daemon(console_script(venv))
+    except PublishedDylintSmokeError as error:
+        raise WheelSmokeError(str(error)) from error
 
 
 class CliArgs(NamedTuple):

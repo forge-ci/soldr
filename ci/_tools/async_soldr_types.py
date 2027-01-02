@@ -403,6 +403,19 @@ class SoldrDaemonActionRequest:
 
 
 @dataclass(frozen=True)
+class SoldrTestCapacityRunnerRequest:
+    """Run ``soldr test-capacity-runner PROGRAM ARGS``, the cargo test runner.
+
+    The cheapest command that asks the daemon for admission: it needs no
+    toolchain and no network.
+    """
+
+    program: Path
+    args: tuple[str, ...] = ()
+    deadline_secs: float = 300.0
+
+
+@dataclass(frozen=True)
 class SoldrBrokerActionRequest:
     """Run ``soldr broker {stop,remove}``."""
 
@@ -846,6 +859,7 @@ SoldrCliRequest = (
     | SoldrCacheActionRequest
     | SoldrDaemonActionRequest
     | SoldrBrokerActionRequest
+    | SoldrTestCapacityRunnerRequest
     | SoldrToolchainDoctorJsonRequest
     | SoldrToolchainLinkRequest
     | SoldrRustupWhichRequest

@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _tools import AsyncInvocationPlan
 from conftest import (
     fake_tool_transport,
     load_script_module,
@@ -380,3 +381,32 @@ def _mock_smoke_clients(monkeypatch):
 
     for tool in ("soldr", "uv"):
         fake_tool_transport(monkeypatch, tool, run)
+
+
+def test_first_command_proof_rejects_a_run_without_the_daemon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """soldr#5951: 0.9.71 exited 0 here, so only its stderr showed the fault."""
+    calls: list[list[str]] = []
+    stderr = f"soldr: {smoke.NO_ADMISSION_MARKER}: no soldr-daemon was running\n"
+
+    def fake_run(plan: AsyncInvocationPlan) -> SimpleNamespace:
+        calls.append(list(plan.argv))
+        return SimpleNamespace(
+            returncode=0, stdout="", stderr=stderr if len(calls) == 1 else ""
+        )
+
+    fake_tool_transport(monkeypatch, "soldr", fake_run)
+    soldr = tmp_path / "soldr"
+    with pytest.raises(
+        smoke.PublishedDylintSmokeError, match="could not start the daemon"
+    ):
+        smoke.prove_first_command_starts_daemon(soldr)
+    # Nothing ran before the probe, and its private services are stopped.
+    assert calls[0][1] == "test-capacity-runner"
+    assert [call[1:] for call in calls[1:]] == [["daemon", "stop"], ["broker", "stop"]]
+
+
+def test_first_command_proof_matches_the_message_soldr_prints() -> None:
+    source = ROOT / "crates" / "soldr-cli" / "src" / "test_capacity_runner.rs"
+    assert smoke.NO_ADMISSION_MARKER in source.read_text(encoding="utf-8")
