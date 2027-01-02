@@ -1321,6 +1321,26 @@ and the Python attestation plan.
 > - Use `soldr lint --ci-only [--ci-format json|human]` for the offline built-in
 >   policy scan alone (no cargo step, no network; soldr#4347).
 
+#### Banned direct linter calls (`GEN-039`)
+
+`soldr lint` is the only lint entry point (soldr#5337). The pinned `ci-lint`
+scan reports a direct call in a workflow, composite action, script, git hook,
+build file, agent instruction or argument list, and names its replacement:
+
+| Direct call | Replacement |
+| --- | --- |
+| `soldr cargo clippy`, `soldr clippy`, `cargo clippy` | `soldr lint rust --check --only clippy` |
+| `soldr cargo dylint`, `soldr dylint`, `cargo dylint` | `soldr lint rust --check --only dylint` |
+| `soldr dylint --with-clippy` | `soldr lint rust --check --only clippy --only dylint` |
+| `soldr cargo fmt --check`, `cargo fmt --check` | `soldr lint rust --check --only fmt` |
+| `soldr cargo fmt`, `soldr rustfmt`, `cargo fmt` | `soldr lint rust --only fmt` |
+
+A call the change adds fails the run. A call that the merge base with the
+default branch already had is listed as `NEEDS REVIEW` and does not fail it.
+A call that is meant to stay needs `# ci-lint: allow GEN-039 <reason>` on the
+same line. The full rule is in
+[forge-ci/ci.yml](https://github.com/forge-ci/ci.yml/blob/main/docs/policy-rust.md#soldr-lint-is-the-only-lint-entry-point-gen-039).
+
 ### `soldr lint gate`
 
 `soldr lint gate [command] [args...]` runs the pinned `forge-ci/ci.yml` local
