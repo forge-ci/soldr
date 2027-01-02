@@ -318,6 +318,47 @@ fn a_daemon_session_without_a_request_is_reported_as_a_leak() {
     fixture.assert_no_leaks();
 }
 
+/// The point of the check: an agent that only runs `status`, once, is told.
+#[test]
+fn one_status_query_names_a_leak_and_reads_ok_without_one() {
+    if unsupported_host() {
+        return;
+    }
+    let mut fixture = Fixture::new("leak-status", true);
+    fixture.quick_to_exit = true;
+    for _ in 0..CLIENTS {
+        fixture.succeed(&["daemon", "start"]);
+    }
+    for service in ["broker", "daemon"] {
+        let verdict = || fixture.status(service)["resources"]["verdict"].clone();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while verdict() != "ok" && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let text = fixture.succeed(&[service, "status"]);
+        println!("{service} after {CLIENTS} clients hung up:\n{text}");
+        assert!(text.contains("resources: OK"), "{service}:\n{text}");
+    }
+
+    let idle = fixture.idle_sessions(3);
+    std::thread::sleep(Duration::from_secs(2));
+    let status = fixture.status("daemon");
+    let text = fixture.succeed(&["daemon", "status"]);
+    println!("daemon with 3 leaked sessions:\n{text}");
+    let resources = &status["resources"];
+    assert_eq!(resources["verdict"], "leaking", "{status}");
+    assert_eq!(resources["leaked_waiting_connections"], 3, "{status}");
+    assert!(
+        text.contains("resources: LEAKING - 3 connections got no request"),
+        "{text}"
+    );
+    assert!(text.contains("next: soldr broker leaks"), "{text}");
+    drop(idle);
+    wait_until("a clean verdict", 20, || {
+        fixture.status("daemon")["resources"]["leaked_waiting_connections"] == 0
+    });
+}
+
 /// Far above what the services need, and low enough to leak a quarter of it.
 const LOW_LIMIT: u64 = 1024;
 

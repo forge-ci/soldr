@@ -80,6 +80,10 @@ pub(crate) use process_control::{
     set_priority_identity as process_set_priority_identity,
 };
 
+#[path = "platform_linux/process_resources.rs"]
+mod process_resources;
+pub(crate) use process_resources::snapshot as process_resource_snapshot;
+
 #[path = "platform_linux/process_usage.rs"]
 mod process_usage;
 pub(crate) use process_usage::{

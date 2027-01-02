@@ -400,6 +400,8 @@ fn status_response_round_trips_with_cook_stats() {
                 slot: 0,
                 object: 9,
             }],
+            resources_text: Some("resources: OK".to_string()),
+            resources_json: Some("{}".to_string()),
         })),
     };
     let resp = Response::Status(info.clone());

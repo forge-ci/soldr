@@ -102,10 +102,9 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
     if let Some(admission) = &info.admission {
         print_admission(admission, info.compile_jobs);
     }
-    println!(
-        "  {}",
-        crate::broker_handles::status_line(info.handles.as_deref())
-    );
+    for line in crate::broker_handles::status_text(info.handles.as_deref()).lines() {
+        println!("  {line}");
+    }
     println!(
         "  pkg version: {} (this cli: {})",
         claimed_pkg,
@@ -163,6 +162,7 @@ fn render_json(
         "in_flight_compiles": info.in_flight_compiles,
         "admission": info.admission,
         "handles": info.handles.as_deref().map(crate::broker_handles::status_json),
+        "resources": crate::broker_handles::resources_json(info.handles.as_deref()),
         "compile_jobs": {
             "daemon": info.compile_jobs,
             "daemon_source": info.compile_jobs_source,

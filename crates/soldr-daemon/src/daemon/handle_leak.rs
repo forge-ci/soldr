@@ -2,36 +2,37 @@
 //!
 //! A leaked socket does no visible harm until the process reaches its
 //! open-file limit. Then unrelated work fails everywhere at once and nothing
-//! names the cause. So a leak is reported while it is still small: an ERROR on
-//! every sweep for as long as it lasts, and an exit once leaks hold a quarter
-//! of the limit, while there is still room to say why.
+//! names the cause. So a leak is reported while it is still small: in every
+//! `status`, as an ERROR every minute for as long as it lasts, and by an exit
+//! once leaks hold a quarter of the limit, while there is still room to say why.
 //!
-//! Two signals count, because one connection can leak at both ends:
-//! - The kernel says the peer closed the socket. This is not soldr's own
-//!   bookkeeping, which would share the bug it is meant to catch.
-//! - A daemon session waits for a request that never comes. The kernel cannot
-//!   see this one: a broker that leaks its side still holds the other end, so
-//!   the daemon's socket looks healthy.
+//! The readings and the verdict come from `kernal_api`. This module adds what
+//! only soldr knows: how much work is in progress, and which daemon sessions
+//! still wait for a request. The kernel cannot see those: a broker that leaks
+//! its side still holds the other end, so the daemon's socket looks healthy.
 //!
 //! `soldr broker leaks` reads the same suspects through [`report`] and decides
-//! for itself, so a CI job does not have to wait for the sweeps.
+//! for itself, so a CI job does not have to wait for the verdict.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::io::{self, Write as _};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
+
+use kernal_api::platform::process::resources::{
+    self, Activity, HandleLimit, PeerState, Reading, ResourceReport, ResourceSampler,
+    ResourceSnapshot, Verdict, WatchPolicy,
+};
 
 use crate::core::wire::proto::{WireHandleReport, WireHandleSuspect, WireSuspectKind};
 use crate::core::SoldrPaths;
-use crate::platform::process::open_files::{
-    hung_up_sockets, open_file_limits, open_handle_count, HungUpSocket,
-};
 use crate::platform::sync::Mutex;
 
-const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
-/// Sweeps in a row that must see a suspect before it counts as leaked. A busy
-/// owner can be slow to notice a close, so this allows two whole intervals.
-const SWEEPS_TO_LEAK: u32 = 3;
+const LOG_INTERVAL: Duration = Duration::from_secs(60);
+/// The longest known wait of a healthy owner is 105 s: the broker drains an
+/// old daemon (60 s), then starts a new one (45 s).
+const PERSIST_FOR: Duration = Duration::from_secs(120);
 /// Exit status of a process that leaked a quarter of its open-file limit, and
 /// of `soldr broker leaks` when it finds a leak.
 pub const HANDLE_LEAK_EXIT_CODE: i32 = 72;
@@ -39,12 +40,13 @@ const FATAL_LIMIT_DIVISOR: u64 = 4;
 /// Keeps a status reply small. Far above any count that still needs telling
 /// apart from a few handles that were just closing.
 const MAX_REPORTED_SUSPECTS: usize = 10_000;
+const NEXT_COMMAND: &str = "soldr broker leaks";
 
 /// Sessions that wait for a request. The broker has none, so its set is empty.
 static IDLE_SESSIONS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 static NEXT_IDLE_SESSION: AtomicU64 = AtomicU64::new(1);
-/// What the last sweep found, for `status`.
-static LEAKED: AtomicU32 = AtomicU32::new(0);
+/// The history that `status` is judged against, while a watchdog runs.
+static SAMPLER: Mutex<Option<Arc<ResourceSampler>>> = Mutex::new(None);
 
 /// Marks one daemon session as waiting for a request until it is dropped.
 ///
@@ -66,72 +68,71 @@ impl Drop for IdleSession {
     }
 }
 
-/// A handle that would be leaked if it stays like this.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Suspect {
-    HungUp(HungUpSocket),
-    IdleSession(u64),
+fn waiting_sessions() -> Vec<u64> {
+    IDLE_SESSIONS.lock().iter().copied().collect()
 }
 
-impl Suspect {
-    fn to_wire(self) -> WireHandleSuspect {
-        let (kind, slot, object) = match self {
-            Self::HungUp(socket) => (
-                WireSuspectKind::ClosedSocket,
-                u64::from(socket.descriptor.unsigned_abs()),
-                socket.inode,
-            ),
-            Self::IdleSession(id) => (WireSuspectKind::IdleSession, 0, id),
-        };
-        WireHandleSuspect {
-            kind: kind.into(),
-            slot,
-            object,
-        }
-    }
-}
-
-/// `None` where the host does not offer it.
-fn supported<T>(result: io::Result<T>) -> io::Result<Option<T>> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-/// Every suspect, and whether the host can report closed peers at all.
-fn suspects() -> io::Result<(Vec<Suspect>, bool)> {
-    let hung_up = supported(hung_up_sockets())?;
-    let sees_closed_peers = hung_up.is_some();
-    let idle = IDLE_SESSIONS.lock().clone();
-    let all = hung_up
+/// Everything that would be leaked if it stayed like this.
+fn suspects(snapshot: &ResourceSnapshot) -> Vec<WireHandleSuspect> {
+    let closed = snapshot.closed_peers.as_ref().value();
+    closed
         .into_iter()
         .flatten()
-        .map(Suspect::HungUp)
-        .chain(idle.into_iter().map(Suspect::IdleSession))
-        .collect();
-    Ok((all, sees_closed_peers))
+        // A peer that only stopped sending may still wait for its reply.
+        .filter(|socket| socket.state == PeerState::Closed)
+        .map(|socket| WireHandleSuspect {
+            kind: WireSuspectKind::ClosedSocket.into(),
+            slot: socket.handle,
+            object: socket.object,
+        })
+        .chain(waiting_sessions().into_iter().map(|id| WireHandleSuspect {
+            kind: WireSuspectKind::IdleSession.into(),
+            slot: 0,
+            object: id,
+        }))
+        .take(MAX_REPORTED_SUSPECTS)
+        .collect()
+}
+
+const fn leaked(report: &ResourceReport) -> u64 {
+    report.leaked_sockets + report.leaked_waiting_connections
+}
+
+const fn soft_limit(snapshot: &ResourceSnapshot) -> Option<u64> {
+    match snapshot.handle_limit {
+        Reading::Value(HandleLimit { soft, .. }) => soft,
+        Reading::Unsupported | Reading::Unavailable => None,
+    }
 }
 
 /// This process's handle use, for `status` and `soldr broker leaks`. Blocking:
 /// it looks at every open descriptor.
 pub fn report() -> WireHandleReport {
-    // A failed look is reported as "cannot tell", never as "no leaks".
-    let (suspects, sees_closed_peers) = suspects().unwrap_or_else(|error| {
-        log_error(&format!("handle leak check failed: {error}"));
-        (Vec::new(), false)
-    });
+    let sampler = SAMPLER.lock().clone();
+    let judged = match sampler {
+        Some(sampler) => sampler.report().map(|report| {
+            let text = Some(report.to_text());
+            let json = Some(report.to_json());
+            (leaked(&report), text, json, report.snapshot)
+        }),
+        None => resources::current().map(|snapshot| (0, None, None, snapshot)),
+    };
+    let (leaked, resources_text, resources_json, snapshot) = match judged {
+        Ok(judged) => judged,
+        Err(error) => {
+            // A failed look is reported as "cannot tell", never as "no leaks".
+            log_error(&format!("handle leak check failed: {error}"));
+            return WireHandleReport::default();
+        }
+    };
     WireHandleReport {
-        open: open_handle_count().ok(),
-        soft_limit: open_file_limits().ok().map(|(soft, _)| soft),
-        leaked: LEAKED.load(Ordering::Relaxed),
-        sees_closed_peers,
-        suspects: suspects
-            .into_iter()
-            .take(MAX_REPORTED_SUSPECTS)
-            .map(Suspect::to_wire)
-            .collect(),
+        open: snapshot.open_handles.value(),
+        soft_limit: soft_limit(&snapshot),
+        leaked: u32::try_from(leaked).unwrap_or(u32::MAX),
+        sees_closed_peers: matches!(snapshot.closed_peers, Reading::Value(_)),
+        suspects: suspects(&snapshot),
+        resources_text,
+        resources_json,
     }
 }
 
@@ -157,112 +158,129 @@ pub fn describe_suspects<'a>(suspects: impl IntoIterator<Item = &'a WireHandleSu
     format!("{} handles ({})", closed + idle + other, kinds.join(", "))
 }
 
-#[derive(Debug, Default)]
-struct LeakCheck {
-    /// How many sweeps in a row have seen each suspect.
-    seen: HashMap<Suspect, u32>,
+/// Whether leaks hold so much of the limit that the process must end. A host
+/// without a limit cannot run out.
+fn is_fatal(leaked: u64, soft_limit: Option<u64>) -> bool {
+    soft_limit.is_some_and(|limit| leaked >= (limit / FATAL_LIMIT_DIVISOR).max(1))
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Verdict {
-    Clean,
-    Leaking(usize),
-    Fatal(usize),
+struct Timing {
+    log_interval: Duration,
+    policy: WatchPolicy,
 }
 
-impl LeakCheck {
-    fn sweep(&mut self, suspects: Vec<Suspect>, soft_limit: Option<u64>) -> Verdict {
-        self.seen = suspects
-            .into_iter()
-            .map(|suspect| {
-                let sweeps = self.seen.get(&suspect).map_or(1, |sweeps| sweeps + 1);
-                (suspect, sweeps)
-            })
-            .collect();
-        let leaked = self.leaked().count();
-        if leaked == 0 {
-            Verdict::Clean
-        } else if soft_limit
-            .is_some_and(|limit| leaked as u64 >= (limit / FATAL_LIMIT_DIVISOR).max(1))
+impl Timing {
+    fn new() -> Self {
+        #[cfg(debug_assertions)]
+        if let Some(milliseconds) = crate::core::EnvKey::SoldrTestHandleLeakSweepMs
+            .var()
+            .ok()
+            .and_then(|value| value.parse().ok())
         {
-            Verdict::Fatal(leaked)
-        } else {
-            Verdict::Leaking(leaked)
+            return Self::quick(Duration::from_millis(milliseconds));
+        }
+        Self {
+            log_interval: LOG_INTERVAL,
+            policy: WatchPolicy {
+                persist_for: PERSIST_FOR,
+                ..WatchPolicy::new(NEXT_COMMAND)
+            },
         }
     }
 
-    fn leaked(&self) -> impl Iterator<Item = Suspect> + '_ {
-        self.seen
-            .iter()
-            .filter(|(_, sweeps)| **sweeps >= SWEEPS_TO_LEAK)
-            .map(|(suspect, _)| *suspect)
-    }
-
-    fn describe(&self) -> String {
-        describe_suspects(&self.leaked().map(Suspect::to_wire).collect::<Vec<_>>())
-    }
-}
-
-fn sweep_interval() -> Duration {
+    /// The same proportions at a speed that suits a test.
     #[cfg(debug_assertions)]
-    if let Some(milliseconds) = crate::core::EnvKey::SoldrTestHandleLeakSweepMs
-        .var()
-        .ok()
-        .and_then(|value| value.parse().ok())
-    {
-        return Duration::from_millis(milliseconds);
-    }
-    SWEEP_INTERVAL
-}
-
-/// Sweep until the returned future is dropped. `exit_journal` is the root whose
-/// lifecycle journal records a forced exit, so that the next client can name it.
-pub async fn run_watchdog(who: &'static str, exit_journal: Option<SoldrPaths>) {
-    sweep_every(who, sweep_interval(), exit_journal.as_ref()).await;
-}
-
-async fn sweep_every(who: &'static str, interval: Duration, exit_journal: Option<&SoldrPaths>) {
-    let mut check = LeakCheck::default();
-    loop {
-        kernal_api::rt::tokio::time::sleep(interval).await;
-        let sample = suspects().and_then(|(suspects, _)| {
-            let limits = supported(open_file_limits())?;
-            Ok((suspects, limits.map(|(soft, _)| soft)))
-        });
-        let (suspects, soft_limit) = match sample {
-            Ok(sample) => sample,
-            Err(error) => {
-                log_error(&format!("{who}: handle leak check failed: {error}"));
-                continue;
-            }
-        };
-        let verdict = check.sweep(suspects, soft_limit);
-        let limit = soft_limit.map_or_else(|| "none".to_owned(), |limit| limit.to_string());
-        let held_secs = (interval * (SWEEPS_TO_LEAK - 1)).as_secs();
-        match verdict {
-            Verdict::Clean => LEAKED.store(0, Ordering::Relaxed),
-            Verdict::Leaking(leaked) => {
-                LEAKED.store(u32::try_from(leaked).unwrap_or(u32::MAX), Ordering::Relaxed);
-                log_error(&format!(
-                    "{who}: HANDLE LEAK DETECTED!!! {} unused for {held_secs}s (limit {limit}); \
-                     this is a soldr bug",
-                    check.describe()
-                ));
-            }
-            Verdict::Fatal(_) => {
-                let detail = format!(
-                    "HANDLE LEAK DETECTED!!! Exiting: {} leaked, a quarter of the open-file limit \
-                     {limit}; this is a soldr bug",
-                    check.describe()
-                );
-                log_error(&format!("{who}: {detail}"));
-                if let Some(paths) = exit_journal {
-                    record_exit(paths, detail);
-                }
-                std::process::exit(HANDLE_LEAK_EXIT_CODE)
-            }
+    fn quick(sweep: Duration) -> Self {
+        Self {
+            log_interval: sweep,
+            policy: WatchPolicy {
+                interval: sweep,
+                persist_for: sweep * 2,
+                ..WatchPolicy::new(NEXT_COMMAND)
+            },
         }
     }
+}
+
+/// Makes `status` use this history until the watchdog's future is dropped.
+struct Installed;
+
+impl Installed {
+    fn new(sampler: &Arc<ResourceSampler>) -> Self {
+        *SAMPLER.lock() = Some(Arc::clone(sampler));
+        Self
+    }
+}
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        *SAMPLER.lock() = None;
+    }
+}
+
+/// Watch until the returned future is dropped. `active_work` counts what explains
+/// the open handles, and `work_name` says what that is. `exit_journal` is the root whose
+/// lifecycle journal records a forced exit, so that the next client can name it.
+pub async fn run_watchdog(
+    who: &'static str,
+    exit_journal: Option<SoldrPaths>,
+    work_name: &str,
+    active_work: impl Fn() -> u64 + Send + Sync + 'static,
+) {
+    let mut timing = Timing::new();
+    work_name.clone_into(&mut timing.policy.work_name);
+    watch(who, timing, exit_journal.as_ref(), active_work).await;
+}
+
+async fn watch(
+    who: &'static str,
+    timing: Timing,
+    exit_journal: Option<&SoldrPaths>,
+    active_work: impl Fn() -> u64 + Send + Sync + 'static,
+) {
+    let activity = move || Activity {
+        active_work: active_work(),
+        waiting_connections: waiting_sessions(),
+    };
+    let sampler = match ResourceSampler::start(timing.policy, activity) {
+        Ok(sampler) => Arc::new(sampler),
+        Err(error) => {
+            log_error(&format!("{who}: handle leak check cannot run: {error}"));
+            return;
+        }
+    };
+    let _installed = Installed::new(&sampler);
+    loop {
+        kernal_api::rt::tokio::time::sleep(timing.log_interval).await;
+        match sampler.report() {
+            Ok(report) => act_on(who, &report, exit_journal),
+            Err(error) => log_error(&format!("{who}: handle leak check failed: {error}")),
+        }
+    }
+}
+
+fn act_on(who: &str, report: &ResourceReport, exit_journal: Option<&SoldrPaths>) {
+    if report.verdict != Verdict::Leaking {
+        return;
+    }
+    let evidence = report.evidence.join("; ");
+    let limit = soft_limit(&report.snapshot);
+    if !is_fatal(leaked(report), limit) {
+        log_error(&format!(
+            "{who}: HANDLE LEAK DETECTED!!! {evidence}; this is a soldr bug"
+        ));
+        return;
+    }
+    let limit = limit.map_or_else(|| "none".to_owned(), |limit| limit.to_string());
+    let detail = format!(
+        "HANDLE LEAK DETECTED!!! Exiting: leaks hold a quarter of the open-file limit {limit}: \
+         {evidence}; this is a soldr bug"
+    );
+    log_error(&format!("{who}: {detail}"));
+    if let Some(paths) = exit_journal {
+        record_exit(paths, detail);
+    }
+    std::process::exit(HANDLE_LEAK_EXIT_CODE)
 }
 
 fn record_exit(paths: &SoldrPaths, detail: String) {

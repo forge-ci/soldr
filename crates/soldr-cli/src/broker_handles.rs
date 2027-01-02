@@ -43,12 +43,13 @@ fn extend_status_reply(
         let mut body: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(&reply.body)?;
         body.insert("handles".to_owned(), serde_json::to_value(handles)?);
+        body.insert("resources".to_owned(), resources_json(Some(handles)));
         reply.body = serde_json::Value::Object(body).to_string();
     } else {
         if !reply.body.ends_with('\n') {
             reply.body.push('\n');
         }
-        reply.body.push_str(&status_line(Some(handles)));
+        reply.body.push_str(&status_text(Some(handles)));
         reply.body.push('\n');
     }
     Ok(reply.encode_to_vec())
@@ -58,11 +59,15 @@ fn count(value: Option<u64>, absent: &str) -> String {
     value.map_or_else(|| absent.to_owned(), |value| value.to_string())
 }
 
-/// The one line that both `status` commands print.
-pub(crate) fn status_line(handles: Option<&WireHandleReport>) -> String {
+/// What both `status` commands print: the process's own verdict with its
+/// evidence, or one line when it has none to give.
+pub(crate) fn status_text(handles: Option<&WireHandleReport>) -> String {
     let Some(handles) = handles else {
         return "handles: unknown (this version does not report them)".to_owned();
     };
+    if let Some(text) = &handles.resources_text {
+        return text.clone();
+    }
     let leaks = if handles.leaked > 0 {
         format!("HANDLE LEAK DETECTED!!! {} leaked", handles.leaked)
     } else if handles.sees_closed_peers {
@@ -75,6 +80,14 @@ pub(crate) fn status_line(handles: Option<&WireHandleReport>) -> String {
         count(handles.open, "unknown"),
         count(handles.soft_limit, "none")
     )
+}
+
+/// The process's own report, or `null` when it has none.
+pub(crate) fn resources_json(handles: Option<&WireHandleReport>) -> serde_json::Value {
+    handles
+        .and_then(|handles| handles.resources_json.as_deref())
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default()
 }
 
 /// The same facts for `soldr daemon status --json`.

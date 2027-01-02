@@ -3,58 +3,27 @@ use crate::daemon::accept_retry::tests::in_own_process;
 use crate::platform::process::open_files::set_open_file_soft_limit;
 use kernal_api::ipc::raw::local_socket::tokio::{prelude::*, Listener, Stream};
 
-fn socket(descriptor: i32, inode: u64) -> Suspect {
-    Suspect::HungUp(HungUpSocket { descriptor, inode })
-}
-
-#[test]
-fn a_socket_is_leaked_only_when_three_sweeps_in_a_row_see_it() {
-    let mut check = LeakCheck::default();
-    assert_eq!(check.sweep(vec![socket(5, 1)], Some(1000)), Verdict::Clean);
-    // Same number, different socket: the first one was closed.
-    assert_eq!(check.sweep(vec![socket(5, 2)], Some(1000)), Verdict::Clean);
-    assert_eq!(check.sweep(vec![socket(5, 2)], Some(1000)), Verdict::Clean);
-    assert_eq!(
-        check.sweep(vec![socket(5, 2)], Some(1000)),
-        Verdict::Leaking(1)
-    );
-    // It is reported again for as long as it lasts.
-    assert_eq!(
-        check.sweep(vec![socket(5, 2)], Some(1000)),
-        Verdict::Leaking(1)
-    );
-    assert_eq!(check.sweep(Vec::new(), Some(1000)), Verdict::Clean);
-}
-
 #[test]
 fn leaks_holding_a_quarter_of_the_limit_are_fatal() {
-    let sockets = |count| (0..count).map(|n| socket(n, 7)).collect::<Vec<_>>();
-    let mut check = LeakCheck::default();
-    check.sweep(sockets(25), Some(100));
-    check.sweep(sockets(25), Some(100));
-    assert_eq!(check.sweep(sockets(24), Some(100)), Verdict::Leaking(24));
-    check.sweep(sockets(25), Some(100));
-    check.sweep(sockets(25), Some(100));
-    assert_eq!(check.sweep(sockets(25), Some(100)), Verdict::Fatal(25));
+    assert!(!is_fatal(24, Some(100)));
+    assert!(is_fatal(25, Some(100)));
+    assert!(!is_fatal(0, Some(100)));
+    assert!(!is_fatal(0, Some(0)));
     // A host without a limit cannot run out.
-    assert_eq!(check.sweep(sockets(25), None), Verdict::Leaking(25));
+    assert!(!is_fatal(1_000_000, None));
 }
 
 #[test]
 fn a_session_is_a_suspect_only_while_it_waits_for_a_request() {
-    let waiting = |id| {
-        suspects()
-            .expect("suspects")
-            .0
-            .contains(&Suspect::IdleSession(id))
-    };
     let session = IdleSession::begin();
-    let id = session.0;
-    assert!(waiting(id));
-    let wire = Suspect::IdleSession(id).to_wire();
-    assert!(report().suspects.contains(&wire));
+    let suspect = WireHandleSuspect {
+        kind: WireSuspectKind::IdleSession.into(),
+        slot: 0,
+        object: session.0,
+    };
+    assert!(report().suspects.contains(&suspect));
     drop(session);
-    assert!(!waiting(id));
+    assert!(!report().suspects.contains(&suspect));
 }
 
 /// Accept connections whose client has already gone, and keep them.
@@ -73,8 +42,8 @@ async fn leak(listener: &Listener, path: &std::path::Path, count: usize) -> Vec<
 /// Leak real sockets in a child process: it reports them, then exits.
 #[test]
 fn leaked_sockets_are_logged_repeatedly_then_exit_the_process() {
-    if hung_up_sockets().is_err() {
-        eprintln!("skipping: this host cannot report hung-up sockets");
+    if !report().sees_closed_peers {
+        eprintln!("skipping: this host cannot report sockets whose peer closed");
         return;
     }
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
@@ -85,7 +54,7 @@ fn leaked_sockets_are_logged_repeatedly_then_exit_the_process() {
         let stderr = String::from_utf8_lossy(&child.stderr);
         assert_eq!(child.exit_code, HANDLE_LEAK_EXIT_CODE, "{stderr}");
         let repeats = stderr
-            .matches("HANDLE LEAK DETECTED!!! 4 handles (4 sockets")
+            .matches("HANDLE LEAK DETECTED!!! 4 sockets whose peer closed")
             .count();
         assert!(repeats >= 2, "reported {repeats} times: {stderr}");
         assert!(
@@ -108,7 +77,12 @@ fn leaked_sockets_are_logged_repeatedly_then_exit_the_process() {
         let sweep_for = |limit| {
             kernal_api::rt::tokio::time::timeout(
                 limit,
-                sweep_every("test", Duration::from_millis(100), None),
+                watch(
+                    "test",
+                    Timing::quick(Duration::from_millis(100)),
+                    None,
+                    || 0,
+                ),
             )
         };
         let _few = leak(&listener, &path, 4).await;

@@ -41,7 +41,7 @@ pub fn cpu_ticks_for_pid(pid: u32) -> Option<u64> {
     })
 }
 
-fn memory_counters(pid: u32) -> Option<PROCESS_MEMORY_COUNTERS> {
+pub(super) fn memory_counters(pid: u32) -> Option<PROCESS_MEMORY_COUNTERS> {
     with_query_handle(pid, |handle| {
         let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
         // SAFETY: zeroed POD with `cb` set, as the API requires.

@@ -49,19 +49,7 @@ pub fn raise_open_file_limit() -> std::io::Result<(u64, u64)> {
     failure.map_or(Ok((soft, soft)), Err)
 }
 
-/// How many descriptors this process has open.
-pub fn open_handle_count() -> std::io::Result<u64> {
-    // The listing itself holds one.
-    Ok((std::fs::read_dir("/dev/fd")?.count() as u64).saturating_sub(1))
-}
-
 /// Another process's soft limit. This host does not report it.
 pub fn process_open_file_soft_limit(_pid: u32) -> Option<u64> {
     None
-}
-
-/// Unsupported on this host: leaked sockets are only detected on Linux.
-pub fn hung_up_sockets() -> std::io::Result<Vec<crate::platform::process::open_files::HungUpSocket>>
-{
-    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
