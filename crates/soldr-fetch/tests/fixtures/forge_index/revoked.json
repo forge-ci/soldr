@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "tool": "rustc-codegen-forge",
+  "serial": 0,
+  "expires": "2027-07-01T00:00:00Z",
+  "pins": [
+    {
+      "version": "v9.9.9",
+      "host": "x86_64-unknown-linux-gnu",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "archive": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "plugin": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "plugin_contract": 1
+    }
+  ]
+}

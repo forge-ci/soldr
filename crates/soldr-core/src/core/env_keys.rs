@@ -398,6 +398,7 @@ env_keys! {
     SoldrCiTestStage = "SOLDR_CI_TEST_STAGE": String, owned, internal, "Soldr configuration variable `SOLDR_CI_TEST_STAGE`.";
     SoldrCiTestTestMemoryCeilingMib = "SOLDR_CI_TEST_TEST_MEMORY_CEILING_MIB": Int, owned, public, "Soldr configuration variable `SOLDR_CI_TEST_TEST_MEMORY_CEILING_MIB`.";
     SoldrCodegenBackend = "SOLDR_CODEGEN_BACKEND": Enum, owned, public, "Rust codegen backend for Cargo builds (auto, forge or llvm).";
+    SoldrForgeIndex = "SOLDR_FORGE_INDEX": Path, owned, public, "Signed Forge pin index to use instead of the built-in pins: a path, or builtin.";
     SoldrCodegenIdentity = "SOLDR_CODEGEN_IDENTITY": String, owned, internal, "Content identity of the selected plugin backend; Cargo fingerprints it per code-generating unit through dep-info.";
     SoldrCodegenUnits = "SOLDR_CODEGEN_UNITS": Int, owned, public, "Soldr configuration variable `SOLDR_CODEGEN_UNITS`.";
     SoldrCommandOutputTimeoutSecs = "SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS`.";
