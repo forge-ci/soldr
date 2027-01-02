@@ -70,7 +70,7 @@ impl ResourceTrend {
             let oldest = samples.front()?;
             let history = now.at.saturating_duration_since(oldest.at);
             let rise = value(&now)? as f64 - value(oldest)? as f64;
-            (history >= MIN_RATE_HISTORY).then(|| rise * 3600.0 / history.as_secs_f64())
+            (history >= MIN_RATE_HISTORY).then_some(rise * 3600.0 / history.as_secs_f64())
         };
         Self {
             watched: now.at.saturating_duration_since(baseline.at),
