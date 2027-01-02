@@ -87,6 +87,13 @@ def test_required_skills_exist_and_cover_key_contracts() -> None:
             "release_plan.py",
             "macos_arm64_runner",
         ),
+        "soldr-dev-channel": (
+            "default-soldr-version.ts?ref=dev",
+            "channel=dev",
+            "update-dev-tag.yml",
+            "base_ref",
+            "dry_run=false",
+        ),
         "pr-wait-fast": (
             "--annotations",
             "check-runs/",

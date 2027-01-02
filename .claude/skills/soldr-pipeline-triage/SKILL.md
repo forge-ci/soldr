@@ -24,6 +24,9 @@ uv run --no-project python ci/pipeline_health.py --json
 | `1` | `DEGRADED` | Single merge-queue ejection, cancelled open-PR checks, or scheduled suite streak (`>= 3` daily / `>= 2` weekly) | Inspect degraded lane; file or update tracking issue before adding risk |
 | `2` | `RED_STOP_THE_LINE` | `main` CI red (`CB-1`), `>= 2` merge-queue ejections in 24h (`CB-2`), `Auto Release` red or duplicate open `release attempt` issues (`CB-3`) | **Stop the line.** Pause feature PRs and fix the red pipeline first |
 
+On `GREEN`, also check whether `setup-soldr@dev` is out of date and refresh it with
+the `soldr-dev-channel` skill.
+
 ### Signals (`CB-1`..`CB-5`)
 
 - **CB-1 (`main` CI):** latest completed `ci.yml` `push` run on `main`.
