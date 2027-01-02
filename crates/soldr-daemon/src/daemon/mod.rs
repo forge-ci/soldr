@@ -99,6 +99,7 @@ pub(crate) mod session_stream;
 pub mod shutdown_signal;
 /// soldr#4704 — strict ≤250 ms `SIGTERM` dirty-buffer flush to OS page cache.
 pub mod sigterm_flush;
+pub(crate) mod startup_dbs;
 /// soldr#4688 / soldr#5134 — compile-time daemon startup endpoint typestate.
 pub mod startup_typestate;
 /// soldr#4534 — coalescing background writer for `RecordTargetTouch` so

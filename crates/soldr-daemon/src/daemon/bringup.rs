@@ -42,7 +42,8 @@ pub mod phase {
     pub const ROUTE_CLAIM: &str = "route_claim";
     /// Spawning the SESSION and handoff endpoint servers.
     pub const ENDPOINT_SERVERS: &str = "endpoint_servers";
-    /// Opening the state store: target registry, daemon db, cook index.
+    /// Opening the state databases. Runs in the background, so it may be reported
+    /// at any point after [`ROUTE_CLAIM`], even after [`READY`] (soldr#6053).
     pub const STATE_STORE: &str = "state_store";
     /// Awaiting embedded zccache initialization.
     pub const COMPILE_SERVICE: &str = "compile_service";
@@ -99,6 +100,18 @@ impl BringupRecorder {
     /// would put records in the file out of the order they happened.
     pub fn attach_log(&mut self, log_dir: &std::path::Path) {
         self.log = open_append(&log_dir.join("daemon-bringup.jsonl"));
+    }
+
+    /// A recorder for one phase that runs beside the others from now on.
+    ///
+    /// It shares the log and the start time, but has its own phase clock.
+    pub fn for_background_phase(&self) -> Self {
+        Self {
+            started: self.started,
+            phase_started: Instant::now(),
+            log: self.log.as_ref().and_then(|log| log.try_clone().ok()),
+            pid: self.pid,
+        }
     }
 
     /// Record that `name` just finished, and start timing the next phase.
