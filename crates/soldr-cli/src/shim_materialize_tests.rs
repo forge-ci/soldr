@@ -748,3 +748,64 @@ mod place_file_order {
         }
     }
 }
+
+/// POSIX `rename` does nothing when both names are already one inode, which
+/// is what two publishers of the same source produce (soldr#5977).
+#[test]
+fn publishing_onto_the_same_inode_leaves_no_temp_name() {
+    struct Raced<'a>(&'a Path);
+    impl LinkOps for Raced<'_> {
+        fn hard_link(&self, source: &Path, tmp: &Path) -> std::io::Result<()> {
+            std::fs::hard_link(source, tmp)?;
+            std::fs::hard_link(source, self.0)
+        }
+        fn reflink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+        fn copy(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let source = fake_source(&tmp, b"soldr");
+    let shims = tmp.path().join("shims");
+    std::fs::create_dir_all(&shims).unwrap();
+    let target = shims.join("clang");
+
+    materialize_multicall_shim_with_ops(&Raced(&target), &source, &target).unwrap();
+
+    let left: Vec<_> = std::fs::read_dir(&shims)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left.len(), 2, "the shim and its memo only: {left:?}");
+    assert!(executable_matches(&target, &source).unwrap());
+}
+
+/// A publisher that died leaves its temp name; a live one still needs it.
+#[test]
+fn temp_names_of_dead_publishers_are_swept_after_the_grace_period() {
+    // Only Unix can tell how long a hard-linked name has existed.
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let target = tmp.path().join("clang");
+    // No process can have this pid.
+    let dead = tmp.path().join("clang.tmp.2147483646-1-0");
+    let live = tmp
+        .path()
+        .join(format!("clang.tmp.{}-1-0", std::process::id()));
+    let unparsed = tmp.path().join("clang.tmp.notes");
+    for path in [&dead, &live, &unparsed] {
+        std::fs::write(path, b"soldr").unwrap();
+    }
+    let now = std::time::SystemTime::now();
+
+    sweep_dead_temporaries(&target, now);
+    assert!(dead.exists(), "younger than the grace period");
+
+    sweep_dead_temporaries(&target, now + std::time::Duration::from_secs(2 * 60 * 60));
+    assert!(!dead.exists());
+    assert!(live.exists() && unparsed.exists());
+}
