@@ -682,7 +682,7 @@ fn install_local_driver(
         std::fs::copy(built_binary, tmp).map(|_| ())
     })?;
     if payload_destination != destination {
-        let script = local_driver_loader_wrapper_script(qualified_channel);
+        let script = crate::fetch::driver_loader_wrapper_script(qualified_channel);
         install_driver_file_atomically(driver_dir, &destination, |tmp| {
             std::fs::write(tmp, &script)
         })?;
@@ -742,39 +742,6 @@ pub(super) fn replace_installed_file(
         }
     }
     Ok(())
-}
-
-/// The Unix `dylint-driver` slot for a locally built driver: export the
-/// toolchain's shared-library directory for the loader, then exec the real
-/// binary. Byte-for-byte the same script `toolchain_packaged::
-/// driver_loader_wrapper_script` writes for the catalogue path (soldr#2634)
-/// — duplicated rather than shared because that function is private to the
-/// soldr-fetch crate.
-pub(super) fn local_driver_loader_wrapper_script(qualified_channel: &str) -> String {
-    format!(
-        r#"#!/bin/sh
-# soldr: loader-env wrapper for a locally built Dylint driver (soldr#2349,
-# mirroring soldr#2634's catalogue wrapper).
-dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-lib="${{RUSTUP_HOME:-$HOME/.rustup}}/toolchains/{qualified_channel}/lib"
-if [ -d "$lib" ]; then
-  if [ "$(uname)" = "Darwin" ]; then
-    DYLD_FALLBACK_LIBRARY_PATH="$lib${{DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}}"
-    export DYLD_FALLBACK_LIBRARY_PATH
-  else
-    # Nix keeps runtime closure libraries (such as libz) in a separate
-    # variable; retain it after rustc's libs, ahead of the caller's entries.
-    if [ -n "${{NIX_LD_LIBRARY_PATH:-}}" ]; then
-      LD_LIBRARY_PATH="$lib:$NIX_LD_LIBRARY_PATH${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"
-    else
-      LD_LIBRARY_PATH="$lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"
-    fi
-    export LD_LIBRARY_PATH
-  fi
-fi
-exec "$dir/dylint-driver-real" "$@"
-"#
-    )
 }
 
 /// Refuse, in milliseconds instead of after minutes of compiling, a source

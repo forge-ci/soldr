@@ -252,7 +252,7 @@ struct DriverFileStamp {
 
 /// Launcher + real binary pair for a provisioned Dylint driver (`ADV5-08`).
 ///
-/// On Unix, `dylint-driver` is a tiny `#!/bin/sh` loader wrapper that `exec`s
+/// On Unix, `dylint-driver` is a tiny shell loader wrapper that `exec`s
 /// sibling `dylint-driver-real`. Both files are hashed into `.probe-v1.json`
 /// so corruption or replacement of `dylint-driver-real` always invalidates the
 /// cached `-V` probe.
@@ -621,6 +621,7 @@ pub(crate) async fn ensure_prebuilt_driver_in(
     // a `rustup component add` of `rustc-dev` plus a full `rustc_private`
     // compile. So a timed-out probe is terminal, and the caller sees the
     // hung-probe diagnostic instead of waiting minutes for the same verdict.
+    crate::fetch::refresh_dylint_driver_wrappers(&root, &plan.channel)?;
     let (verdict, probe_error) = match probe_owned_driver(plan, paths) {
         Ok(_) => return Ok(()),
         Err(failure) => failure,
