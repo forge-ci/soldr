@@ -124,6 +124,7 @@ jobs:
       # limit actually applied.
       - name: Build soldr CLI (ci-release)
         working-directory: soldr
+        # soldr-lint-ci: allow canonical-cargo-invocation -- builds only the tool that runs cook
         run: soldr cargo build -p soldr-cli --profile ci-release
 
       # Pinned to the exact zccache crate version soldr embeds, never `main`

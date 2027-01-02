@@ -55,6 +55,7 @@ installer = _load("install_catalogued_tools")
 route = _load("forge_route")
 env_probe = _load("forge_env")
 verifier = _load("verify_owner_attestation")
+external = _load("owner_external_attestation")
 transfer = _load("forge_artifact_transfer")
 action_network = load_script_module(ACTION / "_network.py", "_network")
 s3 = load_script_module(ACTION / "s3_cache.py", "reads_s3_cache")
@@ -106,8 +107,9 @@ READS = [
         mode,
         f"{API}/pulls/12",
         _json({**EVENT["pull_request"], "number": 12, "state": "open"}),
-        lambda http: mode.lookup_current_pull_request(EVENT, REPO, "t", http=http)
-        is not None,
+        lambda http: (
+            mode.lookup_current_pull_request(EVENT, REPO, "t", http=http) is not None
+        ),
         True,
         False,
     ),
@@ -319,7 +321,7 @@ def test_the_mirror_probe_asks_once(result: Reply | Exception, healthy: bool) ->
 
 
 def _verifier_network(server: FaultServer) -> object:
-    return verifier.ApiNetwork(
+    return external.ApiNetwork(
         server.urlopen, sleep=lambda _seconds: None, monotonic=lambda: 0.0
     )
 
@@ -333,7 +335,7 @@ def _action_network(server: FaultServer) -> object:
 @pytest.mark.parametrize("fault", [Fault.RESET, Reply(http_status=502)])
 def test_isolated_verifier_retries_within_its_timeout(fault: Fault | Reply) -> None:
     with FaultServer({API: [fault, _json({"id": 1})]}) as server:
-        assert verifier.github_api_fetch(
+        assert external.github_api_fetch(
             API, "t", network=_verifier_network(server)
         ) == (200, {"id": 1})
 
@@ -355,7 +357,7 @@ def test_isolated_verifier_never_turns_no_answer_into_a_yes(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with FaultServer({API: [fault]}) as server:
-        assert verifier.github_api_fetch(
+        assert external.github_api_fetch(
             f"{API}?secret=1", "tok", network=_verifier_network(server)
         ) == (status, {})
     assert server.hits[API] == hits
@@ -383,10 +385,10 @@ def test_isolated_verifier_tries_a_bad_certificate_once(
         timeouts.append(timeout)
         raise urllib.error.URLError(error) if wrapped else error
 
-    network = verifier.ApiNetwork(
+    network = external.ApiNetwork(
         refuse, sleep=lambda _seconds: None, monotonic=lambda: 0.0
     )
-    assert verifier.github_api_fetch(API, "t", network=network) == (0, {})
+    assert external.github_api_fetch(API, "t", network=network) == (0, {})
     assert len(timeouts) == 1
     assert "failed: SSLCertVerificationError attempt=1/3" in capsys.readouterr().err
 

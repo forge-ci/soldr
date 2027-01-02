@@ -68,6 +68,7 @@ jobs:
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/soldr-2878-source-target
+        # soldr-lint-ci: allow canonical-cargo-invocation -- builds only the telemetry driver binary
         run: soldr cargo build -p soldr-cli --bin soldr
 
       - name: Stop setup-soldr builder cache before source telemetry

@@ -260,6 +260,7 @@ jobs:
         run: |
           set -euo pipefail
           soldr cook
+          # soldr-lint-ci: allow canonical-cargo-invocation -- measured baseline build shape
           soldr cargo build --package soldr-cli
 
       - name: Flush + shutdown baseline cache

@@ -73,11 +73,19 @@ from hosted_lint import (  # noqa: E402
     parse_github_event,
     parse_lane_selector,
 )
+from local_gate_notice import (  # noqa: E402  # pylint: disable=wrong-import-position
+    HostedAttestationNotice,
+    format_hosted_attestation_summary,
+    format_hosted_attestation_warning,
+    sanitize_hosted_attestation_detail,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
-__all__ = ["parse_lane_selector"]
+__all__ = [
+    "parse_lane_selector",
+]
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -710,26 +718,6 @@ _ACTIONABLE_DIAGNOSTIC_RE = re.compile(
     r"(?i)(?:^|\b)(?:error(?:\[[^\]]+\])?:|fail(?:ed)?:|traceback\b|"
     r"assertionerror\b|exception:|fatal:|panic(?:ked)?\b|violation\b)"
 )
-_ATTESTATION_REDACTED_RE = re.compile(
-    r"(?is)"
-    r"-----BEGIN [^-]+-----.*?-----END [^-]+-----"
-    r"|Ci-(?:Remote-)?Attestation:\s*[^\r\n]*"
-    r"|\{[^}\r\n]*(?:signature|stamp|evidence|attestations|parents|tree)[^}\r\n]*\}?"
-    r"|\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,})\b"
-    r"|\bauthorization\s*[:=]\s*(?:(?:Bearer|Basic|Token)\s+)?['\"]?[^\s,'\";}]{4,}['\"]?"
-    r"|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"
-    r"|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"
-    r"|\b(?:signature|sig|stamp|evidence|token|secret|password|"
-    r"private_key|api_key|access_key|id_token)\s*[:=]\s*['\"]?[^\s,'\";}]{4,}['\"]?"
-    r"|\b[0-9a-fA-F]{32,}\b"
-)
-_HOSTED_ATTESTATION_REASON_REL = (
-    Path("soldr-hosted-lint") / "owner-attestation-reason.txt"
-)
-_HOSTED_FALLBACK_DESC = (
-    "hosted soldr lint (ci.yml:lint -> ci/local_gate.py --lane lint)"
-)
-_REGENERATE_PROOF_CMD = "./push --prove-only (or ./push)"
 
 
 class LogPersistStatus(Enum):
@@ -752,14 +740,6 @@ class PersistedLog:
     error: str | None = None
 
 
-@dataclass(frozen=True)
-class HostedAttestationNotice:
-    revision: str
-    detail: str
-    fallback: str
-    regenerate_cmd: str
-
-
 async def _git_dir_async(root: Path = ROOT) -> Path | None:
     """The repository's real git directory, resolved by git itself.
 
@@ -769,13 +749,6 @@ async def _git_dir_async(root: Path = ROOT) -> Path | None:
     no existing directory -- not a repository, or git is absent.
     """
     return await AsyncGitClient(root).git_dir()
-
-
-async def _head_sha_async() -> str:
-    try:
-        return await AsyncGitClient(ROOT).rev_parse(Revision("HEAD"))
-    except AsyncGitError:
-        return ""
 
 
 async def _prepare_log_dir_detail_async(deps: LocalGateDeps) -> PreparedLogDir:
@@ -1284,13 +1257,17 @@ def _select_lane_checks(
             assert_never(selector)
 
 
-def sanitize_hosted_attestation_detail(raw: str, *, max_chars: int = 320) -> str:
-    """Remove raw receipts, signatures, and secrets from hosted fallback details."""
-    cleaned = _ATTESTATION_REDACTED_RE.sub("[redacted]", raw)
-    collapsed = " ".join(cleaned.split())
-    if len(collapsed) > max_chars:
-        return collapsed[:max_chars].rstrip() + "..."
-    return collapsed
+_HOSTED_ATTESTATION_REASON_REL = (
+    Path("soldr-hosted-lint") / "owner-attestation-reason.txt"
+)
+
+
+_HOSTED_FALLBACK_DESC = (
+    "hosted soldr lint (ci.yml:lint -> ci/local_gate.py --lane lint)"
+)
+
+
+_REGENERATE_PROOF_CMD = "./push --prove-only (or ./push)"
 
 
 def _read_hosted_attestation_reason() -> str:
@@ -1306,6 +1283,13 @@ def _read_hosted_attestation_reason() -> str:
     except OSError:
         return ""
     return ""
+
+
+async def _head_sha_async() -> str:
+    try:
+        return await AsyncGitClient(ROOT).rev_parse(Revision("HEAD"))
+    except AsyncGitError:
+        return ""
 
 
 async def build_hosted_attestation_notice_async(
@@ -1338,27 +1322,6 @@ def build_hosted_attestation_notice(
 ) -> HostedAttestationNotice:
     return asyncio.run(
         build_hosted_attestation_notice_async(revision=revision, detail=detail)
-    )
-
-
-def format_hosted_attestation_warning(notice: HostedAttestationNotice) -> str:
-    short_rev = notice.revision[:12] if notice.revision else "unknown"
-    return (
-        f"UNATTESTED: running hosted soldr lint — rev {short_rev}; "
-        f"{notice.detail}; fallback: {notice.fallback}; "
-        f"regenerate: {notice.regenerate_cmd}"
-    )
-
-
-def format_hosted_attestation_summary(notice: HostedAttestationNotice) -> str:
-    short_rev = notice.revision[:12] if notice.revision else "unknown"
-    return (
-        "### UNATTESTED: running hosted soldr lint\n\n"
-        f"- **Revision:** `{notice.revision}`\n"
-        f"- **Rejected receipts / reason:** {notice.detail}\n"
-        f"- **Selected fallback:** {notice.fallback}\n"
-        f"- **How to regenerate the exact proof:** run `{notice.regenerate_cmd}`"
-        f" on `{short_rev}` to attest and stamp the required lint gates locally.\n\n"
     )
 
 

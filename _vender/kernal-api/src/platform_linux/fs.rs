@@ -194,8 +194,9 @@ pub fn set_file_mtime(
 
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    // On our supported 64-bit targets `time_t` already is `i64`; the
-    // cast stays for portability to a target where it is narrower.
+    // On our supported 64-bit targets `tv_sec` already is `i64`; the cast
+    // stays for portability to a target where it is narrower. `as _` takes
+    // the field's type without naming `libc::time_t`, deprecated on musl.
     #[allow(clippy::unnecessary_cast)]
     let times = [
         libc::timespec {
@@ -203,7 +204,7 @@ pub fn set_file_mtime(
             tv_nsec: libc::UTIME_OMIT,
         },
         libc::timespec {
-            tv_sec: seconds_since_unix_epoch as libc::time_t,
+            tv_sec: seconds_since_unix_epoch as _,
             tv_nsec: nanoseconds as _,
         },
     ];

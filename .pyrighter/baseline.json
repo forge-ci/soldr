@@ -134,22 +134,6 @@
                     "endColumn": 68,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 17,
-                    "endColumn": 84,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 14,
-                    "endColumn": 78,
-                    "lineCount": 1
-                }
             }
         ],
         "./.github/actions/setup-soldr/ensure_soldr.py": [
@@ -172,14 +156,6 @@
             {
                 "code": "reportUntypedDeserializer",
                 "range": {
-                    "startColumn": 30,
-                    "endColumn": 49,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
                     "startColumn": 14,
                     "endColumn": 32,
                     "lineCount": 1
@@ -190,14 +166,6 @@
                 "range": {
                     "startColumn": 15,
                     "endColumn": 39,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 19,
-                    "endColumn": 72,
                     "lineCount": 1
                 }
             }
@@ -422,22 +390,6 @@
                 "range": {
                     "startColumn": 0,
                     "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 28,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSubprocessEncoding",
-                "range": {
-                    "startColumn": 19,
-                    "endColumn": 77,
                     "lineCount": 1
                 }
             },
@@ -758,16 +710,6 @@
                 }
             }
         ],
-        "./.github/scripts/assert_native_gnu_prepare.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./.github/scripts/audit_policy.py": [
             {
                 "code": "reportSysPathMutation",
@@ -789,14 +731,6 @@
             }
         ],
         "./.github/scripts/build_release_sdist.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 42,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportUntypedDeserializer",
                 "range": {
@@ -978,14 +912,6 @@
                 }
             },
             {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 33,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDeserializer",
                 "range": {
                     "startColumn": 22,
@@ -1048,14 +974,6 @@
         ],
         "./.github/scripts/cancel_superseded.py": [
             {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportEnumValueLeakage",
                 "range": {
                     "startColumn": 30,
@@ -1064,28 +982,10 @@
                 }
             },
             {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 24,
-                    "endColumn": 40,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportEnumValueLeakage",
                 "range": {
                     "startColumn": 45,
                     "endColumn": 57,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./.github/scripts/catalogue_http.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
                     "lineCount": 1
                 }
             }
@@ -1130,14 +1030,6 @@
                 "range": {
                     "startColumn": 26,
                     "endColumn": 70,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 30,
-                    "endColumn": 80,
                     "lineCount": 1
                 }
             },
@@ -1215,22 +1107,6 @@
                     "startColumn": 0,
                     "endColumn": 68,
                     "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 9,
-                    "lineCount": 7
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 22,
-                    "endColumn": 5,
-                    "lineCount": 10
                 }
             }
         ],
@@ -1606,16 +1482,6 @@
                 "range": {
                     "startColumn": 12,
                     "endColumn": 83,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./.github/scripts/check_nextest_bare_cargo.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
                     "lineCount": 1
                 }
             }
@@ -2224,25 +2090,7 @@
                 }
             }
         ],
-        "./.github/scripts/ci_artifact_archive.py": [
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 25,
-                    "endColumn": 38,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./.github/scripts/ci_candidate.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportDictRecord",
                 "range": {
@@ -2436,14 +2284,6 @@
                 }
             },
             {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 34,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDictAccess",
                 "range": {
                     "startColumn": 14,
@@ -2530,14 +2370,6 @@
                 "range": {
                     "startColumn": 29,
                     "endColumn": 49,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 37,
                     "lineCount": 1
                 }
             },
@@ -3120,14 +2952,6 @@
                 }
             },
             {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 29,
-                    "endColumn": 51,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDictAccess",
                 "range": {
                     "startColumn": 16,
@@ -3308,14 +3132,6 @@
         ],
         "./.github/scripts/ci_mode.py": [
             {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDictAccess",
                 "range": {
                     "startColumn": 13,
@@ -3344,54 +3160,6 @@
                 "range": {
                     "startColumn": 14,
                     "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 42,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 29,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 14,
-                    "endColumn": 29,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 17,
-                    "endColumn": 33,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 32,
-                    "endColumn": 45,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 58,
-                    "endColumn": 75,
                     "lineCount": 1
                 }
             },
@@ -3486,126 +3254,6 @@
             {
                 "code": "reportUntypedDeserializer",
                 "range": {
-                    "startColumn": 19,
-                    "endColumn": 38,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 30,
-                    "endColumn": 62,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 9,
-                    "endColumn": 34,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 32,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 25,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 27,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 32,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 19,
-                    "endColumn": 38,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 40,
-                    "endColumn": 72,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 27,
-                    "endColumn": 43,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 16,
-                    "endColumn": 40,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 21,
-                    "endColumn": 39,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 16,
-                    "endColumn": 34,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 19,
-                    "endColumn": 48,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 38,
-                    "endColumn": 55,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
                     "startColumn": 12,
                     "endColumn": 73,
                     "lineCount": 1
@@ -3632,14 +3280,6 @@
         ],
         "./.github/scripts/ci_plan.py": [
             {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 23,
-                    "endColumn": 78,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportSysPathMutation",
                 "range": {
                     "startColumn": 0,
@@ -3652,22 +3292,6 @@
                 "range": {
                     "startColumn": 0,
                     "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 41,
-                    "endColumn": 50,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 33,
                     "lineCount": 1
                 }
             },
@@ -3700,6 +3324,24 @@
                 "range": {
                     "startColumn": 19,
                     "endColumn": 69,
+                    "lineCount": 1
+                }
+            }
+        ],
+        "./.github/scripts/ci_plan_model.py": [
+            {
+                "code": "reportDictRecord",
+                "range": {
+                    "startColumn": 23,
+                    "endColumn": 78,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportDictRecord",
+                "range": {
+                    "startColumn": 41,
+                    "endColumn": 50,
                     "lineCount": 1
                 }
             }
@@ -3878,54 +3520,6 @@
             {
                 "code": "reportUntypedDictAccess",
                 "range": {
-                    "startColumn": 12,
-                    "endColumn": 31,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 29,
-                    "endColumn": 50,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 33,
-                    "endColumn": 58,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 12,
-                    "endColumn": 34,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 12,
-                    "endColumn": 36,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 12,
-                    "endColumn": 32,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
                     "startColumn": 19,
                     "endColumn": 38,
                     "lineCount": 1
@@ -3960,22 +3554,6 @@
                 "range": {
                     "startColumn": 58,
                     "endColumn": 79,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 31,
-                    "endColumn": 74,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 29,
-                    "endColumn": 72,
                     "lineCount": 1
                 }
             },
@@ -4131,14 +3709,6 @@
                     "startColumn": 18,
                     "endColumn": 72,
                     "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 5,
-                    "lineCount": 6
                 }
             }
         ],
@@ -4444,14 +4014,6 @@
             {
                 "code": "reportUntypedDeserializer",
                 "range": {
-                    "startColumn": 15,
-                    "endColumn": 34,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
                     "startColumn": 11,
                     "endColumn": 64,
                     "lineCount": 1
@@ -4492,14 +4054,6 @@
         ],
         "./.github/scripts/docker_linux_cross_smoke.py": [
             {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportSpaceJoinCliArgs",
                 "range": {
                     "startColumn": 15,
@@ -4514,14 +4068,6 @@
                 "range": {
                     "startColumn": 4,
                     "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 20,
-                    "endColumn": 52,
                     "lineCount": 1
                 }
             },
@@ -4566,14 +4112,6 @@
                     "endColumn": 35,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportSubprocessEncoding",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 9,
-                    "lineCount": 8
-                }
             }
         ],
         "./.github/scripts/dylint_cook_acceptance.py": [
@@ -4592,62 +4130,6 @@
                     "endColumn": 37,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportSubprocessEncoding",
-                "range": {
-                    "startColumn": 9,
-                    "endColumn": 5,
-                    "lineCount": 9
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 20,
-                    "endColumn": 36,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 19,
-                    "endColumn": 36,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 22,
-                    "endColumn": 42,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 32,
-                    "endColumn": 52,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 29,
-                    "endColumn": 46,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 31,
-                    "endColumn": 50,
-                    "lineCount": 1
-                }
             }
         ],
         "./.github/scripts/dylint_toolchain_channel.py": [
@@ -4664,16 +4146,6 @@
                 "range": {
                     "startColumn": 4,
                     "endColumn": 39,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./.github/scripts/ensure_linux_docker.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
                     "lineCount": 1
                 }
             }
@@ -4778,14 +4250,6 @@
                 "range": {
                     "startColumn": 30,
                     "endColumn": 47,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 19,
-                    "endColumn": 78,
                     "lineCount": 1
                 }
             }
@@ -4894,14 +4358,6 @@
                     "endColumn": 42,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportDataclassErasure",
-                "range": {
-                    "startColumn": 25,
-                    "endColumn": 39,
-                    "lineCount": 1
-                }
             }
         ],
         "./.github/scripts/forge_artifact_transfer.py": [
@@ -4910,14 +4366,6 @@
                 "range": {
                     "startColumn": 0,
                     "endColumn": 22,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
                     "lineCount": 1
                 }
             },
@@ -5122,14 +4570,6 @@
                 }
             },
             {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 41,
-                    "endColumn": 78,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDeserializer",
                 "range": {
                     "startColumn": 29,
@@ -5222,14 +4662,6 @@
         ],
         "./.github/scripts/forge_route.py": [
             {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDeserializer",
                 "range": {
                     "startColumn": 26,
@@ -5264,14 +4696,6 @@
             {
                 "code": "reportUntypedDeserializer",
                 "range": {
-                    "startColumn": 28,
-                    "endColumn": 47,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
                     "startColumn": 30,
                     "endColumn": 53,
                     "lineCount": 1
@@ -5288,33 +4712,7 @@
                 }
             }
         ],
-        "./.github/scripts/glibc_container_smoke.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 38,
-                    "endColumn": 55,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./.github/scripts/gnu_linux_toolchain_e2e.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportSpaceJoinCliArgs",
                 "range": {
@@ -5352,54 +4750,6 @@
                 "range": {
                     "startColumn": 15,
                     "endColumn": 29,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 33,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 32,
-                    "endColumn": 59,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 32,
-                    "endColumn": 49,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 33,
-                    "endColumn": 61,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 33,
-                    "endColumn": 49,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 33,
                     "lineCount": 1
                 }
             }
@@ -5607,22 +4957,6 @@
             }
         ],
         "./.github/scripts/measure_zccache_working_set.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 56,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportUntypedDeserializer",
                 "range": {
@@ -5968,16 +5302,6 @@
                 }
             }
         ],
-        "./.github/scripts/native_release_build.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 8,
-                    "endColumn": 35,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./.github/scripts/nextest_archive_bytes.py": [
             {
                 "code": "reportUntypedDeserializer",
@@ -6256,25 +5580,7 @@
                 }
             }
         ],
-        "./.github/scripts/package_release_archive.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 4,
-                    "endColumn": 35,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./.github/scripts/pep517_daemon_smoke.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportSpaceJoinCliArgs",
                 "range": {
@@ -6285,14 +5591,6 @@
             }
         ],
         "./.github/scripts/perf_cold_warm.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportDictRecord",
                 "range": {
@@ -6558,41 +5856,9 @@
                     "endColumn": 34,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 28,
-                    "endColumn": 71,
-                    "lineCount": 1
-                }
             }
         ],
         "./.github/scripts/reld_dogfood_proof.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 52,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 40,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportUntypedDictAccess",
                 "range": {
@@ -6647,14 +5913,6 @@
             }
         ],
         "./.github/scripts/release_completeness.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 4,
-                    "endColumn": 37,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportUntypedDeserializer",
                 "range": {
@@ -6856,14 +6114,6 @@
                 }
             },
             {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 26,
-                    "endColumn": 69,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportDataclassErasure",
                 "range": {
                     "startColumn": 24,
@@ -6942,14 +6192,6 @@
                 "range": {
                     "startColumn": 50,
                     "endColumn": 80,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 40,
-                    "endColumn": 51,
                     "lineCount": 1
                 }
             },
@@ -7138,38 +6380,6 @@
                     "endColumn": 39,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 38,
-                    "endColumn": 42,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 34,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 16,
-                    "endColumn": 32,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 62,
-                    "endColumn": 77,
-                    "lineCount": 1
-                }
             }
         ],
         "./.github/scripts/release_manifest.py": [
@@ -7256,14 +6466,6 @@
                 }
             },
             {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 33,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDeserializer",
                 "range": {
                     "startColumn": 19,
@@ -7281,22 +6483,6 @@
             }
         ],
         "./.github/scripts/release_promotion_gate.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 58,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportUntypedDictAccess",
                 "range": {
@@ -7444,22 +6630,6 @@
         ],
         "./.github/scripts/settings_audit.py": [
             {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 23,
-                    "endColumn": 66,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDeserializer",
                 "range": {
                     "startColumn": 25,
@@ -7474,22 +6644,6 @@
                 "range": {
                     "startColumn": 8,
                     "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 49,
-                    "endColumn": 64,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 27,
-                    "endColumn": 83,
                     "lineCount": 1
                 }
             },
@@ -7590,39 +6744,11 @@
                 }
             }
         ],
-        "./.github/scripts/sign_windows_release.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./.github/scripts/smoke_musl_binary.py": [
             {
                 "code": "reportSysPathMutation",
                 "range": {
                     "startColumn": 8,
-                    "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 45,
-                    "endColumn": 62,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./.github/scripts/smoke_musllinux_wheel.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 4,
                     "endColumn": 35,
                     "lineCount": 1
                 }
@@ -7636,54 +6762,14 @@
                     "endColumn": 35,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 39,
-                    "endColumn": 56,
-                    "lineCount": 1
-                }
             }
         ],
         "./.github/scripts/source_wheel_shim_smoke.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportSpaceJoinCliArgs",
                 "range": {
                     "startColumn": 15,
                     "endColumn": 29,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 38,
-                    "endColumn": 66,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 7,
-                    "endColumn": 36,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 26,
-                    "endColumn": 47,
                     "lineCount": 1
                 }
             },
@@ -7702,14 +6788,6 @@
                 "range": {
                     "startColumn": 8,
                     "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 29,
                     "lineCount": 1
                 }
             },
@@ -8196,14 +7274,6 @@
                     "endColumn": 81,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 5,
-                    "lineCount": 9
-                }
             }
         ],
         "./.github/scripts/toolchain_ensure_channel.py": [
@@ -8254,14 +7324,6 @@
                 "range": {
                     "startColumn": 5,
                     "endColumn": 15,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 18,
-                    "endColumn": 37,
                     "lineCount": 1
                 }
             },
@@ -8452,96 +7514,6 @@
                     "endColumn": 35,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 45,
-                    "endColumn": 49,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 17,
-                    "endColumn": 39,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 21,
-                    "endColumn": 43,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 8,
-                    "endColumn": 25,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 27,
-                    "endColumn": 44,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 21,
-                    "endColumn": 46,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 42,
-                    "endColumn": 46,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 5,
-                    "lineCount": 4
-                }
-            }
-        ],
-        "./.github/scripts/verify_glibc_baseline.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTupleRecord",
-                "range": {
-                    "startColumn": 38,
-                    "endColumn": 55,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTupleRecord",
-                "range": {
-                    "startColumn": 12,
-                    "endColumn": 24,
-                    "lineCount": 1
-                }
             }
         ],
         "./.github/scripts/verify_macos_min_version.py": [
@@ -8626,22 +7598,6 @@
                     "endColumn": 47,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 38,
-                    "endColumn": 53,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 27,
-                    "endColumn": 83,
-                    "lineCount": 1
-                }
             }
         ],
         "./.github/scripts/verify_pypi_wheels.py": [
@@ -8666,14 +7622,6 @@
                 "range": {
                     "startColumn": 50,
                     "endColumn": 71,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 18,
-                    "endColumn": 54,
                     "lineCount": 1
                 }
             }
@@ -8948,25 +7896,7 @@
                 }
             }
         ],
-        "./.github/scripts/verify_shared_source_driver.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 4,
-                    "endColumn": 40,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./.github/scripts/verify_static_link.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportTupleRecord",
                 "range": {
@@ -9006,14 +7936,6 @@
                 "range": {
                     "startColumn": 8,
                     "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 31,
-                    "endColumn": 50,
                     "lineCount": 1
                 }
             },
@@ -9076,22 +7998,6 @@
         ],
         "./.github/scripts/win_gnu_link_smoke.py": [
             {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 25,
-                    "endColumn": 38,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDeserializer",
                 "range": {
                     "startColumn": 25,
@@ -9122,14 +8028,6 @@
                 "range": {
                     "startColumn": 26,
                     "endColumn": 38,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 31,
-                    "endColumn": 35,
                     "lineCount": 1
                 }
             },
@@ -9222,24 +8120,6 @@
                 }
             }
         ],
-        "./.github/scripts/windows_msvc_cache_roundtrip.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 32,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./.github/scripts/workflow_gate_plan.py": [
             {
                 "code": "reportSysPathMutation",
@@ -9293,14 +8173,6 @@
             }
         ],
         "./bench/dylint_perf.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportSpaceJoinCliArgs",
                 "range": {
@@ -9474,22 +8346,6 @@
         ],
         "./bench/parent_cache_bench.py": [
             {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 56,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportDictRecord",
                 "range": {
                     "startColumn": 54,
@@ -9506,83 +8362,11 @@
                 }
             },
             {
-                "code": "reportSubprocessEncoding",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 5,
-                    "lineCount": 9
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 17,
-                    "endColumn": 42,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 22,
-                    "endColumn": 29,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 24,
-                    "endColumn": 32,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 23,
-                    "endColumn": 41,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 22,
-                    "endColumn": 36,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 25,
-                    "endColumn": 47,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 26,
-                    "endColumn": 45,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportDictRecord",
                 "range": {
                     "startColumn": 20,
                     "endColumn": 21,
                     "lineCount": 11
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 53,
-                    "endColumn": 70,
-                    "lineCount": 1
                 }
             }
         ],
@@ -9636,24 +8420,6 @@
                 "range": {
                     "startColumn": 44,
                     "endColumn": 56,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./bench/test_darwin_symbols.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 32,
                     "lineCount": 1
                 }
             }
@@ -9714,53 +8480,7 @@
                 }
             }
         ],
-        "./ci/_tools/async_git.py": [
-            {
-                "code": "reportEnumValueLeakage",
-                "range": {
-                    "startColumn": 52,
-                    "endColumn": 67,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./ci/_tools/async_github.py": [
-            {
-                "code": "reportEnumValueLeakage",
-                "range": {
-                    "startColumn": 51,
-                    "endColumn": 66,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./ci/alpine_musl_host_e2e.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 37,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./ci/assert_nextest_archive_cacheability.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportUntypedDictAccess",
                 "range": {
@@ -9952,46 +8672,6 @@
                     "endColumn": 63,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportTupleRecord",
-                "range": {
-                    "startColumn": 5,
-                    "endColumn": 77,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 17,
-                    "endColumn": 30,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 42,
-                    "endColumn": 61,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTupleRecord",
-                "range": {
-                    "startColumn": 8,
-                    "endColumn": 50,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDataclassErasure",
-                "range": {
-                    "startColumn": 39,
-                    "endColumn": 53,
-                    "lineCount": 1
-                }
             }
         ],
         "./ci/async_command_inventory.py": [
@@ -10037,14 +8717,6 @@
             }
         ],
         "./ci/bench_pep517.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportDictRecord",
                 "range": {
@@ -10163,14 +8835,6 @@
             }
         ],
         "./ci/check_zccache_feature_graph.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportUntypedDeserializer",
                 "range": {
@@ -11088,14 +9752,6 @@
         ],
         "./ci/cross_dylint.py": [
             {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 56,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDeserializer",
                 "range": {
                     "startColumn": 15,
@@ -11211,22 +9867,6 @@
             }
         ],
         "./ci/fleet_bench.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 4,
-                    "endColumn": 32,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 27,
-                    "endColumn": 41,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportDictRecord",
                 "range": {
@@ -11458,14 +10098,6 @@
                 }
             },
             {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 13,
-                    "endColumn": 31,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDictAccess",
                 "range": {
                     "startColumn": 13,
@@ -11486,22 +10118,6 @@
                 "range": {
                     "startColumn": 15,
                     "endColumn": 31,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 14,
-                    "endColumn": 42,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 32,
-                    "endColumn": 60,
                     "lineCount": 1
                 }
             }
@@ -11537,22 +10153,6 @@
                     "startColumn": 5,
                     "endColumn": 23,
                     "lineCount": 1
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 14,
-                    "endColumn": 5,
-                    "lineCount": 36
-                }
-            },
-            {
-                "code": "reportDictRecord",
-                "range": {
-                    "startColumn": 14,
-                    "endColumn": 5,
-                    "lineCount": 16
                 }
             }
         ],
@@ -11826,25 +10426,7 @@
                 }
             }
         ],
-        "./ci/reclaim_runner_disk.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./ci/reld_live_fetch_probe.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportUntypedDeserializer",
                 "range": {
@@ -11892,14 +10474,6 @@
                 "range": {
                     "startColumn": 8,
                     "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 31,
-                    "endColumn": 74,
                     "lineCount": 1
                 }
             },
@@ -12006,56 +10580,6 @@
                 "range": {
                     "startColumn": 30,
                     "endColumn": 51,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./ci/repair_rustlib.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 20,
-                    "endColumn": 53,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 20,
-                    "endColumn": 40,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 14,
-                    "endColumn": 34,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 8,
-                    "endColumn": 28,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 21,
-                    "endColumn": 52,
                     "lineCount": 1
                 }
             }
@@ -12284,22 +10808,6 @@
         ],
         "./ci/smoke_published_dylint.py": [
             {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 4,
-                    "endColumn": 36,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDeserializer",
                 "range": {
                     "startColumn": 18,
@@ -12370,38 +10878,6 @@
                     "endColumn": 63,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 18,
-                    "endColumn": 36,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 14,
-                    "endColumn": 42,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 30,
-                    "endColumn": 51,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 28,
-                    "endColumn": 49,
-                    "lineCount": 1
-                }
             }
         ],
         "./ci/smoke_release_artifacts.py": [
@@ -12442,40 +10918,6 @@
                 "range": {
                     "startColumn": 15,
                     "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 17,
-                    "endColumn": 82,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 32,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./ci/win_wheel_local.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 32,
                     "lineCount": 1
                 }
             }
@@ -12644,14 +11086,6 @@
         ],
         "./ci/wine_lane.py": [
             {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 56,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportUntypedDeserializer",
                 "range": {
                     "startColumn": 18,
@@ -12709,102 +11143,6 @@
             }
         ],
         "./ci/winvm_lane.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 56,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDeserializer",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 54,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 17,
-                    "endColumn": 28,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 21,
-                    "endColumn": 43,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 65,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 16,
-                    "endColumn": 38,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 12,
-                    "endColumn": 34,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 32,
-                    "endColumn": 52,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 59,
-                    "endColumn": 83,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportUntypedDictAccess",
-                "range": {
-                    "startColumn": 59,
-                    "endColumn": 72,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportUntypedDictAccess",
                 "range": {
@@ -13138,113 +11476,7 @@
                 }
             }
         ],
-        "./src/soldr/_async_process.py": [
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 61,
-                    "endColumn": 85,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 37,
-                    "endColumn": 59,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 57,
-                    "endColumn": 81,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 37,
-                    "endColumn": 59,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 76,
-                    "endColumn": 100,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 49,
-                    "endColumn": 71,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 49,
-                    "endColumn": 71,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 47,
-                    "endColumn": 69,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 47,
-                    "endColumn": 69,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 41,
-                    "endColumn": 63,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 58,
-                    "endColumn": 82,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 38,
-                    "endColumn": 60,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./src/soldr/_bundle_bins.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 56,
-                    "lineCount": 1
-                }
-            },
             {
                 "code": "reportDictRecord",
                 "range": {
@@ -13266,22 +11498,6 @@
                 "range": {
                     "startColumn": 15,
                     "endColumn": 34,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 16,
-                    "endColumn": 33,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 63,
-                    "endColumn": 80,
                     "lineCount": 1
                 }
             },
@@ -13508,6 +11724,24 @@
                 }
             }
         ],
+        "./tests/pipeline_health_helpers.py": [
+            {
+                "code": "reportSysPathMutation",
+                "range": {
+                    "startColumn": 4,
+                    "endColumn": 40,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportSpaceJoinCliArgs",
+                "range": {
+                    "startColumn": 17,
+                    "endColumn": 31,
+                    "lineCount": 1
+                }
+            }
+        ],
         "./tests/test_all_targets_soldr_bootstrap.py": [
             {
                 "code": "reportSubprocessEncoding",
@@ -13670,24 +11904,6 @@
                 "range": {
                     "startColumn": 4,
                     "endColumn": 40,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./tests/test_ci_artifact_archive.py": [
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 54,
-                    "endColumn": 78,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 81,
-                    "endColumn": 105,
                     "lineCount": 1
                 }
             }
@@ -13996,24 +12212,6 @@
                 }
             }
         ],
-        "./tests/test_pipeline_health.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 4,
-                    "endColumn": 40,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportSpaceJoinCliArgs",
-                "range": {
-                    "startColumn": 17,
-                    "endColumn": 31,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./tests/test_push_pipeline_guard.py": [
             {
                 "code": "reportSysPathMutation",
@@ -14170,42 +12368,6 @@
                 "range": {
                     "startColumn": 4,
                     "endColumn": 45,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./tests/test_settings_audit.py": [
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 22,
-                    "endColumn": 44,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 24,
-                    "endColumn": 46,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportTypeIgnoreComment",
-                "range": {
-                    "startColumn": 24,
-                    "endColumn": 46,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./tests/test_stage_release_binaries.py": [
-            {
-                "code": "reportSysPathMutation",
-                "range": {
-                    "startColumn": 0,
-                    "endColumn": 68,
                     "lineCount": 1
                 }
             }

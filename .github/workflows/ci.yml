@@ -206,12 +206,15 @@ jobs:
             .github/scripts/network_client.py
             .github/scripts/ci_path_policy.py
             .github/scripts/ci_plan.py
+            .github/scripts/ci_plan_model.py
             .github/scripts/verified_job_proofs.py
             .github/scripts/verify_owner_attestation.py
+            .github/scripts/owner_external_attestation.py
             ci/python_test_attestation.py
             ci/rust_attestation.py
             .github/scripts/prefetch_proof_blobs.py
             ci/local_gate.py
+            ci/local_gate_notice.py
             ci/hosted_lint.py
             src/soldr/__init__.py
             src/soldr/_env.py
@@ -241,8 +244,10 @@ jobs:
             .github/scripts/network_client.py
             .github/scripts/ci_path_policy.py
             .github/scripts/ci_plan.py
+            .github/scripts/ci_plan_model.py
             .github/scripts/verified_job_proofs.py
             .github/scripts/verify_owner_attestation.py
+            .github/scripts/owner_external_attestation.py
             ci/python_test_attestation.py
             ci/rust_attestation.py
             ci/_tools
@@ -2275,6 +2280,7 @@ jobs:
             .github/scripts/ci_summary.py
             .github/scripts/ci_summary_diagnostics.py
             .github/scripts/ci_plan.py
+            .github/scripts/ci_plan_model.py
             .github/scripts/ci_path_policy.py
             .github/scripts/ci_failure_reasons.py
             .github/scripts/ci_full_coverage.py

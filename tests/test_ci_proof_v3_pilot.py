@@ -128,6 +128,13 @@ def _load_verifier():
     )
 
 
+def _load_external():
+    return load_script_module(
+        ".github/scripts/owner_external_attestation.py",
+        "soldr_owner_external_attestation_v3",
+    )
+
+
 def test_ci_attestations_yml_parses_cleanly_for_both_v1_and_v3() -> None:
     attest = pytest.importorskip("ci_lint.attestations")
     gate_push = pytest.importorskip("ci_lint.gate_push_prooft")
@@ -583,6 +590,7 @@ def test_external_pr_forged_stamp_rejected_and_oidc_receipt_verified(
     proof_v3 = pytest.importorskip("ci_lint.proof_v3")
     pilot = _load_pilot(monkeypatch)
     verifier = _load_verifier()
+    external = _load_external()
     pilot_repo = _init_pilot_repo(tmp_path)
     repo, base = pilot_repo.root, pilot_repo.base
     now = int(time.time())
@@ -669,7 +677,8 @@ def test_external_pr_forged_stamp_rejected_and_oidc_receipt_verified(
 
     # RED: Tampered fork artifact claiming wrong head_tree MUST fail closed!
     tampered_failures = asyncio.run(
-        verifier.verify_external_pr(
+        external.verify_external_pr(
+            verifier,
             repo,
             "forge-ci/soldr",
             base,
@@ -678,7 +687,7 @@ def test_external_pr_forged_stamp_rejected_and_oidc_receipt_verified(
             fetch=fake_fetch,
             token="tok",
             bundle_sha256=BUNDLE_SHA,
-            claimed=verifier.ExternalReceiptClaim(head_tree="0" * 40),
+            claimed=external.ExternalReceiptClaim(head_tree="0" * 40),
             oidc_verifier=fake_oidc,
             now=now,
         )
@@ -687,7 +696,8 @@ def test_external_pr_forged_stamp_rejected_and_oidc_receipt_verified(
 
     # GREEN: Valid 2-stage OIDC receipt bound to API-derived head_tree verifies!
     ok_failures = asyncio.run(
-        verifier.verify_external_pr(
+        external.verify_external_pr(
+            verifier,
             repo,
             "forge-ci/soldr",
             base,
@@ -1232,9 +1242,9 @@ def test_exact_writer_queue_proofs_and_guard_coverage(
         monkeypatch.setattr(
             jobs,
             "_api",
-            lambda path, _: pulls
-            if path.startswith("commits/")
-            else {"workflow_runs": [run]},
+            lambda path, _: (
+                pulls if path.startswith("commits/") else {"workflow_runs": [run]}
+            ),
         )
 
         def pushed(reason="not-pull-request", protected=True):

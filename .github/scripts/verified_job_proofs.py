@@ -264,8 +264,8 @@ _MARKERS: Final = frozenset(
 
 
 def _api(path: str, token: str) -> object:
-    owner = importlib.import_module("verify_owner_attestation")
-    status, payload = owner.github_api_fetch(
+    external = importlib.import_module("owner_external_attestation")
+    status, payload = external.github_api_fetch(
         f"https://api.github.com/repos/{_SCOPE}/{path}", token
     )
     if status != 200:

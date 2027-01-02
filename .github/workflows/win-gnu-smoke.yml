@@ -124,6 +124,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # soldr-lint-ci: allow canonical-cargo-invocation -- builds only the soldr binary under smoke test
           soldr cargo build -p soldr-cli --bin soldr \
             --message-format=json-render-diagnostics | tee build-artifacts.json
 
