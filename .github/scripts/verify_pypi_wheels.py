@@ -551,6 +551,11 @@ def format_wait_report(outcome: WaitOutcome) -> str:
     return "\n".join(lines)
 
 
+# The publish-pypi job has 30 minutes for the upload and this check together.
+# The check must end first, so that it can say which files are missing.
+DEFAULT_TIMEOUT_SECONDS = 900.0
+
+
 class _CliArgs(NamedTuple):
     version: str
     max_attempts: int
@@ -581,7 +586,7 @@ def main(argv: list[str] | None = None, *, http: HttpClient = HTTP) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="release version, e.g. v0.9.1")
     parser.add_argument("--max-attempts", type=int, default=60)
-    parser.add_argument("--timeout-seconds", type=float, default=1800.0)
+    parser.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument("--poll-seconds", type=float, default=15.0)
     args = _parse_cli_args(parser, argv)
 

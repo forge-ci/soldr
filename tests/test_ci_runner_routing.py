@@ -91,7 +91,6 @@ EXPECTED = {
         "post_publish_gate": QUICK,
         "dev_gate": QUICK,
         "dev_build": ROUTED,
-        "dev_publish": ROUTED,
     },
     "release-watchdog.yml": {
         "watchdog": QUICK,
@@ -155,6 +154,10 @@ HOSTED_LINUX_EXCEPTIONS = {
         "auto-release.yml",
         "publish-pypi",
     ): "soldr#6043: the forge uplink sent 483 MB in 20 min (run 53239545176)",
+    (
+        "auto-release.yml",
+        "dev_publish",
+    ): "soldr#6043: two uploads timed out over the forge uplink (run 52736518443)",
     (
         "ci.yml",
         "pr-attest",
