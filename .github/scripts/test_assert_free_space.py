@@ -2,7 +2,6 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from _script_loader import load_sibling_script
 
@@ -137,8 +136,9 @@ class EvaluateTests(unittest.TestCase):
             raise OSError("device disappeared")
 
         with tempfile.TemporaryDirectory() as raw:
-            with mock.patch.object(assert_free_space.shutil, "disk_usage", unreadable):
-                verdict = assert_free_space.evaluate(Path(raw), floor_bytes=1)
+            verdict = assert_free_space.evaluate(
+                Path(raw), floor_bytes=1, measure_volume=unreadable
+            )
         self.assertFalse(verdict.ok)
         self.assertIn("unreadable volume is treated as a failure", verdict.message)
 
@@ -178,31 +178,25 @@ class MainTests(unittest.TestCase):
                 used=int(0.86 * GIB),
                 free=int(13.12 * GIB),
             )
-            with (
-                mock.patch.object(
-                    assert_free_space.shutil, "disk_usage", return_value=fake_usage
+            self.assertEqual(
+                assert_free_space.main(
+                    [
+                        "--label",
+                        "pre-extract",
+                        "--path",
+                        str(root / "nextest-archive"),
+                        "--archive",
+                        str(archive),
+                        "--reserve-gib",
+                        "10",
+                        "--archive-multiple",
+                        "12",
+                    ],
+                    measure_archive=lambda _archive: 258_058_013,
+                    measure_volume=lambda _path: fake_usage,
                 ),
-                mock.patch.object(
-                    assert_free_space, "archive_size", return_value=258_058_013
-                ),
-            ):
-                self.assertEqual(
-                    assert_free_space.main(
-                        [
-                            "--label",
-                            "pre-extract",
-                            "--path",
-                            str(root / "nextest-archive"),
-                            "--archive",
-                            str(archive),
-                            "--reserve-gib",
-                            "10",
-                            "--archive-multiple",
-                            "12",
-                        ]
-                    ),
-                    0,
-                )
+                0,
+            )
 
 
 if __name__ == "__main__":

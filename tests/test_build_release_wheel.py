@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Mapping
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 from conftest import fake_tool_transport, maturin_release_build_command
@@ -191,20 +191,22 @@ def test_hook_source_builds_downstream_then_runs_it_with_target_env(
             tool,
             lambda plan: fake_run(list(plan.argv), plan.policy.base_env),
         )
-    monkeypatch.setattr(
-        wheel, "resolve_soldr_driver", lambda _env: Path("release-driver")
-    )
-    monkeypatch.setattr(
-        wheel,
-        "resolve_toolchain_rustc_async",
-        AsyncMock(return_value=Path("toolchain/bin/rustc")),
-    )
+
+    async def fake_rustc(
+        _driver: Path, _env: Mapping[str, str], *, transport: object = None
+    ) -> Path:
+        return Path("toolchain/bin/rustc")
+
     asyncio.run(
         wheel.run_hook(
             target="x86_64-pc-windows-msvc",
             hook="python -m build --wheel",
             base_env={"PATH": "/managed"},
             probe_transport=fake_probe,
+            deps=wheel.HookDeps(
+                soldr_driver=lambda _env: Path("release-driver"),
+                toolchain_rustc=fake_rustc,
+            ),
         )
     )
 

@@ -381,9 +381,8 @@ def test_main_creates_cache_layout_and_outputs(tmp_path: Path, monkeypatch) -> N
     monkeypatch.setenv("GITHUB_ENV", str(github_env))
     monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
     monkeypatch.setenv("GITHUB_PATH", str(github_path))
-    monkeypatch.setattr(module, "resolve_latest_soldr_release", lambda _repo: "")
 
-    module.main()
+    module.main(resolve_latest=lambda _repo: "")
 
     cache_root = runner_temp / "setup-soldr"
     assert cache_root.is_dir()
@@ -467,9 +466,8 @@ def _run_main_without_target_cache_inputs(
     monkeypatch.setenv("GITHUB_ENV", str(github_env))
     monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
     monkeypatch.setenv("GITHUB_PATH", str(github_path))
-    monkeypatch.setattr(module, "resolve_latest_soldr_release", lambda _repo: "")
 
-    module.main()
+    module.main(resolve_latest=lambda _repo: "")
     return _MainRun(
         outputs=github_output.read_text(encoding="utf-8"),
         env_text=github_env.read_text(encoding="utf-8"),
@@ -596,15 +594,13 @@ def test_latest_version_cache_key_changes_when_release_changes(
     run_dir_a = tmp_path / "run-a"
     run_dir_a.mkdir()
     output_a = _setup_main_env(run_dir_a, monkeypatch).github_output
-    monkeypatch.setattr(module, "resolve_latest_soldr_release", fake_resolver_0)
-    module.main()
+    module.main(resolve_latest=fake_resolver_0)
     outputs_a = _collect_outputs(output_a)
 
     run_dir_b = tmp_path / "run-b"
     run_dir_b.mkdir()
     output_b = _setup_main_env(run_dir_b, monkeypatch).github_output
-    monkeypatch.setattr(module, "resolve_latest_soldr_release", lambda _repo: "0.7.12")
-    module.main()
+    module.main(resolve_latest=lambda _repo: "0.7.12")
     outputs_b = _collect_outputs(output_b)
 
     assert outputs_a.value("cache_key") != outputs_b.value("cache_key")
@@ -625,15 +621,13 @@ def test_latest_version_cache_key_falls_back_to_literal_when_resolution_fails(
     run_dir_a = tmp_path / "run-a"
     run_dir_a.mkdir()
     output_a = _setup_main_env(run_dir_a, monkeypatch).github_output
-    monkeypatch.setattr(module, "resolve_latest_soldr_release", lambda _repo: "")
-    module.main()
+    module.main(resolve_latest=lambda _repo: "")
     outputs_a = _collect_outputs(output_a)
 
     run_dir_b = tmp_path / "run-b"
     run_dir_b.mkdir()
     output_b = _setup_main_env(run_dir_b, monkeypatch).github_output
-    monkeypatch.setattr(module, "resolve_latest_soldr_release", lambda _repo: "")
-    module.main()
+    module.main(resolve_latest=lambda _repo: "")
     outputs_b = _collect_outputs(output_b)
 
     assert outputs_a.value("cache_key") == outputs_b.value("cache_key")
@@ -655,8 +649,7 @@ def test_pinned_version_input_skips_latest_resolution(
     github_output = _setup_main_env(
         tmp_path, monkeypatch, version="0.7.10"
     ).github_output
-    monkeypatch.setattr(module, "resolve_latest_soldr_release", _should_not_call)
-    module.main()
+    module.main(resolve_latest=_should_not_call)
 
     outputs = _collect_outputs(github_output)
     assert calls["count"] == 0
@@ -673,8 +666,7 @@ def test_native_cache_default_on_writes_no_env(tmp_path: Path, monkeypatch) -> N
     module = _load_module()
     paths = _setup_main_env(tmp_path, monkeypatch)
     github_env, github_output = paths.github_env, paths.github_output
-    monkeypatch.setattr(module, "resolve_latest_soldr_release", lambda _repo: "")
-    module.main()
+    module.main(resolve_latest=lambda _repo: "")
 
     env_text = github_env.read_text(encoding="utf-8")
     assert "SOLDR_NATIVE_CACHE" not in env_text
@@ -694,8 +686,7 @@ def test_native_cache_explicit_false_writes_opt_out(
     paths = _setup_main_env(tmp_path, monkeypatch)
     github_env, github_output = paths.github_env, paths.github_output
     monkeypatch.setenv("INPUT_NATIVE_CACHE", "false")
-    monkeypatch.setattr(module, "resolve_latest_soldr_release", lambda _repo: "")
-    module.main()
+    module.main(resolve_latest=lambda _repo: "")
 
     env_text = github_env.read_text(encoding="utf-8")
     assert "SOLDR_NATIVE_CACHE=0\n" in env_text
@@ -711,8 +702,7 @@ def test_native_cache_explicit_true_does_not_write_env(
     paths = _setup_main_env(tmp_path, monkeypatch)
     github_env, github_output = paths.github_env, paths.github_output
     monkeypatch.setenv("INPUT_NATIVE_CACHE", "true")
-    monkeypatch.setattr(module, "resolve_latest_soldr_release", lambda _repo: "")
-    module.main()
+    module.main(resolve_latest=lambda _repo: "")
 
     env_text = github_env.read_text(encoding="utf-8")
     assert "SOLDR_NATIVE_CACHE" not in env_text
@@ -729,10 +719,8 @@ def test_native_cache_invalid_value_rejected(tmp_path: Path, monkeypatch) -> Non
     module = _load_module()
     _setup_main_env(tmp_path, monkeypatch)
     monkeypatch.setenv("INPUT_NATIVE_CACHE", "maybe")
-    monkeypatch.setattr(module, "resolve_latest_soldr_release", lambda _repo: "")
-
     with pytest.raises(RuntimeError, match="invalid native-cache value"):
-        module.main()
+        module.main(resolve_latest=lambda _repo: "")
 
 
 def test_normalize_bool_input_accepts_canonical_spellings() -> None:

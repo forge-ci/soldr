@@ -118,16 +118,9 @@ def test_headroom_check_passes_and_fails_with_prune_hint() -> None:
 
 
 def test_cli_min_headroom_bytes_mode_works_without_local_dist(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, capsys
 ) -> None:
     missing_dist = tmp_path / "does-not-exist"
-    monkeypatch.setattr(
-        PRE,
-        "fetch_project",
-        lambda _project: {
-            "releases": {"0.9.69": [{"filename": "old.whl", "size": 9_400 * MB}]}
-        },
-    )
     rc_ok = PRE.main(
         [
             "--dist",
@@ -136,18 +129,14 @@ def test_cli_min_headroom_bytes_mode_works_without_local_dist(
             "soldr",
             "--min-headroom-bytes",
             str(300 * MB),
-        ]
+        ],
+        fetch=lambda _project: {
+            "releases": {"0.9.69": [{"filename": "old.whl", "size": 9_400 * MB}]}
+        },
     )
     assert rc_ok == 0
     assert "PyPI headroom ok" in capsys.readouterr().out
 
-    monkeypatch.setattr(
-        PRE,
-        "fetch_project",
-        lambda _project: {
-            "releases": {"0.9.69": [{"filename": "old.whl", "size": 9_850 * MB}]}
-        },
-    )
     rc_fail = PRE.main(
         [
             "--dist",
@@ -156,7 +145,10 @@ def test_cli_min_headroom_bytes_mode_works_without_local_dist(
             "soldr",
             "--min-headroom-bytes",
             str(300 * MB),
-        ]
+        ],
+        fetch=lambda _project: {
+            "releases": {"0.9.69": [{"filename": "old.whl", "size": 9_850 * MB}]}
+        },
     )
     assert rc_fail == 1
     err = capsys.readouterr().err

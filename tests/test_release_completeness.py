@@ -202,7 +202,7 @@ def test_a_crate_without_publish_false_joins_the_gate(tmp_path: Path) -> None:
 
 
 def test_mixed_four_surface_failure_reports_all_four_in_one_red_report(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """soldr#5458: GitHub timeout + missing PyPI sdist + missing npm + crates.io outage."""
     tag = "v0.9.99"
@@ -218,13 +218,10 @@ def test_mixed_four_surface_failure_reports_all_four_in_one_red_report(
         npm=["0.9.98"],
         crates={"soldr-core": Reply(http_status=503)},
     )
-    monkeypatch.setattr(
-        release_completeness,
-        "publishable_crates",
-        lambda: ["soldr-core"],
-    )
 
-    rc = release_completeness.main(["--version", tag], http=client)
+    rc = release_completeness.main(
+        ["--version", tag], http=client, publishable=lambda: ["soldr-core"]
+    )
     assert rc == 1
     stderr = capsys.readouterr().err
     # All four surfaces must appear in one single red report.
@@ -246,7 +243,7 @@ def test_mixed_four_surface_failure_reports_all_four_in_one_red_report(
 
 
 def test_crates_io_exception_does_not_suppress_earlier_surface_gaps(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     tag = "v0.9.99"
     surface = full_surface(tag)
@@ -257,13 +254,10 @@ def test_crates_io_exception_does_not_suppress_earlier_surface_gaps(
         npm=[],
         crates={"soldr-core": socket.gaierror("DNS lookup failed")},
     )
-    monkeypatch.setattr(
-        release_completeness,
-        "publishable_crates",
-        lambda: ["soldr-core"],
-    )
 
-    rc = release_completeness.main(["--version", tag], http=client)
+    rc = release_completeness.main(
+        ["--version", tag], http=client, publishable=lambda: ["soldr-core"]
+    )
     assert rc == 1
     stderr = capsys.readouterr().err
     assert f"github-release missing asset: {surface.github[0]}" in stderr
@@ -335,17 +329,15 @@ def test_registry_outages_and_malformed_json_are_unverifiable_not_missing() -> N
     assert pypi_partial.gaps == (f"pypi missing file: {expected_pypi[0]}",)
 
 
-def test_complete_all_surfaces_returns_zero(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_complete_all_surfaces_returns_zero(capsys: pytest.CaptureFixture[str]) -> None:
     tag = "v0.9.99"
     surface = full_surface(tag)
     client = registry_client(
         tag, github=surface.github, pypi=surface.pypi, npm=surface.npm
     )
-    monkeypatch.setattr(release_completeness, "publishable_crates", lambda: [])
-
-    rc = release_completeness.main(["--version", tag], http=client)
+    rc = release_completeness.main(
+        ["--version", tag], http=client, publishable=lambda: []
+    )
     assert rc == 0
     stdout = capsys.readouterr().out
     assert f"release {tag} complete" in stdout

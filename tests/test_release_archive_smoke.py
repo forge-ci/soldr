@@ -6,11 +6,15 @@ release, and it encodes two shipped regressions. Neither was testable.
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from conftest import load_script_module
+
+if TYPE_CHECKING:
+    # Static names for annotations only; the runtime copy is `smoke` below.
+    import release_archive_smoke as smoke_types
 
 REPO_ROOT = Path(__file__).parents[1]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
@@ -164,15 +168,13 @@ class TestInvocationDefaults:
         assert smoke.driver_path("Windows", tmp_path) == tmp_path / "soldr.exe"
         assert smoke.driver_path("Linux", tmp_path) == tmp_path / "soldr"
 
-    def test_main_derives_missing_driver_and_archive(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        captured: list[argparse.Namespace] = []
-        monkeypatch.setattr(smoke, "smoke", captured.append)
+    def test_main_derives_missing_driver_and_archive(self, tmp_path: Path) -> None:
+        captured: list[smoke_types._CliArgs] = []
 
         assert (
             smoke.main(
-                [
+                run_smoke=captured.append,
+                argv=[
                     "--version",
                     "v0.9.2",
                     "--target",
@@ -185,7 +187,7 @@ class TestInvocationDefaults:
                     str(tmp_path / "dist"),
                     "--driver-dir",
                     str(tmp_path / "release"),
-                ]
+                ],
             )
             == 0
         )

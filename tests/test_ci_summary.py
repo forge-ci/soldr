@@ -1,17 +1,24 @@
 """Always-running, fail-closed merge summary (setup-soldr#523)."""
 
 import json
+import sys
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
 import yaml
-from conftest import load_script_module
 from network_faults import Reply, canned_client
 
 from soldr._env import EnvKey
 
+_SCRIPTS = Path(__file__).resolve().parents[1] / ".github" / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))  # pyright: ignore[reportSysPathMutation]
+
+import ci_summary as SUMMARY  # noqa: E402
+
 ROOT = Path(__file__).parents[1]
-SUMMARY = load_script_module(ROOT / ".github/scripts/ci_summary.py", "ci_summary")
 SHA = "a" * 40
 
 # Clear ambient GitHub Actions runner env before every test so live runner vars
@@ -381,12 +388,54 @@ def test_build_only_target_cannot_pass_summary():
     ) == ["board: no full-CI execution job"]
 
 
-def cli_environment(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        SUMMARY,
-        "list_run_attempt_jobs",
-        lambda *_: [{"name": "Lint", "status": "completed", "conclusion": "success"}],
-    )
+def runtime(**fakes: object):
+    """The production runtime with the named fields replaced by typed fakes."""
+    return replace(SUMMARY.SummaryRuntime(), **fakes)
+
+
+# Real cancel and replacement lookups are never reached by these helpers: a test
+# that expects one must pass its own fake, so an unexpected call fails loudly.
+def _must_not_cancel(
+    repository: str, run_id: str, token: str, /, *, runtime: SUMMARY.SummaryRuntime
+) -> None:
+    pytest.fail("a test reached the real force-cancel call")
+
+
+def _must_not_look_up_replacement(
+    repository: str,
+    run_id: str,
+    token: str,
+    /,
+    *,
+    event_name: str,
+    head_sha: str,
+    deadline: float | None,
+    runtime: SUMMARY.SummaryRuntime,
+) -> str:
+    pytest.fail("a test reached the real replacement lookup")
+
+
+def _completed_lint(*_args: str, runtime: SUMMARY.SummaryRuntime) -> list[object]:
+    return [{"name": "Lint", "status": "completed", "conclusion": "success"}]
+
+
+def _replacement(
+    url: str,
+    *_args: str,
+    event_name: str,
+    head_sha: str,
+    deadline: float | None,
+    runtime: SUMMARY.SummaryRuntime,
+) -> str:
+    return url
+
+
+def cli_environment(tmp_path, monkeypatch, **fakes: object):
+    """Write the CLI inputs and env; return (report path, argv, runtime)."""
+    fakes.setdefault("list_attempt_jobs", _completed_lint)
+    fakes.setdefault("force_cancel", _must_not_cancel)
+    # No GITHUB_TOKEN here, so the real lookup returns "" without a call.
+    fakes.setdefault("lookup_replacement", partial(_replacement, ""))
     adapter_path = tmp_path / "adapter.json"
     manifest_path = tmp_path / "full.json"
     report_path = tmp_path / "summary.json"
@@ -402,24 +451,20 @@ def cli_environment(tmp_path, monkeypatch):
         "SELECTED_SHA": "b" * 40,
     }.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "ci_summary.py",
-            "--adapter",
-            str(adapter_path),
-            "--full-contract",
-            str(manifest_path),
-            "--report",
-            str(report_path),
-        ],
-    )
-    return report_path
+    argv = [
+        "--adapter",
+        str(adapter_path),
+        "--full-contract",
+        str(manifest_path),
+        "--report",
+        str(report_path),
+    ]
+    return report_path, argv, runtime(**fakes)
 
 
 def test_cli_failure_report_preserves_candidate_identity(tmp_path, monkeypatch):
-    report_path = cli_environment(tmp_path, monkeypatch)
-    assert SUMMARY.main() == 1
+    report_path, argv, rt = cli_environment(tmp_path, monkeypatch)
+    assert SUMMARY.main(argv, runtime=rt) == 1
     report = json.loads(report_path.read_text())
     assert report["schema"] == "fleet-ci-summary/v1"
     assert report["expected_sha"] == SHA
@@ -433,7 +478,6 @@ def test_cli_failure_report_preserves_candidate_identity(tmp_path, monkeypatch):
 def test_rerun_summary_rechecks_permission_instead_of_cached_write(
     tmp_path, monkeypatch, permission, exit_code
 ):
-    report_path = cli_environment(tmp_path, monkeypatch)
     event_path = tmp_path / "event.json"
     event = {
         "pull_request": {
@@ -443,23 +487,25 @@ def test_rerun_summary_rechecks_permission_instead_of_cached_write(
         }
     }
     event_path.write_text(json.dumps(event))
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
-    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
-    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
-    monkeypatch.setenv("CI_MODE", "minimal")
-    monkeypatch.setenv("AUTHOR_PERMISSION", "write")
-    monkeypatch.setenv("SELECTED_SHA", SHA)
     queries = []
 
     def lookup(payload, repository, token):
         queries.append((payload, repository, token))
         return permission
 
-    monkeypatch.setattr(SUMMARY.ci_mode, "lookup_author_permission", lookup)
-    monkeypatch.setattr(
-        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_: event
+    report_path, argv, rt = cli_environment(
+        tmp_path,
+        monkeypatch,
+        lookup_permission=lookup,
+        lookup_pull_request=lambda *_: event,
     )
-    assert SUMMARY.main() == exit_code
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    monkeypatch.setenv("CI_MODE", "minimal")
+    monkeypatch.setenv("AUTHOR_PERMISSION", "write")
+    monkeypatch.setenv("SELECTED_SHA", SHA)
+    assert SUMMARY.main(argv, runtime=rt) == exit_code
     assert queries == [(event, "o/r", "test-token")]
     report = json.loads(report_path.read_text())
     assert report["author_permission"] == (permission or "unknown")
@@ -547,28 +593,29 @@ def test_missing_current_metadata_fails_even_when_cached_full_is_green():
 
 
 def test_cli_rerun_uses_live_labels_instead_of_original_event(tmp_path, monkeypatch):
-    report_path = cli_environment(tmp_path, monkeypatch)
     original = {"number": 5827, "pull_request": {"head": {"sha": SHA}, "labels": []}}
     current_test = {
         "number": 5827,
         "pull_request": {"head": {"sha": SHA}, "labels": [{"name": "ci-test"}]},
     }
-    event_path = tmp_path / "event.json"
-    event_path.write_text(json.dumps(original))
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
-    monkeypatch.setenv("CI_MODE", "minimal")
-    monkeypatch.setenv("SELECTED_SHA", SHA)
-    monkeypatch.setattr(
-        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_: current_test
-    )
     permission_inputs = []
 
     def permission(payload, *_):
         permission_inputs.append(payload)
         return "admin"
 
-    monkeypatch.setattr(SUMMARY.ci_mode, "lookup_author_permission", permission)
-    assert SUMMARY.main() == 1
+    report_path, argv, rt = cli_environment(
+        tmp_path,
+        monkeypatch,
+        lookup_pull_request=lambda *_: current_test,
+        lookup_permission=permission,
+    )
+    event_path = tmp_path / "event.json"
+    event_path.write_text(json.dumps(original))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
+    monkeypatch.setenv("CI_MODE", "minimal")
+    monkeypatch.setenv("SELECTED_SHA", SHA)
+    assert SUMMARY.main(argv, runtime=rt) == 1
     assert permission_inputs == [current_test]
     assert (
         "current PR requires test CI; cached mode is minimal"
@@ -581,10 +628,8 @@ def test_cli_rerun_uses_live_labels_instead_of_original_event(tmp_path, monkeypa
         "number": 5827,
         "pull_request": {"head": {"sha": SHA}, "labels": [{"name": "ci-full"}]},
     }
-    monkeypatch.setattr(
-        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_: current_full
-    )
-    assert SUMMARY.main() == 1
+    rt = replace(rt, lookup_pull_request=lambda *_: current_full)
+    assert SUMMARY.main(argv, runtime=rt) == 1
     full_failures = json.loads(report_path.read_text())["failures"]
     assert any(
         "ci-full" in f.lower() and "banned" in f.lower() and "./push" in f
@@ -628,36 +673,40 @@ def test_superseded_attempt_concludes_cancelled_not_failure(tmp_path, monkeypatc
 
     It must cancel itself instead of reporting FAILURE on the PR head.
     """
-    report_path = cli_environment(tmp_path, monkeypatch)
+    report_path, argv, rt = cli_environment(tmp_path, monkeypatch)
     monkeypatch.setenv("CI_MODE", "")
     monkeypatch.setenv("CI_ATTEMPT_CANCELLED", "true")
     calls = []
-    monkeypatch.setattr(SUMMARY, "force_cancel_run", lambda *args: calls.append(args))
-    monkeypatch.setattr(SUMMARY, "CANCEL_GRACE_SECONDS", 0)
-    SUMMARY.main()
+    rt = replace(
+        rt,
+        force_cancel=lambda *args, runtime: calls.append(args),
+        cancel_grace_seconds=0.0,
+    )
+    SUMMARY.main(argv, runtime=rt)
     assert calls, "a cancelled attempt must cancel the summary job"
     assert not report_path.exists(), "no contract verdict on a cancelled attempt"
 
 
 def test_cancelled_attempt_fails_closed_when_cancel_is_refused(tmp_path, monkeypatch):
-    cli_environment(tmp_path, monkeypatch)
+    _, argv, rt = cli_environment(tmp_path, monkeypatch)
     monkeypatch.setenv("CI_ATTEMPT_CANCELLED", "true")
 
-    def refuse(*_args):
+    def refuse(*_args: str, runtime: SUMMARY.SummaryRuntime) -> None:
         raise OSError("403")
 
-    monkeypatch.setattr(SUMMARY, "force_cancel_run", refuse)
-    assert SUMMARY.main() == 1
+    rt = replace(rt, force_cancel=refuse)
+    assert SUMMARY.main(argv, runtime=rt) == 1
 
 
 def test_live_attempt_still_fails_on_missing_mode(tmp_path, monkeypatch):
-    cli_environment(tmp_path, monkeypatch)
+    _, argv, rt = cli_environment(
+        tmp_path,
+        monkeypatch,
+        force_cancel=lambda *_, runtime: pytest.fail("must not cancel"),
+    )
     monkeypatch.setenv("CI_MODE", "")
     monkeypatch.setenv("CI_ATTEMPT_CANCELLED", "false")
-    monkeypatch.setattr(
-        SUMMARY, "force_cancel_run", lambda *_: pytest.fail("must not cancel")
-    )
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
 
 
 def test_summary_job_exposes_attempt_cancellation_and_can_cancel() -> None:
@@ -683,7 +732,15 @@ def test_summary_job_exposes_attempt_cancellation_and_can_cancel() -> None:
     "bad", ["failure", "timed_out", "startup_failure", "action_required"]
 )
 def test_cancelled_selector_cannot_hide_failed_job(tmp_path, monkeypatch, flag, bad):
-    cli_environment(tmp_path, monkeypatch)
+    _, argv, rt = cli_environment(
+        tmp_path,
+        monkeypatch,
+        list_attempt_jobs=lambda *_, runtime: [
+            _job("CI mode", "cancelled"),
+            _job("Required child", bad),
+        ],
+        force_cancel=lambda *_, runtime: pytest.fail("must not cancel"),
+    )
     monkeypatch.setenv("CI_MODE", "")
     monkeypatch.setenv("CI_ATTEMPT_CANCELLED", flag)
     monkeypatch.setenv(
@@ -694,24 +751,25 @@ def test_cancelled_selector_cannot_hide_failed_job(tmp_path, monkeypatch, flag, 
             }
         ),
     )
-    monkeypatch.setattr(
-        SUMMARY,
-        "list_run_attempt_jobs",
-        lambda *_: [
-            _job("CI mode", "cancelled"),
-            _job("Required child", bad),
-        ],
-    )
-    monkeypatch.setattr(
-        SUMMARY, "force_cancel_run", lambda *_: pytest.fail("must not cancel")
-    )
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
 
 
 def test_cancelled_selector_without_flag_concludes_cancelled(
     tmp_path, monkeypatch, capsys
 ):
-    report_path = cli_environment(tmp_path, monkeypatch)
+    calls = []
+    report_path, argv, rt = cli_environment(
+        tmp_path,
+        monkeypatch,
+        list_attempt_jobs=lambda *args, runtime: (
+            calls.append(args)
+            or [
+                _job("CI mode", "cancelled"),
+                _job("Lint", "cancelled"),
+            ]
+        ),
+        force_cancel=lambda *_, runtime: None,
+    )
     monkeypatch.delenv("CI_ATTEMPT_CANCELLED", raising=False)
     monkeypatch.setenv("CI_MODE", "")
     monkeypatch.setenv(
@@ -723,27 +781,14 @@ def test_cancelled_selector_without_flag_concludes_cancelled(
             }
         ),
     )
-    calls = []
-    monkeypatch.setattr(
-        SUMMARY,
-        "list_run_attempt_jobs",
-        lambda *args: (
-            calls.append(args)
-            or [
-                _job("CI mode", "cancelled"),
-                _job("Lint", "cancelled"),
-            ]
-        ),
-    )
-    monkeypatch.setattr(SUMMARY, "force_cancel_run", lambda *_: None)
 
     # Model GitHub terminating the process after accepting force-cancel.
     def cancelled(_seconds):
         raise SystemExit(130)
 
-    monkeypatch.setattr(SUMMARY.time, "sleep", cancelled)
+    rt = replace(rt, sleep=cancelled)
     with pytest.raises(SystemExit) as result:
-        SUMMARY.main()
+        SUMMARY.main(argv, runtime=rt)
     assert result.value.code == 130
     assert calls
     assert "concluding cancelled" in capsys.readouterr().out
@@ -751,35 +796,36 @@ def test_cancelled_selector_without_flag_concludes_cancelled(
 
 
 def test_failed_selector_with_empty_mode_still_fails(tmp_path, monkeypatch):
-    cli_environment(tmp_path, monkeypatch)
+    _, argv, rt = cli_environment(
+        tmp_path,
+        monkeypatch,
+        force_cancel=lambda *_, runtime: pytest.fail("must not cancel"),
+    )
     monkeypatch.setenv("CI_MODE", "")
     monkeypatch.delenv("CI_ATTEMPT_CANCELLED", raising=False)
     monkeypatch.setenv(
         "CI_NEEDS_JSON", json.dumps({"ci-mode": {"result": "failure", "outputs": {}}})
     )
-    monkeypatch.setattr(
-        SUMMARY, "force_cancel_run", lambda *_: pytest.fail("must not cancel")
-    )
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
 
 
 @pytest.mark.parametrize("outcome", ["success", "unfinished", "failure", "cancelled"])
 def test_cli_retries_stale_job_snapshot(tmp_path, monkeypatch, capsys, outcome):
-    report_path = cli_environment(tmp_path, monkeypatch)
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
-    monkeypatch.setenv("SELECTED_SHA", SHA)
     snapshots = []
     sleeps = []
 
-    def listing(*_args):
+    def listing(*_args: str, runtime: SUMMARY.SummaryRuntime) -> list[object]:
         snapshots.append(True)
         if len(snapshots) == 1 or outcome == "unfinished":
             return [_job("Lint", None, "in_progress")]
         return [_job("Lint", outcome)]
 
-    monkeypatch.setattr(SUMMARY, "list_run_attempt_jobs", listing)
-    monkeypatch.setattr(SUMMARY.time, "sleep", sleeps.append)
-    assert SUMMARY.main() == int(outcome != "success")
+    report_path, argv, rt = cli_environment(
+        tmp_path, monkeypatch, list_attempt_jobs=listing, sleep=sleeps.append
+    )
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    monkeypatch.setenv("SELECTED_SHA", SHA)
+    assert SUMMARY.main(argv, runtime=rt) == int(outcome != "success")
     report = json.loads(report_path.read_text())
     assert len(snapshots) == (8 if outcome == "unfinished" else 2)
     assert sleeps == [10] * (len(snapshots) - 1)
@@ -795,16 +841,17 @@ def test_cli_retries_stale_job_snapshot(tmp_path, monkeypatch, capsys, outcome):
 def test_failed_snapshot_without_job_id_links_the_current_attempt(
     tmp_path, monkeypatch
 ):
-    report_path = cli_environment(tmp_path, monkeypatch)
+    report_path, argv, rt = cli_environment(
+        tmp_path,
+        monkeypatch,
+        list_attempt_jobs=lambda *_, runtime: [_job("Lint", "failure")],
+    )
     monkeypatch.setenv(EnvKey.GITHUB_EVENT_NAME.value, "merge_group")
     monkeypatch.setenv(EnvKey.SELECTED_SHA.value, SHA)
     monkeypatch.setenv(EnvKey.GITHUB_REPOSITORY.value, "example/fixture")
     monkeypatch.setenv(EnvKey.GITHUB_RUN_ID.value, "123456")
     monkeypatch.setenv(EnvKey.GITHUB_RUN_ATTEMPT.value, "2")
-    monkeypatch.setattr(
-        SUMMARY, "list_run_attempt_jobs", lambda *_: [_job("Lint", "failure")]
-    )
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
     match json.loads(report_path.read_text(encoding="utf-8")):
         case {"failures": [str() as failure]}:
             assert "job 'Lint' concluded failure" in failure
@@ -827,13 +874,13 @@ def test_job_snapshot_retry_never_waits_on_ci_pre(monkeypatch, conclusion):
         _job("Lint", conclusion),
     ]
     calls = []
-    monkeypatch.setattr(
-        SUMMARY, "list_run_attempt_jobs", lambda *args: calls.append(args) or jobs
+    rt = runtime(
+        list_attempt_jobs=lambda *args, runtime: calls.append(args) or jobs,
+        sleep=lambda _: pytest.fail("must not wait on CI Pre"),
     )
-    monkeypatch.setattr(
-        SUMMARY.time, "sleep", lambda _: pytest.fail("must not wait on CI Pre")
+    snapshot = SUMMARY.settled_run_attempt_jobs(
+        "owner/repo", "123", "2", "token", runtime=rt
     )
-    snapshot = SUMMARY.settled_run_attempt_jobs("owner/repo", "123", "2", "token")
     assert calls == [("owner/repo", "123", "2", "token")]
     assert SUMMARY.run_attempt_failures(snapshot) == (
         [] if conclusion == "success" else [f"job 'Lint' concluded {conclusion}"]
@@ -889,19 +936,21 @@ def test_starvation_exception_is_nightly_only(event):
 def test_nightly_infrastructure_cancels_only_without_real_failures(
     tmp_path, monkeypatch, other_failure
 ):
-    report_path = cli_environment(tmp_path, monkeypatch)
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
-    monkeypatch.setenv("SELECTED_SHA", SHA)
     jobs = [
         starved_probe(),
         _job("Linux musl", "failure" if other_failure else "success"),
     ]
-    monkeypatch.setattr(SUMMARY, "list_run_attempt_jobs", lambda *_: jobs)
     cancelled = []
-    monkeypatch.setattr(
-        SUMMARY, "conclude_cancelled_attempt", lambda: cancelled.append(True) or 97
+    report_path, argv, rt = cli_environment(
+        tmp_path,
+        monkeypatch,
+        list_attempt_jobs=lambda *_, runtime: jobs,
+        conclude_cancelled=lambda *, deadline=None, runtime: cancelled.append(True)
+        or 97,
     )
-    assert SUMMARY.main() == (1 if other_failure else 97)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("SELECTED_SHA", SHA)
+    assert SUMMARY.main(argv, runtime=rt) == (1 if other_failure else 97)
     assert cancelled == ([] if other_failure else [True])
     report = json.loads(report_path.read_text())
     assert report["success"] is False
@@ -955,9 +1004,6 @@ def test_trusted_merge_queue_entry_is_accepted_without_an_author_permission():
     ],
 )
 def test_empty_then_stale_snapshot_is_refreshed(tmp_path, monkeypatch, outcome):
-    report_path = cli_environment(tmp_path, monkeypatch)
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
-    monkeypatch.setenv("SELECTED_SHA", SHA)
     snapshots = iter(
         [
             [],
@@ -966,22 +1012,30 @@ def test_empty_then_stale_snapshot_is_refreshed(tmp_path, monkeypatch, outcome):
         ]
     )
     sleeps = []
-    monkeypatch.setattr(SUMMARY, "list_run_attempt_jobs", lambda *_: next(snapshots))
-    monkeypatch.setattr(SUMMARY.time, "sleep", sleeps.append)
-    assert SUMMARY.main() == int(outcome != "success")
+    report_path, argv, rt = cli_environment(
+        tmp_path,
+        monkeypatch,
+        list_attempt_jobs=lambda *_, runtime: next(snapshots),
+        sleep=sleeps.append,
+    )
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    monkeypatch.setenv("SELECTED_SHA", SHA)
+    assert SUMMARY.main(argv, runtime=rt) == int(outcome != "success")
     assert sleeps == [10, 10]
     assert json.loads(report_path.read_text())["failures"] == (
         [] if outcome == "success" else [f"job 'Lint' concluded {outcome}"]
     )
 
 
-def test_empty_snapshot_exhaustion_fails_closed(monkeypatch):
+def test_empty_snapshot_exhaustion_fails_closed():
     calls, sleeps = [], []
-    monkeypatch.setattr(
-        SUMMARY, "list_run_attempt_jobs", lambda *_: calls.append(True) or []
+    rt = runtime(
+        list_attempt_jobs=lambda *_, runtime: calls.append(True) or [],
+        sleep=sleeps.append,
     )
-    monkeypatch.setattr(SUMMARY.time, "sleep", sleeps.append)
-    jobs = SUMMARY.settled_run_attempt_jobs("owner/repo", "123", "1", "token")
+    jobs = SUMMARY.settled_run_attempt_jobs(
+        "owner/repo", "123", "1", "token", runtime=rt
+    )
     assert SUMMARY.run_attempt_failures(jobs) == ["run attempt job list is empty"]
     assert len(calls) == 8
     assert sleeps == [10] * 7
@@ -1007,9 +1061,7 @@ def test_pagination_does_not_trust_stale_total_count():
     assert pages[-1].request.full_url.endswith("page=2")
 
 
-def test_settled_run_attempt_jobs_respects_shared_deadline_and_fails_closed(
-    monkeypatch,
-):
+def test_settled_run_attempt_jobs_respects_shared_deadline_and_fails_closed():
     now = [100.0]
     sleeps = []
 
@@ -1020,16 +1072,16 @@ def test_settled_run_attempt_jobs_respects_shared_deadline_and_fails_closed(
         sleeps.append(seconds)
         now[0] += seconds
 
-    monkeypatch.setattr(SUMMARY.time, "monotonic", fake_monotonic)
-    monkeypatch.setattr(SUMMARY.time, "sleep", fake_sleep)
-    monkeypatch.setattr(
-        SUMMARY,
-        "list_run_attempt_jobs",
-        lambda *_: [{"name": "Lint", "status": "in_progress", "conclusion": None}],
+    rt = runtime(
+        monotonic=fake_monotonic,
+        sleep=fake_sleep,
+        list_attempt_jobs=lambda *_, runtime: [
+            {"name": "Lint", "status": "in_progress", "conclusion": None}
+        ],
     )
     # 25s total budget with 10s cleanup headroom -> 15s polling budget -> sleeps 10s + 5s then stops
     jobs = SUMMARY.settled_run_attempt_jobs(
-        "owner/repo", "123", "1", "token", deadline=125.0
+        "owner/repo", "123", "1", "token", deadline=125.0, runtime=rt
     )
     assert sleeps == [10.0, 5.0]
     assert SUMMARY.run_attempt_failures(jobs) == [
@@ -1041,10 +1093,12 @@ def test_cancel_grace_fits_forge_quick_budget(monkeypatch):
     assert SUMMARY.SUMMARY_DEADLINE_SECONDS <= 90.0
     assert SUMMARY.CANCEL_GRACE_SECONDS <= 30
     sleeps = []
-    monkeypatch.setattr(SUMMARY, "force_cancel_run", lambda *_: None)
-    monkeypatch.setattr(SUMMARY.time, "monotonic", lambda: 100.0)
-    monkeypatch.setattr(SUMMARY.time, "sleep", sleeps.append)
-    assert SUMMARY.conclude_cancelled_attempt(deadline=118.0) == 1
+    rt = runtime(
+        force_cancel=lambda *_, runtime: None,
+        monotonic=lambda: 100.0,
+        sleep=sleeps.append,
+    )
+    assert SUMMARY.conclude_cancelled_attempt(deadline=118.0, runtime=rt) == 1
     assert sleeps == [8.0]
 
 
@@ -1178,7 +1232,18 @@ def test_only_release_fails_on_skipped_build_linux_x64(event_name, mode):
 def test_cli_merge_group_reads_run_build_linux_x64_from_needs(
     tmp_path, monkeypatch, run_build_output, expected_exit
 ):
-    report_path = cli_environment(tmp_path, monkeypatch)
+    report_path, argv, rt = cli_environment(
+        tmp_path,
+        monkeypatch,
+        list_attempt_jobs=lambda *_, runtime: [
+            _job("CI mode", "success"),
+            _job("CI path selection", "success"),
+            _job("Lint", "success"),
+            _job("Python tests", "success"),
+            _job("Linux x64", "skipped"),
+            _job("Linux x64 (merge queue)", "success"),
+        ],
+    )
     adapter_path = tmp_path / "adapter.json"
     adapter_path.write_text(json.dumps(_real_contract_adapter()), encoding="utf-8")
     needs = {
@@ -1197,19 +1262,7 @@ def test_cli_merge_group_reads_run_build_linux_x64_from_needs(
     monkeypatch.setenv("DOCS_ONLY", "false")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
     monkeypatch.setenv("SELECTED_SHA", SHA)
-    monkeypatch.setattr(
-        SUMMARY,
-        "list_run_attempt_jobs",
-        lambda *_: [
-            _job("CI mode", "success"),
-            _job("CI path selection", "success"),
-            _job("Lint", "success"),
-            _job("Python tests", "success"),
-            _job("Linux x64", "skipped"),
-            _job("Linux x64 (merge queue)", "success"),
-        ],
-    )
-    assert SUMMARY.main() == expected_exit
+    assert SUMMARY.main(argv, runtime=rt) == expected_exit
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["expected_build_linux_x64"] == "success"
     assert report["success"] is (expected_exit == 0)
@@ -1256,15 +1309,6 @@ def _setup_real_cli(
         },
     }
     event_path.write_text(json.dumps(pr_event), encoding="utf-8")
-    monkeypatch.setattr(SUMMARY, "list_run_attempt_jobs", lambda *_: attempt_jobs)
-    monkeypatch.setattr(
-        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_, **__: pr_event
-    )
-    monkeypatch.setattr(
-        SUMMARY.ci_mode,
-        "lookup_author_permission",
-        lambda *_, **__: author_permission,
-    )
     for key, value in {
         "CI_NEEDS_JSON": json.dumps(needs),
         "CI_MODE": mode,
@@ -1285,19 +1329,22 @@ def _setup_real_cli(
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("CI_ATTEMPT_CANCELLED", raising=False)
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "ci_summary.py",
-            "--adapter",
-            str(adapter_path),
-            "--full-contract",
-            str(manifest_path),
-            "--report",
-            str(report_path),
-        ],
+    argv = [
+        "--adapter",
+        str(adapter_path),
+        "--full-contract",
+        str(manifest_path),
+        "--report",
+        str(report_path),
+    ]
+    rt = runtime(
+        list_attempt_jobs=lambda *_, runtime: attempt_jobs,
+        lookup_pull_request=lambda *_, timeout=20.0: pr_event,
+        lookup_permission=lambda *_, timeout=20.0: author_permission,
+        force_cancel=_must_not_cancel,
+        lookup_replacement=_must_not_look_up_replacement,
     )
-    return report_path, step_summary_path
+    return report_path, step_summary_path, argv, rt
 
 
 def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
@@ -1454,7 +1501,7 @@ def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
             "steps": [],
         },
     ]
-    report_path, step_summary_path = _setup_real_cli(
+    report_path, step_summary_path, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=needs,
@@ -1463,13 +1510,14 @@ def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
         trusted=True,
     )
     # Skipped jobs never ran; log fetcher must never be called for them.
-    monkeypatch.setattr(
-        SUMMARY.ci_failure_reasons,
-        "fetch_log",
-        lambda *_args, **_kwargs: pytest.fail("must not fetch logs for a skipped job"),
+    rt = replace(
+        rt,
+        fetch_log=lambda *_args, timeout=0.0: pytest.fail(
+            "must not fetch logs for a skipped job"
+        ),
     )
 
-    assert SUMMARY.main() == 0
+    assert SUMMARY.main(argv, runtime=rt) == 0
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["success"] is True
     assert report["candidate_kind"] == "pr_head"
@@ -1656,7 +1704,7 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
         _job("Linux x64", "skipped"),
         _job("Linux x64 (merge queue)", mq_result),
     ]
-    report_path, _ = _setup_real_cli(
+    report_path, _, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=needs,
@@ -1666,7 +1714,7 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
         trusted=True,
         author_permission="admin" if event_name == "pull_request" else "unknown",
     )
-    assert SUMMARY.main() == 0
+    assert SUMMARY.main(argv, runtime=rt) == 0
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["success"] is True
     assert report["candidate_kind"] == (
@@ -1692,7 +1740,7 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
         "build-linux-x64": {"result": "skipped"},
         "build-linux-x64-mq": {"result": mq_result},
     }
-    report_path, _ = _setup_real_cli(
+    report_path, _, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=docs_needs,
@@ -1707,7 +1755,7 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
         docs_only=True,
         author_permission="admin" if event_name == "pull_request" else "unknown",
     )
-    assert SUMMARY.main() == 0
+    assert SUMMARY.main(argv, runtime=rt) == 0
     docs_report = json.loads(report_path.read_text(encoding="utf-8"))
     assert docs_report["success"] is True
     assert docs_report["expected_build_linux_x64"] == mq_result
@@ -1723,7 +1771,7 @@ def test_python_tests_missing_and_failed_match_human_and_json_reports(
         "build-linux-x64": {"result": "success"},
     }
     # 1. Remove python-tests from otherwise green needs -> fails with wiring suggestion.
-    report_path, step_path = _setup_real_cli(
+    report_path, step_path, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=base_needs,
@@ -1734,7 +1782,7 @@ def test_python_tests_missing_and_failed_match_human_and_json_reports(
             _job("Python tests", "success"),
         ],
     )
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
     out_missing = capsys.readouterr().out
     report_missing = json.loads(report_path.read_text(encoding="utf-8"))
     step_missing = step_path.read_text(encoding="utf-8")
@@ -1749,7 +1797,7 @@ def test_python_tests_missing_and_failed_match_human_and_json_reports(
     # 2. Inject a failed python-tests entry -> appears in BOTH human output and JSON outcomes.
     step_path.unlink()
     failed_needs = {**base_needs, "python-tests": {"result": "failure"}}
-    report_path, step_path = _setup_real_cli(
+    report_path, step_path, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=failed_needs,
@@ -1766,12 +1814,13 @@ def test_python_tests_missing_and_failed_match_human_and_json_reports(
             },
         ],
     )
-    monkeypatch.setattr(
-        SUMMARY.ci_failure_reasons,
-        "fetch_log",
-        lambda *_args, **_kwargs: "##[error]pytest failed in test_ci_summary.py\n",
+    rt = replace(
+        rt,
+        fetch_log=lambda *_args, timeout=0.0: (
+            "##[error]pytest failed in test_ci_summary.py\n"
+        ),
     )
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
     out_failed = capsys.readouterr().out
     report_failed = json.loads(report_path.read_text(encoding="utf-8"))
     assert "python-tests" in report_failed["required_jobs"]
@@ -1802,7 +1851,7 @@ def test_divergent_5433_planner_docs_shortcut_on_test_tier_is_reported(
         "e2e-cross-bootstrap-soldr": {"result": "skipped"},
         "e2e-macos-arm64-build": {"result": "skipped"},
     }
-    report_path, step_path = _setup_real_cli(
+    report_path, step_path, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=needs,
@@ -1810,7 +1859,7 @@ def test_divergent_5433_planner_docs_shortcut_on_test_tier_is_reported(
         mode="test",
         docs_only=True,
     )
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
     out = capsys.readouterr().out
     report = json.loads(report_path.read_text(encoding="utf-8"))
     step_md = step_path.read_text(encoding="utf-8")
@@ -1840,9 +1889,6 @@ def test_bootstrap_failure_with_sentinel_cancellation_retains_first_cause_and_re
     def fake_sleep(seconds: float) -> None:
         sleeps.append(seconds)
         now[0] += seconds
-
-    monkeypatch.setattr(SUMMARY.time, "monotonic", fake_monotonic)
-    monkeypatch.setattr(SUMMARY.time, "sleep", fake_sleep)
 
     needs = {
         "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "true"}},
@@ -1903,7 +1949,7 @@ def test_bootstrap_failure_with_sentinel_cancellation_retains_first_cause_and_re
             ],
         ]
     )
-    report_path, step_path = _setup_real_cli(
+    report_path, step_path, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=needs,
@@ -1911,20 +1957,17 @@ def test_bootstrap_failure_with_sentinel_cancellation_retains_first_cause_and_re
         mode="test",
     )
     monkeypatch.setenv("CI_ATTEMPT_CANCELLED", "true")
-    monkeypatch.setattr(SUMMARY, "list_run_attempt_jobs", lambda *_: next(snapshots))
-    monkeypatch.setattr(
-        SUMMARY,
-        "force_cancel_run",
-        lambda *_: pytest.fail("must not cancel failed run"),
-    )
-    monkeypatch.setattr(
-        SUMMARY.ci_failure_reasons,
-        "fetch_log",
-        lambda *_args,
-        **_kwargs: "error[E0425]: cannot find value `missing_sym` in this scope\n",
+    rt = replace(
+        rt,
+        monotonic=fake_monotonic,
+        sleep=fake_sleep,
+        list_attempt_jobs=lambda *_, runtime: next(snapshots),
+        force_cancel=lambda *_, runtime: pytest.fail("must not cancel failed run"),
+        fetch_log=lambda *_args,
+        timeout=0.0: "error[E0425]: cannot find value `missing_sym` in this scope\n",
     )
 
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
     assert sleeps == [10.0]
     out = capsys.readouterr().out
     assert report_path.exists()
@@ -1951,7 +1994,7 @@ def test_pure_supersession_links_replacement_run_and_concludes_cancelled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """soldr#5448: pure supersession preserves honest cancellation and links replacement run."""
-    report_path, _ = _setup_real_cli(
+    report_path, _, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs={"ci-mode": {"result": "cancelled", "outputs": {}}},
@@ -1962,16 +2005,15 @@ def test_pure_supersession_links_replacement_run_and_concludes_cancelled(
     monkeypatch.setenv("CI_MODE", "")
     monkeypatch.setenv("CI_ATTEMPT_CANCELLED", "true")
     replacement_url = "https://github.com/forge-ci/soldr/actions/runs/5009"
-    monkeypatch.setattr(
-        SUMMARY, "lookup_replacement_run", lambda *_, **__: replacement_url
-    )
     cancel_calls: list[tuple] = []
-    monkeypatch.setattr(
-        SUMMARY, "force_cancel_run", lambda *args: cancel_calls.append(args)
+    rt = replace(
+        rt,
+        lookup_replacement=partial(_replacement, replacement_url),
+        force_cancel=lambda *args, runtime: cancel_calls.append(args),
+        cancel_grace_seconds=0.0,
     )
-    monkeypatch.setattr(SUMMARY, "CANCEL_GRACE_SECONDS", 0)
 
-    SUMMARY.main()
+    SUMMARY.main(argv, runtime=rt)
     out = capsys.readouterr().out
     assert cancel_calls
     assert not report_path.exists()
@@ -1990,7 +2032,7 @@ def test_diagnostics_redact_secrets_from_errors_and_reports(
         "python-tests": {"result": "success"},
         "build-linux-x64": {"result": "success"},
     }
-    report_path, step_path = _setup_real_cli(
+    report_path, step_path, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=needs,
@@ -2000,11 +2042,11 @@ def test_diagnostics_redact_secrets_from_errors_and_reports(
         token=secret,
     )
 
-    def leak_error(*_args):
+    def leak_error(*_args: str, runtime: SUMMARY.SummaryRuntime) -> list[object]:
         raise OSError(f"HTTP 403 Bearer {secret} denied for token {secret}")
 
-    monkeypatch.setattr(SUMMARY, "list_run_attempt_jobs", leak_error)
-    assert SUMMARY.main() == 1
+    rt = replace(rt, list_attempt_jobs=leak_error)
+    assert SUMMARY.main(argv, runtime=rt) == 1
     out = capsys.readouterr().out
     report_text = report_path.read_text(encoding="utf-8")
     assert secret not in out
@@ -2165,6 +2207,7 @@ def test_ci_summary_diagnostics_matches_cross_build_target_run_and_matrix_jobs()
         mode_label="test",
         skip_lint=False,
     )
+    assert diag is not None
     assert diag.cause is SUMMARY.ci_summary_diagnostics.SkipCause.QUEUED_OR_IN_PROGRESS
     assert "not found in this run attempt" not in diag.summary
     assert any(
@@ -2234,7 +2277,7 @@ def test_draft_pr_skip_produces_clean_ci_summary_when_live_pr_is_draft(
         _job("Linux x64", "skipped"),
         _job("Linux x64 (merge queue)", "skipped"),
     ]
-    report_path, step_path = _setup_real_cli(
+    report_path, step_path, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=needs,
@@ -2252,11 +2295,9 @@ def test_draft_pr_skip_produces_clean_ci_summary_when_live_pr_is_draft(
             "labels": [],
         },
     }
-    monkeypatch.setattr(
-        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_, **__: draft_event
-    )
+    rt = replace(rt, lookup_pull_request=lambda *_, timeout=20.0: draft_event)
 
-    assert SUMMARY.main() == 0
+    assert SUMMARY.main(argv, runtime=rt) == 0
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["success"] is True
     assert report["draft_skip"] is True
@@ -2308,7 +2349,7 @@ def test_rerun_of_draft_skip_fails_closed_after_ready_or_opt_in_label(
         _job("Linux x64", "skipped"),
         _job("Linux x64 (merge queue)", "skipped"),
     ]
-    report_path, _ = _setup_real_cli(
+    report_path, _, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=needs,
@@ -2326,11 +2367,9 @@ def test_rerun_of_draft_skip_fails_closed_after_ready_or_opt_in_label(
             "labels": live_labels,
         },
     }
-    monkeypatch.setattr(
-        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_, **__: live_event
-    )
+    rt = replace(rt, lookup_pull_request=lambda *_, timeout=20.0: live_event)
 
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["success"] is False
     assert any("draft-skip" in f for f in report["failures"]), report["failures"]
@@ -2436,7 +2475,7 @@ def test_cli_trigger_event_ci_full_fails_even_if_removed_live_or_mode_empty(
         "python-tests": {"result": "success"},
         "build-linux-x64": {"result": "success"},
     }
-    report_path, step_path = _setup_real_cli(
+    report_path, step_path, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=needs,
@@ -2466,11 +2505,9 @@ def test_cli_trigger_event_ci_full_fails_even_if_removed_live_or_mode_empty(
         },
     }
     (tmp_path / "event.json").write_text(json.dumps(trigger_event), encoding="utf-8")
-    monkeypatch.setattr(
-        SUMMARY.ci_mode, "lookup_current_pull_request", lambda *_, **__: live_event
-    )
+    rt = replace(rt, lookup_pull_request=lambda *_, timeout=20.0: live_event)
 
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
     out = capsys.readouterr().out
     report = json.loads(report_path.read_text(encoding="utf-8"))
     step_md = step_path.read_text(encoding="utf-8")
@@ -2489,7 +2526,7 @@ def test_cli_trigger_event_ci_full_fails_even_if_removed_live_or_mode_empty(
     monkeypatch.setenv(
         "CI_NEEDS_JSON", json.dumps({"ci-mode": {"result": "failure", "outputs": {}}})
     )
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
     empty_mode_report = json.loads(report_path.read_text(encoding="utf-8"))
     assert any(
         "ci-full" in f.lower() and "banned" in f.lower()
@@ -2498,11 +2535,16 @@ def test_cli_trigger_event_ci_full_fails_even_if_removed_live_or_mode_empty(
 
 
 @pytest.mark.parametrize(
-    ("plan_flag", "expected_jobs"),
+    ("plan_flag", "expected_lanes", "expected_jobs"),
     [
-        ("run_e2e_bootstrap", {"e2e-cross-bootstrap-soldr"}),
+        (
+            "run_e2e_bootstrap",
+            SUMMARY.PlannedLaneFlags(run_e2e_bootstrap=True),
+            {"e2e-cross-bootstrap-soldr"},
+        ),
         (
             "run_linux_gnu_e2e",
+            SUMMARY.PlannedLaneFlags(run_linux_gnu_e2e=True),
             {
                 "e2e-linux-x64-gnu-build",
                 "e2e-linux-arm64-build",
@@ -2511,6 +2553,7 @@ def test_cli_trigger_event_ci_full_fails_even_if_removed_live_or_mode_empty(
         ),
         (
             "run_linux_musl_e2e",
+            SUMMARY.PlannedLaneFlags(run_linux_musl_e2e=True),
             {
                 "e2e-linux-x64-musl-build",
                 "e2e-linux-x64-musl",
@@ -2520,6 +2563,7 @@ def test_cli_trigger_event_ci_full_fails_even_if_removed_live_or_mode_empty(
         ),
         (
             "run_windows_msvc_e2e",
+            SUMMARY.PlannedLaneFlags(run_windows_msvc_e2e=True),
             {
                 "e2e-windows-x64-build",
                 "e2e-windows-x64",
@@ -2529,10 +2573,12 @@ def test_cli_trigger_event_ci_full_fails_even_if_removed_live_or_mode_empty(
         ),
         (
             "run_windows_gnu_e2e",
+            SUMMARY.PlannedLaneFlags(run_windows_gnu_e2e=True),
             {"e2e-windows-x64-gnu-build", "e2e-windows-x64-gnu"},
         ),
         (
             "run_macos_e2e",
+            SUMMARY.PlannedLaneFlags(run_macos_e2e=True),
             {
                 "e2e-macos-x64-build",
                 "e2e-macos-x64",
@@ -2540,13 +2586,27 @@ def test_cli_trigger_event_ci_full_fails_even_if_removed_live_or_mode_empty(
                 "e2e-macos-arm64",
             },
         ),
-        ("run_wheel_cross", {"wheel-cross-policy", "wheel-cross-verify"}),
-        ("run_pep517_smoke", {"pep517-daemon-smoke"}),
-        ("run_smoke_gates", {"setup-soldr-action"}),
+        (
+            "run_wheel_cross",
+            SUMMARY.PlannedLaneFlags(run_wheel_cross=True),
+            {"wheel-cross-policy", "wheel-cross-verify"},
+        ),
+        (
+            "run_pep517_smoke",
+            SUMMARY.PlannedLaneFlags(run_pep517_smoke=True),
+            {"pep517-daemon-smoke"},
+        ),
+        (
+            "run_smoke_gates",
+            SUMMARY.PlannedLaneFlags(run_smoke_gates=True),
+            {"setup-soldr-action"},
+        ),
     ],
 )
 def test_planned_lane_flags_enforce_exact_required_job_completeness(
-    plan_flag: str, expected_jobs: set[str]
+    plan_flag: str,
+    expected_lanes: SUMMARY.PlannedLaneFlags,
+    expected_jobs: set[str],
 ) -> None:
     """soldr#5827: only release runs require the planned target jobs."""
     contract = _real_contract_adapter()
@@ -2562,7 +2622,7 @@ def test_planned_lane_flags_enforce_exact_required_job_completeness(
         }
     }
     lanes = SUMMARY.parse_planned_lanes(doc(needs))
-    assert getattr(lanes, plan_flag) is True
+    assert lanes == expected_lanes
     plan = SUMMARY.build_required_job_plan(
         doc(contract),
         doc(full_doc),
@@ -2628,7 +2688,7 @@ def test_planned_lanes_cli_passes_when_green_and_fails_on_skip_and_base_sha_comp
         _job("cross-build aarch64-unknown-linux-gnu (linux host)", "success"),
         _job("target-run aarch64-unknown-linux-gnu", "success"),
     ]
-    report_path, _ = _setup_real_cli(
+    report_path, _, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=green_needs,
@@ -2638,18 +2698,18 @@ def test_planned_lanes_cli_passes_when_green_and_fails_on_skip_and_base_sha_comp
         trusted=True,
         author_permission="admin",
     )
-    assert SUMMARY.main() == 0
+    assert SUMMARY.main(argv, runtime=rt) == 0
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["success"] is True
     assert set(report["required_jobs"]) == {"ci-mode"}
 
     attested = {**green_needs, "python-tests": {"result": "skipped"}}
     monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(attested))
-    assert SUMMARY.main() == 0
+    assert SUMMARY.main(argv, runtime=rt) == 0
 
     skipped_needs = {**attested, "ci-mode": {"result": "skipped"}}
     monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(skipped_needs))
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
     bad_report = json.loads(report_path.read_text(encoding="utf-8"))
     assert bad_report["success"] is False
     assert any("ci-mode" in f for f in bad_report["failures"])
@@ -2884,7 +2944,7 @@ def test_runner_capacity_cancelled_is_classified_distinctly_and_stays_fail_close
         _job("cross-build aarch64-apple-darwin (linux host)", "success"),
         _job("run aarch64-apple-darwin archive (macOS ARM)", "success"),
     ]
-    report_path, step_path = _setup_real_cli(
+    report_path, step_path, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=needs,
@@ -2893,7 +2953,7 @@ def test_runner_capacity_cancelled_is_classified_distinctly_and_stays_fail_close
         event_name="workflow_dispatch",
         run_id="58270001",
     )
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
     _ = capsys.readouterr().out
     report = json.loads(report_path.read_text(encoding="utf-8"))
     step_md = step_path.read_text(encoding="utf-8")
@@ -2928,7 +2988,7 @@ def test_ci_mode_failure_reports_upstream_job_failure_not_unknown_empty_mode(
         "python-tests": {"result": "skipped"},
         "build-linux-x64": {"result": "skipped"},
     }
-    report_path, _step_path = _setup_real_cli(
+    report_path, _step_path, argv, rt = _setup_real_cli(
         tmp_path,
         monkeypatch,
         needs=needs,
@@ -2936,7 +2996,7 @@ def test_ci_mode_failure_reports_upstream_job_failure_not_unknown_empty_mode(
         mode="",
         run_id="58720001",
     )
-    assert SUMMARY.main() == 1
+    assert SUMMARY.main(argv, runtime=rt) == 1
     out = capsys.readouterr().out
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["success"] is False

@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, MutableMapping, Protocol
@@ -684,14 +685,22 @@ def absolute_git_dir(repo: Path) -> Path:
     return asyncio.run(absolute_git_dir_async(repo))
 
 
-async def prepare_host_async(repo: Path) -> HostRun:
-    """Isolate this process's environment for the driver's own steps."""
+async def prepare_host_async(
+    repo: Path,
+    *,
+    git_dir: Callable[[Path], Awaitable[Path]] | None = None,
+) -> HostRun:
+    """Isolate this process's environment for the driver's own steps.
+
+    `git_dir` is read at call time; CI passes none and gets the real `git rev-parse`.
+    """
     caller = _env.snapshot()
     bootstrap = shutil.which("soldr", path=caller.get("PATH"))
     if bootstrap is None:
         raise IsolationError("no `soldr` on PATH to bootstrap the checkout")
     cache_home = Path(caller.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    layout = host_layout(await absolute_git_dir_async(repo), cache_home)
+    git_dir_of = absolute_git_dir_async if git_dir is None else git_dir
+    layout = host_layout(await git_dir_of(repo), cache_home)
     pin = pinned_ancestor(layout.tmp)
     if pin is not None:
         raise IsolationError(f"private TMPDIR {layout.tmp} sits below {pin}")
@@ -724,8 +733,12 @@ async def prepare_host_async(repo: Path) -> HostRun:
     return HostRun(layout.target, Path(bootstrap).resolve(), lock=lock)
 
 
-def prepare_host(repo: Path) -> HostRun:
-    return asyncio.run(prepare_host_async(repo))
+def prepare_host(
+    repo: Path,
+    *,
+    git_dir: Callable[[Path], Awaitable[Path]] | None = None,
+) -> HostRun:
+    return asyncio.run(prepare_host_async(repo, git_dir=git_dir))
 
 
 def _prune_cache_cli() -> int:

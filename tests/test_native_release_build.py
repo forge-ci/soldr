@@ -3,9 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 from pathlib import Path
-from unittest.mock import AsyncMock
 
-import pytest
 from conftest import fake_tool_transport
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -23,9 +21,9 @@ def load_module():
 MODULE = load_module()
 
 
-@pytest.fixture(autouse=True)
-def isolate_git(monkeypatch):
-    monkeypatch.setattr(MODULE.AsyncGitMutationClient, "restore_paths", AsyncMock())
+async def _skip_restore(paths: tuple[object, ...], *, check: bool) -> None:
+    """Stands in for `git restore`, which would rewrite this checkout's manifests."""
+    del paths, check
 
 
 def test_cargo_command_routes_through_pinned_soldr_rustup() -> None:
@@ -88,12 +86,6 @@ def _record_matrix_build(monkeypatch, target: str, *, github_env: str | None):
         assert check is False
         commands.append(["git", "restore", *(path.value for path in paths)])
 
-    monkeypatch.setattr(
-        MODULE.AsyncGitMutationClient,
-        "restore_paths",
-        AsyncMock(side_effect=capture_restore),
-    )
-
     def fake_run(command, env=None):  # `run` helper: check=True calls
         commands.append(list(command))
 
@@ -109,7 +101,11 @@ def _record_matrix_build(monkeypatch, target: str, *, github_env: str | None):
         monkeypatch.delenv("GITHUB_ENV", raising=False)
     else:
         monkeypatch.setenv("GITHUB_ENV", github_env)
-    asyncio.run(MODULE.build_matrix_binary(Path("target/release/soldr"), target))
+    asyncio.run(
+        MODULE.build_matrix_binary(
+            Path("target/release/soldr"), target, restore=capture_restore
+        )
+    )
     return commands
 
 
@@ -154,7 +150,11 @@ def test_matrix_build_injects_packed_split_debuginfo_for_darwin(monkeypatch) -> 
     monkeypatch.delenv("CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO", raising=False)
 
     asyncio.run(
-        MODULE.build_matrix_binary(Path("target/release/soldr"), "aarch64-apple-darwin")
+        MODULE.build_matrix_binary(
+            Path("target/release/soldr"),
+            "aarch64-apple-darwin",
+            restore=_skip_restore,
+        )
     )
     assert captured_envs[0] is not None
     assert captured_envs[0]["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] == "packed"
@@ -162,7 +162,9 @@ def test_matrix_build_injects_packed_split_debuginfo_for_darwin(monkeypatch) -> 
     captured_envs.clear()
     asyncio.run(
         MODULE.build_matrix_binary(
-            Path("target/release/soldr"), "x86_64-pc-windows-msvc"
+            Path("target/release/soldr"),
+            "x86_64-pc-windows-msvc",
+            restore=_skip_restore,
         )
     )
     assert captured_envs[0] is not None
@@ -246,7 +248,9 @@ def test_dev_build_is_cached_and_is_main_cis_driver_build(monkeypatch) -> None:
     monkeypatch.delenv("GITHUB_ENV", raising=False)
     asyncio.run(
         MODULE.build_dev_binary(
-            Path("target/release/soldr"), "x86_64-unknown-linux-gnu"
+            Path("target/release/soldr"),
+            "x86_64-unknown-linux-gnu",
+            restore=_skip_restore,
         )
     )
     assert commands == [

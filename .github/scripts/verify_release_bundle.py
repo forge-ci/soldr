@@ -23,7 +23,7 @@ import subprocess
 import sys
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -94,10 +94,23 @@ def checker_command(
     return [*command, *(str(binary) for binary in binaries)]
 
 
-def verify_bundle(check: str, target: str, package_dir: Path, max_glibc: str) -> None:
+class RunChecker(Protocol):
+    """`subprocess.run` as the checker is launched: the result is not used."""
+
+    def __call__(self, command: list[str], /, *, check: bool) -> object: ...
+
+
+def verify_bundle(
+    check: str,
+    target: str,
+    package_dir: Path,
+    max_glibc: str,
+    *,
+    run: RunChecker = subprocess.run,
+) -> None:
     binaries = bundled_binaries(package_dir, target)
     print(f"verifying {check} for: {', '.join(path.name for path in binaries)}")
-    subprocess.run(checker_command(check, target, binaries, max_glibc), check=True)
+    run(checker_command(check, target, binaries, max_glibc), check=True)
 
 
 class CliArgs(NamedTuple):

@@ -48,9 +48,7 @@ def test_hit_ratio_is_none_without_cacheable_units() -> None:
     assert fleet_bench.parse_cache_lines("soldr[cache] x [NC]").hit_ratio is None
 
 
-def test_busy_host_is_refused_without_allow_busy(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(fleet_bench.os, "getloadavg", lambda: (40.0, 40.0, 40.0))
-    monkeypatch.setattr(fleet_bench.os, "cpu_count", lambda: 16)
+def test_busy_host_is_refused_without_allow_busy(tmp_path: Path) -> None:
     code = fleet_bench.main(
         [
             "--baseline",
@@ -61,7 +59,9 @@ def test_busy_host_is_refused_without_allow_busy(tmp_path: Path, monkeypatch) ->
             str(tmp_path / "o.json"),
             "--out-md",
             str(tmp_path / "o.md"),
-        ]
+        ],
+        loadavg=lambda: (40.0, 40.0, 40.0),
+        cpu_count=lambda: 16,
     )
     assert code == 3
     assert not (tmp_path / "o.json").exists()
@@ -134,9 +134,7 @@ def test_session_env_turns_verdict_reuse_off(tmp_path: Path, monkeypatch) -> Non
     assert env["SOLDR_VERDICTS"] == "off"
 
 
-def test_low_disk_is_refused(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(fleet_bench.os, "getloadavg", lambda: (0.0, 0.0, 0.0))
-    monkeypatch.setattr(fleet_bench, "free_gib", lambda _path: 4.4)
+def test_low_disk_is_refused(tmp_path: Path) -> None:
     code = fleet_bench.main(
         [
             "--baseline",
@@ -149,7 +147,9 @@ def test_low_disk_is_refused(tmp_path: Path, monkeypatch) -> None:
             str(tmp_path / "o.json"),
             "--out-md",
             str(tmp_path / "o.md"),
-        ]
+        ],
+        loadavg=lambda: (0.0, 0.0, 0.0),
+        free_space=lambda _path: 4.4,
     )
     assert code == 4
     assert not (tmp_path / "o.json").exists()

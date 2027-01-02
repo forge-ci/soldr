@@ -19,6 +19,7 @@ import asyncio
 import os
 import shlex
 import sys
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
@@ -118,21 +119,30 @@ def _run_soldr_probe(path: Path, request: SoldrCliRequest) -> str:
     return completed.stdout
 
 
-def print_file_metadata(path: Path) -> None:
+def print_file_metadata(
+    path: Path,
+    *,
+    make_client: Callable[[], AsyncBinaryHostClient] = _make_binary_host_client,
+) -> None:
     """Print file(1) diagnostics without making that optional tool a prerequisite."""
     try:
-        asyncio.run(
-            _make_binary_host_client().file_metadata(path, stdio_mode=StdioMode.INHERIT)
-        )
+        asyncio.run(make_client().file_metadata(path, stdio_mode=StdioMode.INHERIT))
     except (AsyncBinaryHostError, OSError) as error:
         print(f"musl binary smoke: could not run file(1): {error}", file=sys.stderr)
 
 
-def smoke_binary(*, target: str, binary: str, expected: str, target_dir: Path) -> None:
+def smoke_binary(
+    *,
+    target: str,
+    binary: str,
+    expected: str,
+    target_dir: Path,
+    print_metadata: Callable[[Path], None] = print_file_metadata,
+) -> None:
     path = binary_path(target, binary, target_dir)
     if not path.is_file() or not os.access(path, os.X_OK):
         raise MuslBinarySmokeError(f"missing executable release binary: {path}")
-    print_file_metadata(path)
+    print_metadata(path)
     version_output = _run_soldr_probe(path, SoldrVersionRequest())
     problem = version_problem(version_output)
     if problem:

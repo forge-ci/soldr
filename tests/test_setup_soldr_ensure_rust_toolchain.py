@@ -14,14 +14,13 @@ def _load_module():
     return load_script_module(SCRIPT_PATH, "ensure_rust_toolchain")
 
 
-def test_rustup_init_url_uses_official_static_download(monkeypatch) -> None:
+def test_rustup_init_url_uses_official_static_download() -> None:
     module = _load_module()
 
-    monkeypatch.setattr(module.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(module.platform, "machine", lambda: "AMD64")
-
     assert (
-        module.rustup_init_url()
+        module.rustup_init_url(
+            host_system=lambda: "Windows", host_machine=lambda: "AMD64"
+        )
         == "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe"
     )
 
@@ -62,10 +61,10 @@ def test_main_bootstraps_rustup_when_missing_and_exports_rustup_toolchain(
             "rustc": "C:/tools/rustc.exe",
         }.get(name)
 
-    monkeypatch.setattr(
-        module, "download_rustup_init", lambda _: Path("C:/tools/rustup-init.exe")
-    )
-    monkeypatch.setattr(module.shutil, "which", fake_which)
+    def fake_download(_destination_dir: Path, /) -> Path:
+        return Path("C:/tools/rustup-init.exe")
+
+    tools = module.BootstrapTools(which=fake_which, download_rustup_init=fake_download)
 
     async def fake_transport(plan) -> AsyncCommandOutcome:
         cmd = list(plan.argv)
@@ -86,7 +85,7 @@ def test_main_bootstraps_rustup_when_missing_and_exports_rustup_toolchain(
         )
 
     client = module.AsyncBootstrapToolsClient(transport=fake_transport)
-    module.main(client=client)
+    module.main(client=client, tools=tools)
 
     assert commands == [
         [

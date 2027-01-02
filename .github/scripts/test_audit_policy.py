@@ -1,15 +1,36 @@
 import contextlib
+import functools
 import io
 import json
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 from _script_loader import load_script_module
 
 SCRIPT = Path(__file__).with_name("audit_policy.py")
 CASES = SCRIPT.parents[2] / "ci" / "audit-policy-cases.json"
 policy = load_script_module(SCRIPT, "audit_policy")
+
+
+@dataclass(frozen=True)
+class _Exited:
+    returncode: int
+
+
+class _ScriptedSoldr:
+    """`AsyncSoldrClient` stand-in: records each cargo command and exits with `code`."""
+
+    def __init__(self, code: int) -> None:
+        self._code = code
+        self.commands: list[object] = []
+
+    async def cargo(
+        self, command: object, *, stdio_mode: object, check: bool
+    ) -> _Exited:
+        self.commands.append(command)
+        return _Exited(self._code)
 
 
 class AuditPolicyTests(unittest.TestCase):
@@ -46,13 +67,12 @@ class AuditPolicyTests(unittest.TestCase):
             )
         return code, diffs, stderr.getvalue()
 
-    def test_default_audit_client_runs_on_the_main_loop(self):
-        with patch.object(
-            policy.AsyncSoldrClient, "cargo", new_callable=AsyncMock
-        ) as cargo:
-            cargo.return_value.returncode = 0
-            self.assertEqual(policy.main([]), 0)
-            cargo.assert_awaited_once()
+    def test_default_audit_client_runs_the_audit_command(self):
+        soldr = _ScriptedSoldr(0)
+        audit = functools.partial(policy.run_audit, make_client=lambda: soldr)
+        self.assertEqual(policy.main([], audit=audit), 0)
+        self.assertEqual(len(soldr.commands), 1)
+        self.assertIsInstance(soldr.commands[0], policy.SoldrCargoAudit)
 
     def test_a_clean_audit_always_passes(self):
         self.assertEqual(self.run_main("push", 0, None)[0], 0)

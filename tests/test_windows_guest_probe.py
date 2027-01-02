@@ -2,21 +2,22 @@
 
 import asyncio
 import hashlib
-import importlib.util
 import json
+import os
+import shutil
 import sys
-from argparse import Namespace
-from dataclasses import replace
+from collections.abc import Callable
+from dataclasses import fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 ROOT = Path(__file__).resolve().parents[1]
 for _p in (ROOT / "src", ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 
+import windows_guest_probe as probe  # noqa: E402
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncArchiveClient,
     AsyncBinaryHostClient,
@@ -37,50 +38,123 @@ from network_faults import (  # noqa: E402  # pylint: disable=wrong-import-posit
     canned_client,
 )
 
-SCRIPT = ROOT / "ci" / "windows_guest_probe.py"
-spec = importlib.util.spec_from_file_location("windows_guest_probe", SCRIPT)
-assert spec is not None and spec.loader is not None
-probe = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(probe)
+
+def _completed(res: SimpleNamespace) -> AsyncCommandOutcome:
+    return AsyncCommandOutcome(
+        reason=TerminationReason.COMPLETED,
+        returncode=res.returncode,
+        stdout=res.stdout.encode("utf-8"),
+        stderr=res.stderr.encode("utf-8"),
+        partial=PartialOutputStatus(
+            stdout=PipeDrainState.COMPLETE,
+            stderr=PipeDrainState.COMPLETE,
+            cleanup=CleanupState.NOT_NEEDED,
+        ),
+        elapsed_secs=0.01,
+    )
 
 
-def _patch_async_clients(monkeypatch, handler):
+def _refuse_sudo() -> AsyncBinaryHostClient:
+    """The default host client for every test: any command is a failure."""
+
     async def transport(plan):
-        res = handler(*plan.argv)
-        return AsyncCommandOutcome(
-            reason=TerminationReason.COMPLETED,
-            returncode=res.returncode,
-            stdout=res.stdout.encode("utf-8"),
-            stderr=res.stderr.encode("utf-8"),
-            partial=PartialOutputStatus(
-                stdout=PipeDrainState.COMPLETE,
-                stderr=PipeDrainState.COMPLETE,
-                cleanup=CleanupState.NOT_NEEDED,
-            ),
-            elapsed_secs=0.01,
-        )
+        raise AssertionError(f"unexpected host command reached a test: {plan.argv}")
 
-    async def no_sleep(_secs):
+    return AsyncBinaryHostClient(transport=transport)
+
+
+def _deps(**overrides: object) -> probe.ProbeDeps:
+    """The real probe dependencies with the named ones replaced by fakes.
+
+    The binary host refuses every command unless a test supplies its own,
+    so no test can reach a real sudo.
+    """
+    return replace(probe.ProbeDeps(), **{"binary_host": _refuse_sudo, **overrides})
+
+
+def _binary_host(handler: Callable[..., SimpleNamespace]):
+    async def transport(plan):
+        return _completed(handler(*plan.argv))
+
+    return lambda: AsyncBinaryHostClient(transport=transport)
+
+
+def _client_deps(handler: Callable[..., SimpleNamespace], **overrides: object):
+    """Docker and GitHub clients answered by `handler`; no real sleeping."""
+
+    async def transport(plan):
+        return _completed(handler(*plan.argv))
+
+    async def no_sleep(_secs: float) -> None:
         return None
 
-    monkeypatch.setattr(probe.asyncio, "sleep", no_sleep)
-    monkeypatch.setattr(
-        probe, "_make_docker_client", lambda: AsyncDockerClient(transport=transport)
-    )
-    monkeypatch.setattr(
-        probe,
-        "_make_gh_read_client",
-        lambda repo: AsyncGitHubReadClient(
+    return _deps(
+        docker=lambda: AsyncDockerClient(transport=transport),
+        gh_read=lambda repo: AsyncGitHubReadClient(
             AsyncGhOptions(repo=RepoSlug.parse(repo)), transport=transport
         ),
-    )
-    monkeypatch.setattr(
-        probe,
-        "_make_gh_mutation_client",
-        lambda repo: AsyncGitHubMutationClient(
+        gh_mutation=lambda repo: AsyncGitHubMutationClient(
             AsyncGhOptions(repo=RepoSlug.parse(repo)), transport=transport
         ),
+        sleep=no_sleep,
+        **overrides,
     )
+
+
+def _args(tmp_path: Path, **overrides: object) -> probe.ProbeArgs:
+    """A complete run request under `tmp_path`; keyword overrides replace fields."""
+    base = probe.ProbeArgs(
+        mode=probe.ProbeMode.COLD,
+        repo=str(ROOT),
+        artifact=str(tmp_path),
+        scratch=str(tmp_path / "scratch"),
+        output=str(tmp_path / "result.json"),
+        run_id="test",
+        guest_edition="server-core",
+        timeout_seconds=1,
+        export_disk="false",
+        export_dir=None,
+        disk_run_id="",
+        repository=None,
+        budget_manifest=None,
+    )
+    return replace(base, **overrides)
+
+
+async def _kvm_yes(*, binary_host: object) -> bool:
+    return True
+
+
+async def _kvm_no(*, binary_host: object) -> bool:
+    return False
+
+
+def _roomy_disk(_path: Path) -> int:
+    return 60 * 1024**3
+
+
+async def _stage_noop(
+    _repo: object,
+    _artifact: object,
+    _shared: object,
+    _oem: object,
+    *,
+    fetch_tools: bool = True,
+) -> Path:
+    return Path(".")
+
+
+async def _stage_dirs(
+    _repo: object,
+    _artifact: object,
+    shared: Path,
+    oem: Path,
+    *,
+    fetch_tools: bool = True,
+) -> Path:
+    shared.mkdir()
+    oem.mkdir()
+    return Path(".")
 
 
 def test_summary_keeps_unmeasured_capabilities_explicit():
@@ -208,61 +282,43 @@ def test_dockur_log_timings_do_not_invent_a_boot_boundary():
     assert timings.install_plus_first_boot_seconds == 180
 
 
-def test_preflight_reports_no_go_and_removes_its_own_scratch(tmp_path, monkeypatch):
-    monkeypatch.setattr(probe, "_kvm_usable", AsyncMock(side_effect=lambda: False))
+def test_preflight_reports_no_go_and_removes_its_own_scratch(tmp_path):
     scratch = tmp_path / "unique-scratch"
     output = tmp_path / "result.json"
-    args = Namespace(
-        repo=ROOT,
-        artifact=tmp_path / "missing",
-        scratch=scratch,
-        output=output,
-        run_id="test",
-        timeout_seconds=1,
+    args = _args(
+        tmp_path,
+        artifact=str(tmp_path / "missing"),
+        scratch=str(scratch),
+        output=str(output),
     )
-    assert probe.run_probe(args) == 0
+    assert probe.run_probe(args, _deps(kvm_usable=_kvm_no)) == 0
     report = json.loads(output.read_text())
     assert report["reason"] == "KVM is unavailable on this runner"
     assert not scratch.exists()
 
 
-def test_root_owned_scratch_parent_is_prepared_for_runner(tmp_path, monkeypatch):
+def test_root_owned_scratch_parent_is_prepared_for_runner(tmp_path):
     scratch = tmp_path / "unique-scratch"
-    mkdir = Path.mkdir
     calls = []
 
-    def root_owned_mkdir(path, *args, **kwargs):
+    def root_owned_mkdir(path: Path) -> None:
         if path == scratch:
             raise PermissionError("root-owned /mnt")
-        return mkdir(path, *args, **kwargs)
+        path.mkdir(parents=True)
 
-    def fake_run(*command, **_kwargs):
+    def fake_run(*command):
         calls.append(command)
-        mkdir(scratch)
+        scratch.mkdir()
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    async def fake_host_transport(plan):
-        res = fake_run(*plan.argv)
-        return AsyncCommandOutcome(
-            reason=TerminationReason.COMPLETED,
-            returncode=res.returncode,
-            stdout=res.stdout.encode("utf-8"),
-            stderr=res.stderr.encode("utf-8"),
-            partial=PartialOutputStatus(
-                stdout=PipeDrainState.COMPLETE,
-                stderr=PipeDrainState.COMPLETE,
-                cleanup=CleanupState.NOT_NEEDED,
-            ),
-            elapsed_secs=0.01,
+    asyncio.run(
+        probe._prepare_scratch(
+            scratch,
+            privileged_root=tmp_path,
+            make_dir=root_owned_mkdir,
+            binary_host=_binary_host(fake_run),
         )
-
-    monkeypatch.setattr(Path, "mkdir", root_owned_mkdir)
-    monkeypatch.setattr(
-        probe,
-        "_make_binary_host_client",
-        lambda: AsyncBinaryHostClient(transport=fake_host_transport),
     )
-    asyncio.run(probe._prepare_scratch(scratch, privileged_root=tmp_path))
     assert scratch.is_dir()
     assert calls == [
         (
@@ -278,181 +334,130 @@ def test_root_owned_scratch_parent_is_prepared_for_runner(tmp_path, monkeypatch)
     ]
 
 
-def test_scratch_setup_error_reports_no_go_and_removes_partial_directory(
-    tmp_path, monkeypatch
-):
+def test_scratch_setup_error_reports_no_go_and_removes_partial_directory(tmp_path):
     scratch = tmp_path / "scratch"
 
-    def partial_setup(path):
+    async def partial_setup(path: Path, *, binary_host: object) -> None:
         path.mkdir()
         raise OSError("simulated sudo install failure")
 
-    monkeypatch.setattr(probe, "_prepare_scratch", AsyncMock(side_effect=partial_setup))
     output = tmp_path / "result.json"
-    args = Namespace(
-        repo=ROOT,
-        artifact=tmp_path,
-        scratch=scratch,
-        output=output,
-        run_id="test",
-        timeout_seconds=1,
-    )
-    assert probe.run_probe(args) == 0
+    args = _args(tmp_path, scratch=str(scratch), output=str(output))
+    assert probe.run_probe(args, _deps(prepare_scratch=partial_setup)) == 0
     report = json.loads(output.read_text())
     assert report["decision"] == "no-go"
     assert "simulated sudo install failure" in report["reason"]
     assert not scratch.exists()
 
 
-def test_root_owned_guest_storage_gets_scoped_privileged_cleanup(tmp_path, monkeypatch):
+def test_root_owned_guest_storage_gets_scoped_privileged_cleanup(tmp_path):
     scratch = tmp_path / "soldr-windows-guest-test"
     scratch.mkdir()
-    rmtree = probe.shutil.rmtree
     calls = []
 
-    def denied(_path):
+    def denied(_path: Path) -> None:
         raise PermissionError("root-owned Docker storage")
 
-    def fake_run(*command, **_kwargs):
+    def fake_run(*command):
         calls.append(command)
-        rmtree(scratch)
+        shutil.rmtree(scratch)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    async def fake_host_transport(plan):
-        res = fake_run(*plan.argv)
-        return AsyncCommandOutcome(
-            reason=TerminationReason.COMPLETED,
-            returncode=res.returncode,
-            stdout=res.stdout.encode("utf-8"),
-            stderr=res.stderr.encode("utf-8"),
-            partial=PartialOutputStatus(
-                stdout=PipeDrainState.COMPLETE,
-                stderr=PipeDrainState.COMPLETE,
-                cleanup=CleanupState.NOT_NEEDED,
-            ),
-            elapsed_secs=0.01,
+    asyncio.run(
+        probe._remove_scratch(
+            scratch,
+            "test",
+            privileged_root=tmp_path,
+            remove_tree=denied,
+            binary_host=_binary_host(fake_run),
         )
-
-    monkeypatch.setattr(probe.shutil, "rmtree", denied)
-    monkeypatch.setattr(
-        probe,
-        "_make_binary_host_client",
-        lambda: AsyncBinaryHostClient(transport=fake_host_transport),
     )
-    asyncio.run(probe._remove_scratch(scratch, "test", privileged_root=tmp_path))
     assert not scratch.exists()
     assert calls == [("sudo", "rm", "-rf", "--", str(scratch))]
 
 
-def test_privileged_cleanup_refuses_unowned_path(tmp_path, monkeypatch):
+def test_privileged_cleanup_refuses_unowned_path(tmp_path):
     scratch = tmp_path / "unrelated"
     scratch.mkdir()
 
-    def denied(_path):
+    def denied(_path: Path) -> None:
         raise PermissionError("root-owned")
 
-    monkeypatch.setattr(probe.shutil, "rmtree", denied)
-
-    async def unexpected_transport(_plan):
+    def unexpected(*_command):
         raise AssertionError("sudo must not remove an unrelated directory")
 
-    monkeypatch.setattr(
-        probe,
-        "_make_binary_host_client",
-        lambda: AsyncBinaryHostClient(transport=unexpected_transport),
-    )
     try:
-        asyncio.run(probe._remove_scratch(scratch, "test", privileged_root=tmp_path))
+        asyncio.run(
+            probe._remove_scratch(
+                scratch,
+                "test",
+                privileged_root=tmp_path,
+                remove_tree=denied,
+                binary_host=_binary_host(unexpected),
+            )
+        )
     except PermissionError:
         pass
     else:
         raise AssertionError("unowned scratch path should be rejected")
 
 
-def test_privileged_cleanup_failure_is_not_hidden(tmp_path, monkeypatch):
+def test_privileged_cleanup_failure_is_not_hidden(tmp_path):
     scratch = tmp_path / "soldr-windows-guest-test"
     scratch.mkdir()
-    rmtree = probe.shutil.rmtree
 
-    def denied(_path):
+    def denied(_path: Path) -> None:
         raise PermissionError("root-owned")
 
-    async def sudo_denied_transport(_plan):
-        return AsyncCommandOutcome(
-            reason=TerminationReason.COMPLETED,
-            returncode=1,
-            stdout=b"",
-            stderr=b"sudo rm denied",
-            partial=PartialOutputStatus(
-                stdout=PipeDrainState.COMPLETE,
-                stderr=PipeDrainState.COMPLETE,
-                cleanup=CleanupState.NOT_NEEDED,
-            ),
-            elapsed_secs=0.01,
-        )
+    def sudo_denied(*_command):
+        return SimpleNamespace(stdout="", stderr="sudo rm denied", returncode=1)
 
-    monkeypatch.setattr(probe.shutil, "rmtree", denied)
-    monkeypatch.setattr(
-        probe,
-        "_make_binary_host_client",
-        lambda: AsyncBinaryHostClient(transport=sudo_denied_transport),
-    )
     try:
-        asyncio.run(probe._remove_scratch(scratch, "test", privileged_root=tmp_path))
+        asyncio.run(
+            probe._remove_scratch(
+                scratch,
+                "test",
+                privileged_root=tmp_path,
+                remove_tree=denied,
+                binary_host=_binary_host(sudo_denied),
+            )
+        )
     except OSError as exc:
         assert "sudo rm denied" in str(exc)
     else:
         raise AssertionError("failed privileged cleanup must be reported")
     finally:
-        rmtree(scratch)
+        shutil.rmtree(scratch)
 
 
-def test_scratch_cleanup_failure_is_a_failing_no_go(tmp_path, monkeypatch):
+def test_scratch_cleanup_failure_is_a_failing_no_go(tmp_path):
     scratch = tmp_path / "soldr-windows-guest-test"
     output = tmp_path / "result.json"
-    monkeypatch.setattr(probe, "_kvm_usable", AsyncMock(side_effect=lambda: False))
 
-    def denied(_path):
+    def denied(_path: Path) -> None:
         raise PermissionError("root-owned")
 
-    monkeypatch.setattr(probe.shutil, "rmtree", denied)
-    args = Namespace(
-        repo=ROOT,
-        artifact=tmp_path,
-        scratch=scratch,
-        output=output,
-        run_id="test",
-        timeout_seconds=1,
-    )
-    assert probe.run_probe(args) == 1
+    args = _args(tmp_path, scratch=str(scratch), output=str(output))
+    deps = _deps(kvm_usable=_kvm_no, remove_tree=denied)
+    assert probe.run_probe(args, deps) == 1
     report = json.loads(output.read_text())
     assert report["decision"] == "no-go"
     assert "cleanup failed" in report["reason"].lower()
 
 
-def test_shell_and_replay_have_distinct_timestamps(tmp_path, monkeypatch):  # noqa: C901
-    monkeypatch.setattr(probe, "_kvm_usable", AsyncMock(side_effect=lambda: True))
-    monkeypatch.setattr(
-        probe.shutil, "disk_usage", lambda _: SimpleNamespace(free=60 * 1024**3)
-    )
-    monkeypatch.setattr(probe.time, "sleep", lambda _: None)
-    clock = iter([105.0, 107.0, 110.0])
-    monkeypatch.setattr(probe.time, "time", lambda: next(clock))
+def test_shell_and_replay_have_distinct_timestamps(tmp_path):  # noqa: C901
     marker_times = iter([107.0, 107.5, 108.0, 108.2, 108.7, 110.0])
-    monkeypatch.setattr(probe, "_host_created_at", lambda *_: next(marker_times))
+
+    def host_created_at(_path: Path, _started: float) -> float | None:
+        return next(marker_times)
+
+    async def disk_zero(_storage: Path, *, compress: bool = True) -> probe.DiskMeasure:
+        return probe.DiskMeasure()
+
     shared = tmp_path / "scratch" / "shared"
-
-    def stage(_repo, _artifact, shared_dir, oem_dir):
-        shared_dir.mkdir()
-        oem_dir.mkdir()
-
-    monkeypatch.setattr(probe, "_stage_payload", AsyncMock(side_effect=stage))
-    monkeypatch.setattr(
-        probe, "_disk_measure", AsyncMock(side_effect=lambda _: probe.DiskMeasure())
-    )
     inspections = 0
 
-    def fake_run(*command, **_kwargs):
+    def fake_run(*command):
         nonlocal inspections
         if command[:2] == ("docker", "inspect") and len(command) == 3:
             return SimpleNamespace(stdout="", stderr="No such object", returncode=1)
@@ -484,17 +489,18 @@ def test_shell_and_replay_have_distinct_timestamps(tmp_path, monkeypatch):  # no
             return SimpleNamespace(stdout="true", stderr="", returncode=0)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    _patch_async_clients(monkeypatch, fake_run)
-    output = tmp_path / "result.json"
-    args = Namespace(
-        repo=ROOT,
-        artifact=tmp_path,
-        scratch=tmp_path / "scratch",
-        output=output,
-        run_id="test",
-        timeout_seconds=1,
+    deps = _client_deps(
+        fake_run,
+        kvm_usable=_kvm_yes,
+        free_bytes=_roomy_disk,
+        wall_clock=lambda: 105.0,
+        host_created_at=host_created_at,
+        stage_payload=_stage_dirs,
+        disk_measure=disk_zero,
     )
-    assert probe.run_probe(args) == 0
+    output = tmp_path / "result.json"
+    args = _args(tmp_path, output=str(output))
+    assert probe.run_probe(args, deps) == 0
     report = json.loads(output.read_text())
     assert report["timings"]["usable_shell_seconds"] == 2
     assert report["timings"]["runtime_prep_seconds"] == 0.5
@@ -511,17 +517,10 @@ def test_shell_and_replay_have_distinct_timestamps(tmp_path, monkeypatch):  # no
     assert not shared.exists()
 
 
-def test_operational_failure_reports_no_go_and_cleans_unique_container(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(probe, "_kvm_usable", AsyncMock(side_effect=lambda: True))
-    monkeypatch.setattr(
-        probe.shutil, "disk_usage", lambda _: SimpleNamespace(free=60 * 1024**3)
-    )
-    monkeypatch.setattr(probe, "_stage_payload", AsyncMock(return_value=None))
+def test_operational_failure_reports_no_go_and_cleans_unique_container(tmp_path):
     calls = []
 
-    def fake_run(*command, **_kwargs):
+    def fake_run(*command):
         calls.append(command)
         if command[:2] == ("docker", "run"):
             raise OSError("simulated Docker launch failure")
@@ -529,17 +528,15 @@ def test_operational_failure_reports_no_go_and_cleans_unique_container(
             return SimpleNamespace(stdout="", stderr="No such object", returncode=1)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    _patch_async_clients(monkeypatch, fake_run)
-    output = tmp_path / "result.json"
-    args = Namespace(
-        repo=ROOT,
-        artifact=tmp_path,
-        scratch=tmp_path / "scratch",
-        output=output,
-        run_id="test",
-        timeout_seconds=1,
+    deps = _client_deps(
+        fake_run,
+        kvm_usable=_kvm_yes,
+        free_bytes=_roomy_disk,
+        stage_payload=_stage_noop,
     )
-    assert probe.run_probe(args) == 0
+    output = tmp_path / "result.json"
+    args = _args(tmp_path, output=str(output))
+    assert probe.run_probe(args, deps) == 0
     report = json.loads(output.read_text())
     assert report["decision"] == "no-go"
     assert "simulated Docker launch failure" in report["reason"]
@@ -547,15 +544,10 @@ def test_operational_failure_reports_no_go_and_cleans_unique_container(
     assert not (tmp_path / "scratch").exists()
 
 
-def test_desktop_launch_uses_11e_without_server_core_override(tmp_path, monkeypatch):
-    monkeypatch.setattr(probe, "_kvm_usable", AsyncMock(side_effect=lambda: True))
-    monkeypatch.setattr(
-        probe.shutil, "disk_usage", lambda _: SimpleNamespace(free=60 * 1024**3)
-    )
-    monkeypatch.setattr(probe, "_stage_payload", AsyncMock(return_value=None))
+def test_desktop_launch_uses_11e_without_server_core_override(tmp_path):
     launches = []
 
-    def fake_run(*command, **_kwargs):
+    def fake_run(*command):
         if command[:2] == ("docker", "run"):
             launches.append(command)
             raise OSError("simulated Docker launch failure")
@@ -563,18 +555,15 @@ def test_desktop_launch_uses_11e_without_server_core_override(tmp_path, monkeypa
             return SimpleNamespace(stdout="", stderr="No such object", returncode=1)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    _patch_async_clients(monkeypatch, fake_run)
-    output = tmp_path / "result.json"
-    args = Namespace(
-        repo=ROOT,
-        artifact=tmp_path,
-        scratch=tmp_path / "scratch",
-        output=output,
-        run_id="test",
-        timeout_seconds=1,
-        guest_edition="win11-enterprise",
+    deps = _client_deps(
+        fake_run,
+        kvm_usable=_kvm_yes,
+        free_bytes=_roomy_disk,
+        stage_payload=_stage_noop,
     )
-    assert probe.run_probe(args) == 0
+    output = tmp_path / "result.json"
+    args = _args(tmp_path, output=str(output), guest_edition="win11-enterprise")
+    assert probe.run_probe(args, deps) == 0
     assert len(launches) == 1
     assert "VERSION=11e" in launches[0]
     assert "EDITION=core" not in launches[0]
@@ -592,43 +581,30 @@ def test_host_marker_time_uses_file_change_time(tmp_path):
     assert started <= created <= probe.time.time()
 
 
-def test_cleanup_failure_is_reported_and_fails_workflow(tmp_path, monkeypatch):
-    monkeypatch.setattr(probe, "_kvm_usable", AsyncMock(side_effect=lambda: True))
-    monkeypatch.setattr(
-        probe.shutil, "disk_usage", lambda _: SimpleNamespace(free=60 * 1024**3)
-    )
-    monkeypatch.setattr(probe, "_stage_payload", AsyncMock(return_value=None))
-
-    def fake_run(*command, **_kwargs):
+def test_cleanup_failure_is_reported_and_fails_workflow(tmp_path):
+    def fake_run(*command):
         if command[:2] == ("docker", "run"):
             raise OSError("launch failed")
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    _patch_async_clients(monkeypatch, fake_run)
-    output = tmp_path / "result.json"
-    args = Namespace(
-        repo=ROOT,
-        artifact=tmp_path,
-        scratch=tmp_path / "scratch",
-        output=output,
-        run_id="test",
-        timeout_seconds=1,
+    deps = _client_deps(
+        fake_run,
+        kvm_usable=_kvm_yes,
+        free_bytes=_roomy_disk,
+        stage_payload=_stage_noop,
     )
-    assert probe.run_probe(args) == 1
+    output = tmp_path / "result.json"
+    args = _args(tmp_path, output=str(output))
+    assert probe.run_probe(args, deps) == 1
     report = json.loads(output.read_text())
     assert report["decision"] == "no-go"
     assert "cleanup failed" in report["reason"].lower()
 
 
-def test_log_failure_still_attempts_container_removal(tmp_path, monkeypatch):
-    monkeypatch.setattr(probe, "_kvm_usable", AsyncMock(side_effect=lambda: True))
-    monkeypatch.setattr(
-        probe.shutil, "disk_usage", lambda _: SimpleNamespace(free=60 * 1024**3)
-    )
-    monkeypatch.setattr(probe, "_stage_payload", AsyncMock(return_value=None))
+def test_log_failure_still_attempts_container_removal(tmp_path):
     calls = []
 
-    def fake_run(*command, **_kwargs):
+    def fake_run(*command):
         calls.append(command)
         if command[:2] == ("docker", "run"):
             raise OSError("launch failed")
@@ -638,16 +614,14 @@ def test_log_failure_still_attempts_container_removal(tmp_path, monkeypatch):
             return SimpleNamespace(stdout="", stderr="No such object", returncode=1)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    _patch_async_clients(monkeypatch, fake_run)
-    args = Namespace(
-        repo=ROOT,
-        artifact=tmp_path,
-        scratch=tmp_path / "scratch",
-        output=tmp_path / "result.json",
-        run_id="test",
-        timeout_seconds=1,
+    deps = _client_deps(
+        fake_run,
+        kvm_usable=_kvm_yes,
+        free_bytes=_roomy_disk,
+        stage_payload=_stage_noop,
     )
-    assert probe.run_probe(args) == 0
+    args = _args(tmp_path)
+    assert probe.run_probe(args, deps) == 0
     assert any(command[:3] == ("docker", "rm", "-f") for command in calls)
     assert not (tmp_path / "scratch").exists()
 
@@ -861,7 +835,7 @@ def test_export_refuses_a_disk_dockur_never_marked_installed(tmp_path):
         raise AssertionError("an unfinished install must not be exported")
 
 
-def test_export_is_a_sparse_tar_without_the_iso(tmp_path, monkeypatch):
+def test_export_is_a_sparse_tar_without_the_iso(tmp_path):
     storage = tmp_path / "storage"
     storage.mkdir()
     (storage / "windows.boot").write_text("")
@@ -889,25 +863,28 @@ def test_export_is_a_sparse_tar_without_the_iso(tmp_path, monkeypatch):
             elapsed_secs=0.01,
         )
 
-    monkeypatch.setattr(
-        probe,
-        "_make_archive_client",
-        lambda: AsyncArchiveClient(pipeline_transport=fake_pipeline_transport),
-    )
     destination = tmp_path / "disk.tar.zst"
-    measured = asyncio.run(probe._export_disk(storage, destination))
+    measured = asyncio.run(
+        probe._export_disk(
+            storage,
+            destination,
+            make_archive=lambda: AsyncArchiveClient(
+                pipeline_transport=fake_pipeline_transport
+            ),
+        )
+    )
     tar = commands[0]
     assert tar[:2] == ("sudo", "tar")
     assert "--sparse" in tar and "--exclude=*.iso" in tar
     assert commands[1][0] == "zstd"
     assert measured.compressed_bytes == len(b"tar-stream")
-    assert measured.export_seconds >= 0
+    assert measured.export_seconds is not None and measured.export_seconds >= 0
 
 
-def test_delete_artifact_removes_only_the_named_run_artifact(monkeypatch):
+def test_delete_artifact_removes_only_the_named_run_artifact():
     calls = []
 
-    def fake_run(*command, **_kwargs):
+    def fake_run(*command):
         calls.append(command)
         if "-X" not in command:
             payload = json.dumps(
@@ -922,8 +899,17 @@ def test_delete_artifact_removes_only_the_named_run_artifact(monkeypatch):
             return SimpleNamespace(stdout=payload, stderr="", returncode=0)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    _patch_async_clients(monkeypatch, fake_run)
-    assert probe.delete_run_artifact("o/r", "42", "windows-guest-disk-image") == 2
+    deps = _client_deps(fake_run)
+    assert (
+        probe.delete_run_artifact(
+            "o/r",
+            "42",
+            "windows-guest-disk-image",
+            gh_read=deps.gh_read,
+            gh_mutation=deps.gh_mutation,
+        )
+        == 2
+    )
     assert "repos/o/r/actions/runs/42/artifacts" in calls[0]
     assert calls[1][-1] == "repos/o/r/actions/artifacts/111"
     assert calls[2][-1] == "repos/o/r/actions/artifacts/222"
@@ -963,21 +949,15 @@ def test_guest_registers_a_warm_logon_probe_for_the_restored_disk():
     )
 
 
-def _restore_args(tmp_path, **overrides):
-    values = {
-        "mode": "restore",
-        "repo": ROOT,
-        "artifact": tmp_path,
-        "scratch": tmp_path / "scratch",
-        "output": tmp_path / "restore.json",
-        "run_id": "7-restore",
-        "timeout_seconds": 1,
-        "disk_run_id": "7",
-        "repository": "o/r",
-        "budget_manifest": None,
-    }
-    values.update(overrides)
-    return Namespace(**values)
+def _restore_args(tmp_path):
+    return _args(
+        tmp_path,
+        mode=probe.ProbeMode.RESTORE,
+        output=str(tmp_path / "restore.json"),
+        run_id="7-restore",
+        disk_run_id="7",
+        repository="o/r",
+    )
 
 
 def _restore_run_stub(shared, calls):
@@ -989,7 +969,7 @@ def _restore_run_stub(shared, calls):
     """
     state = {"inspections": 0}
 
-    def fake_run(*command, **_kwargs):
+    def fake_run(*command):
         calls.append(command)
         if command[:3] == ("gh", "run", "download"):
             target = Path(command[command.index("-D") + 1])
@@ -1040,35 +1020,44 @@ def _advance_warm_replay(shared, inspection):
         )
 
 
-def test_restore_mode_times_download_extract_boot_and_warm_replay(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(probe, "_kvm_usable", AsyncMock(side_effect=lambda: True))
-    monkeypatch.setattr(
-        probe.shutil, "disk_usage", lambda _: SimpleNamespace(free=60 * 1024**3)
-    )
-    monkeypatch.setattr(probe.time, "sleep", lambda _: None)
-    monkeypatch.setattr(probe.time, "time", lambda: 1000.0)
+def test_restore_mode_times_download_extract_boot_and_warm_replay(tmp_path):
     marker_times = iter([1070.0, 1080.0, 1110.0])
-    monkeypatch.setattr(probe, "_host_created_at", lambda *_: next(marker_times))
-    monkeypatch.setattr(
-        probe, "_extract_disk", AsyncMock(side_effect=lambda archive, storage: 40.0)
-    )
     staged = []
 
-    def stage(_repo, _artifact, shared_dir, oem_dir, *, fetch_tools=True):
+    def host_created_at(_path: Path, _started: float) -> float | None:
+        return next(marker_times)
+
+    async def extract(_archive: Path, _storage: Path) -> float:
+        return 40.0
+
+    async def stage(
+        _repo: object,
+        _artifact: object,
+        shared_dir: Path,
+        oem_dir: Path,
+        *,
+        fetch_tools: bool = True,
+    ) -> Path:
         staged.append(fetch_tools)
         shared_dir.mkdir()
         oem_dir.mkdir()
+        return Path(".")
 
-    monkeypatch.setattr(probe, "_stage_payload", AsyncMock(side_effect=stage))
     shared = tmp_path / "scratch" / "shared"
     calls = []
     fake_run = _restore_run_stub(shared, calls)
-    _patch_async_clients(monkeypatch, fake_run)
+    deps = _client_deps(
+        fake_run,
+        kvm_usable=_kvm_yes,
+        free_bytes=_roomy_disk,
+        wall_clock=lambda: 1000.0,
+        host_created_at=host_created_at,
+        stage_payload=stage,
+        extract_disk=extract,
+    )
     args = _restore_args(tmp_path)
-    assert probe.run_probe(args) == 0
-    report = json.loads(args.output.read_text())
+    assert probe.run_probe(args, deps) == 0
+    report = json.loads(Path(args.output).read_text())
     assert staged == [False]
     assert report["mode"] == "restore"
     assert report["reinstalled"] is False
@@ -1090,44 +1079,23 @@ def test_restore_mode_times_download_extract_boot_and_warm_replay(
 
 
 def test_cold_mode_exports_only_a_disk_with_the_warm_task(tmp_path, monkeypatch):
-    monkeypatch.setattr(probe, "_kvm_usable", AsyncMock(side_effect=lambda: True))
-    monkeypatch.setattr(
-        probe.shutil, "disk_usage", lambda _: SimpleNamespace(free=60 * 1024**3)
-    )
-    monkeypatch.setattr(probe.time, "sleep", lambda _: None)
-    monkeypatch.setattr(probe, "_host_created_at", lambda *_: None)
-    monkeypatch.setattr(
-        probe,
-        "_stage_payload",
-        AsyncMock(
-            side_effect=lambda _r, _a, shared_dir, oem_dir: (
-                shared_dir.mkdir(),
-                oem_dir.mkdir(),
-            )
-        ),
-    )
-    monkeypatch.setattr(
-        probe,
-        "_disk_measure",
-        AsyncMock(
-            side_effect=lambda _s, compress=True: probe.DiskMeasure(
-                image_bytes=1, emit=("image_bytes",)
-            )
-        ),
-    )
+    async def disk_measure(
+        _storage: Path, *, compress: bool = True
+    ) -> probe.DiskMeasure:
+        return probe.DiskMeasure(image_bytes=1, emit=("image_bytes",))
+
     exports = []
 
-    def fake_export(storage, destination):
+    async def fake_export(storage: Path, destination: Path) -> probe.DiskMeasure:
         exports.append(destination)
         return probe.DiskMeasure(compressed_bytes=99, export_seconds=3.0)
 
-    monkeypatch.setattr(probe, "_export_disk", AsyncMock(side_effect=fake_export))
     github_output = tmp_path / "github-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
     shared = tmp_path / "scratch" / "shared"
     warm_task = True
 
-    def fake_run(*command, **_kwargs):
+    def fake_run(*command):
         if command[:2] == ("docker", "inspect") and len(command) == 3:
             return SimpleNamespace(stdout="", stderr="No such object", returncode=1)
         if command[:2] == ("docker", "inspect"):
@@ -1137,23 +1105,25 @@ def test_cold_mode_exports_only_a_disk_with_the_warm_task(tmp_path, monkeypatch)
             return SimpleNamespace(stdout="true", stderr="", returncode=0)
         return SimpleNamespace(stdout="", stderr="", returncode=0)
 
-    _patch_async_clients(monkeypatch, fake_run)
+    deps = _client_deps(
+        fake_run,
+        kvm_usable=_kvm_yes,
+        free_bytes=_roomy_disk,
+        host_created_at=lambda _path, _started: None,
+        stage_payload=_stage_dirs,
+        disk_measure=disk_measure,
+        export_disk=fake_export,
+    )
 
-    def cold_args(name):
-        return Namespace(
-            mode="cold",
-            repo=ROOT,
-            artifact=tmp_path,
-            scratch=tmp_path / "scratch",
-            output=tmp_path / f"{name}.json",
-            run_id="test",
-            timeout_seconds=1,
+    def cold_args(name: str) -> probe.ProbeArgs:
+        return _args(
+            tmp_path,
+            output=str(tmp_path / f"{name}.json"),
             export_disk="true",
             export_dir=str(tmp_path / "export"),
-            repository=None,
         )
 
-    assert probe.run_probe(cold_args("with-task")) == 0
+    assert probe.run_probe(cold_args("with-task"), deps) == 0
     report = json.loads((tmp_path / "with-task.json").read_text())
     assert exports == [tmp_path / "export" / probe.DISK_EXPORT_NAME]
     assert report["disk"]["compressed_bytes"] == 99
@@ -1163,6 +1133,115 @@ def test_cold_mode_exports_only_a_disk_with_the_warm_task(tmp_path, monkeypatch)
     warm_task = False
     exports.clear()
     github_output.unlink()
-    assert probe.run_probe(cold_args("without-task")) == 0
+    assert probe.run_probe(cold_args("without-task"), deps) == 0
     assert not exports
     assert not github_output.exists()
+
+
+def test_every_record_field_is_serialized_by_name():
+    """A field added to a record must also reach `_named`, or this fails."""
+    report = probe.make_report(
+        host=probe.HostInfo(kvm=True),
+        timings=probe.PhaseTimings(),
+        guest=None,
+        disk=probe.DiskMeasure(),
+    )
+    records = (
+        probe.HostInfo(),
+        probe.PhaseTimings(),
+        probe.DiskMeasure(),
+        probe.CacheBudget(),
+        report.nextest,
+        probe.GuestCapabilities(),
+        report,
+    )
+    for record in records:
+        declared = {item.name for item in fields(record)}
+        if isinstance(record, probe.ProbeReport):
+            # The JSON spells `detail` as `reason`; every other field is kept.
+            declared = (declared - {"detail"}) | {"reason"}
+        assert set(probe._named(record)) == declared, type(record).__name__
+
+
+def _only(expected: tuple[str, ...], effect: Callable[[], None]):
+    """A host command fake that performs `effect` for `expected` and fails otherwise."""
+
+    def run(*command):
+        if command != expected:
+            raise AssertionError(f"unexpected host command: {command}")
+        effect()
+        return SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    return run
+
+
+def test_sudo_scratch_removal_runs_only_the_scoped_rm(tmp_path):
+    scratch = tmp_path / "soldr-windows-guest-test"
+    scratch.mkdir()
+
+    def denied(_path: Path) -> None:
+        raise PermissionError("root-owned Docker storage")
+
+    fake = _only(
+        ("sudo", "rm", "-rf", "--", str(scratch)),
+        lambda: shutil.rmtree(scratch),
+    )
+    asyncio.run(
+        probe._remove_scratch(
+            scratch,
+            "test",
+            privileged_root=tmp_path,
+            remove_tree=denied,
+            binary_host=_binary_host(fake),
+        )
+    )
+    assert not scratch.exists()
+
+
+def test_sudo_kvm_chmod_runs_only_the_device_chmod():
+    device = Path("/dev/null")  # a character device this test can stat
+    answers = iter([False, True])  # root-only until the chmod, then usable
+    fake = _only(
+        ("sudo", "chmod", "0666", str(device)),
+        lambda: None,
+    )
+    usable = asyncio.run(
+        probe._kvm_usable(
+            binary_host=_binary_host(fake),
+            device=device,
+            access=lambda _path, _mode: next(answers),
+        )
+    )
+    assert usable is True
+
+
+def test_sudo_scratch_install_runs_only_the_scoped_install(tmp_path):
+    scratch = tmp_path / "unique-scratch"
+
+    def root_owned_mkdir(path: Path) -> None:
+        if path == scratch:
+            raise PermissionError("root-owned /mnt")
+        path.mkdir(parents=True)
+
+    fake = _only(
+        (
+            "sudo",
+            "install",
+            "-d",
+            "-o",
+            str(os.getuid()),
+            "-g",
+            str(os.getgid()),
+            str(scratch),
+        ),
+        lambda: scratch.mkdir(),
+    )
+    asyncio.run(
+        probe._prepare_scratch(
+            scratch,
+            privileged_root=tmp_path,
+            make_dir=root_owned_mkdir,
+            binary_host=_binary_host(fake),
+        )
+    )
+    assert scratch.is_dir()

@@ -36,7 +36,7 @@ import sys
 from collections.abc import Awaitable, Callable, Sequence
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 # File-backed capture (PY-003): no capture-then-wait through a pipe.
 _ROOT = Path(__file__).resolve().parents[2]
@@ -123,8 +123,21 @@ def render_non_blocking_warning(*, github_actions: bool) -> str:
     return f"audit policy: warning: {NON_BLOCKING_WARNING_BODY}"
 
 
-async def run_audit() -> int:
-    result = await AsyncSoldrClient().cargo(
+class HasReturncode(Protocol):
+    @property
+    def returncode(self) -> int: ...
+
+
+class CargoRunner(Protocol):
+    """`AsyncSoldrClient`: runs a `cargo` subcommand and reports its exit code."""
+
+    async def cargo(
+        self, command: SoldrCargoAudit, /, *, stdio_mode: StdioMode, check: bool
+    ) -> HasReturncode: ...
+
+
+async def run_audit(make_client: Callable[[], CargoRunner] = AsyncSoldrClient) -> int:
+    result = await make_client().cargo(
         SoldrCargoAudit(), stdio_mode=StdioMode.INHERIT, check=False
     )
     return result.returncode

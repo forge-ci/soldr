@@ -128,9 +128,7 @@ class TestCatalogueIntegrity:
                 publication_fetch(NO_REQUESTS), index, "crgx", "#47"
             )
 
-    def test_fetch_checks_asset_before_extracting(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_fetch_checks_asset_before_extracting(self, tmp_path: Path) -> None:
         archive = zip_with("bin/crgx", b"crgx")
         catalog = catalog_of(
             {
@@ -154,11 +152,11 @@ class TestCatalogueIntegrity:
                 ]
             }
         )
-        monkeypatch.setattr(
-            support,
-            "extract_archive",
-            lambda *_args: pytest.fail("must not extract a digest mismatch"),
-        )
+
+        def must_not_extract(
+            _archive: Path, _extract_dir: Path, _target: str, _driver: Path, /
+        ) -> None:
+            pytest.fail("must not extract a digest mismatch")
 
         url = "https://example.invalid/crgx.zip"
         with (
@@ -175,6 +173,7 @@ class TestCatalogueIntegrity:
                 driver=tmp_path / "soldr",
                 issue_url="#47",
                 github_env=tmp_path / "github-env",
+                extract=must_not_extract,
             )
         assert server.hits[url] == 1
 

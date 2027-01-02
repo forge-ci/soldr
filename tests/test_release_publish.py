@@ -16,7 +16,6 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -386,11 +385,12 @@ def test_permanent_failures_are_not_retried() -> None:
         assert result.returncode == 1 and len(calls) == 1, stderr
 
 
-def test_ensure_tag_retries_a_transient_create(monkeypatch) -> None:
-    monkeypatch.setattr(MODULE.asyncio, "sleep", AsyncMock())
+def test_ensure_tag_retries_a_transient_create() -> None:
     run = FakeGh([Reply(1, "HTTP 404"), Reply(1, "HTTP 500"), Reply(0)])
     calls = run.calls
-    assert asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run)) == 0
+    assert (
+        asyncio.run(MODULE.ensure_tag(REPO, TAG, SHA, run, sleep=lambda _s: None)) == 0
+    )
     assert len(calls) == 3
 
 

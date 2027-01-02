@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +34,22 @@ class CookPlan:
     harness_volume: str
     target_volume: str
     cargo_volume: str
+
+
+@dataclass(frozen=True)
+class VolumeKind:
+    """One volume of a plan; the label is only for assertion messages."""
+
+    label: str
+    read: Callable[[CookPlan], str]
+
+
+HARNESS_VOLUME = VolumeKind("harness_volume", lambda plan: plan.harness_volume)
+SHARED_VOLUMES = (
+    VolumeKind("target_volume", lambda plan: plan.target_volume),
+    VolumeKind("cargo_volume", lambda plan: plan.cargo_volume),
+)
+VOLUMES = (HARNESS_VOLUME, *SHARED_VOLUMES)
 
 
 def find_bash() -> str | None:
@@ -102,9 +119,11 @@ def plan_for(root: Path) -> CookPlan:
 def test_sibling_checkouts_get_distinct_volumes(tmp_path: Path) -> None:
     plans = {name: plan_for(tmp_path / name) for name in ("soldr", "soldr2", "soldr3")}
 
-    for key in ("harness_volume", "target_volume", "cargo_volume"):
-        names = [getattr(plan, key) for plan in plans.values()]
-        assert len(set(names)) == len(names), f"{key} collided across roots: {names}"
+    for volume in VOLUMES:
+        names = [volume.read(plan) for plan in plans.values()]
+        assert len(set(names)) == len(names), (
+            f"{volume.label} collided across roots: {names}"
+        )
 
     # The harness volume is force-removed every run; a collision there would
     # destroy another checkout's in-flight state.
@@ -114,11 +133,11 @@ def test_sibling_checkouts_get_distinct_volumes(tmp_path: Path) -> None:
 def test_volume_names_are_docker_safe_and_readable(tmp_path: Path) -> None:
     plan = plan_for(tmp_path / "soldr2")
 
-    for key in ("harness_volume", "target_volume", "cargo_volume"):
-        name = getattr(plan, key)
+    for volume in VOLUMES:
+        name = volume.read(plan)
         assert name[0].isalnum(), name
         assert all(char.isalnum() or char in "_.-" for char in name), name
-        assert "soldr2" in name, f"{key} should carry the leaf name: {name}"
+        assert "soldr2" in name, f"{volume.label} should carry the leaf name: {name}"
 
 
 def test_plan_is_deterministic(tmp_path: Path) -> None:
@@ -176,5 +195,5 @@ def test_linked_worktree_shares_warm_volumes_but_not_harness(tmp_path: Path) -> 
     assert worktree_plan.source_root == root_plan.source_root
     assert worktree_plan.worktree_root != root_plan.worktree_root
     assert worktree_plan.harness_volume != root_plan.harness_volume
-    for key in ("target_volume", "cargo_volume"):
-        assert getattr(worktree_plan, key) == getattr(root_plan, key)
+    for volume in SHARED_VOLUMES:
+        assert volume.read(worktree_plan) == volume.read(root_plan), volume.label

@@ -13,6 +13,7 @@ baselined into uselessness, which is the same outcome more slowly.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -337,9 +338,21 @@ def test_repository_has_zero_unpinned_jobs(guard):
     assert guard.unpinned_jobs(guard.WORKFLOW_DIR) == set()
 
 
-def test_baseline_is_retired(guard):
-    """soldr#5550 (BR-6): once burned to 0, BASELINE must be retired."""
-    assert not hasattr(guard, "BASELINE")
+def test_baseline_is_retired():
+    """soldr#5550 (BR-6): once burned to 0, BASELINE must be retired.
+
+    Read the source instead of the module: no name `BASELINE` may be bound at top level.
+    """
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    bound: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            bound.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            bound.add(node.target.id)
+        elif isinstance(node, ast.ImportFrom):
+            bound.update(a.asname or a.name for a in node.names)
+    assert "BASELINE" not in bound
 
 
 def test_cross_build_does_not_rely_on_ambient_uv(guard):
@@ -355,14 +368,12 @@ def test_cross_build_does_not_rely_on_ambient_uv(guard):
 # --------------------------------- exit codes ----------------------------------
 
 
-def test_main_passes_when_repository_has_zero_unpinned_jobs(guard, monkeypatch, capsys):
-    # main() parses the real sys.argv, which under pytest is pytest's own.
-    monkeypatch.setattr("sys.argv", ["check"])
-    assert guard.main() == 0
+def test_main_passes_when_repository_has_zero_unpinned_jobs(guard, capsys):
+    assert guard.main([]) == 0
     assert "0 unpinned jobs" in capsys.readouterr().out
 
 
-def test_main_fails_on_a_new_unpinned_job(guard, tmp_path, monkeypatch, capsys):
+def test_main_fails_on_a_new_unpinned_job(guard, tmp_path, capsys):
     write_workflow(
         tmp_path,
         "brand-new.yml",
@@ -373,8 +384,7 @@ jobs:
       - run: python3 .github/scripts/whatever.py
 """,
     )
-    monkeypatch.setattr("sys.argv", ["check", "--workflow-dir", str(tmp_path)])
-    assert guard.main() == 1
+    assert guard.main(["--workflow-dir", str(tmp_path)]) == 1
     out = capsys.readouterr().out
     assert "brand-new.yml" in out and "fresh" in out
     # The message has to say what to do; a guard that only says "no" gets

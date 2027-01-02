@@ -14,7 +14,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 from conftest import load_script_module
@@ -116,10 +115,15 @@ def test_perf_local_buildx_failure_warns_with_stderr(monkeypatch, tmp_path, caps
 
 def test_perf_local_gc_failure_warns_with_stderr(monkeypatch, tmp_path, capsys):
     fake_docker(monkeypatch, tmp_path, 1, "MARKER_GC_3386")
-    monkeypatch.setattr(
-        PERF_LOCAL, "_builder_exists_async", AsyncMock(return_value=True)
+
+    async def builder_present(_docker: object) -> bool:
+        return True
+
+    asyncio.run(
+        PERF_LOCAL.incremental_buildkit_gc_async(
+            PERF_LOCAL._make_docker_client(), builder_exists=builder_present
+        )
     )
-    PERF_LOCAL.incremental_buildkit_gc()
     err = capsys.readouterr().err
     assert "soldr BuildKit GC failed" in err
     assert "MARKER_GC_3386" in err

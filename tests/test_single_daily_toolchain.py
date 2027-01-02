@@ -10,8 +10,10 @@ the repository's ``rust-toolchain.toml`` selects the compiler. A floating
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 
 from soldr._process import run_captured
 
@@ -32,9 +34,10 @@ SCRIPT_PINS = {
 }
 
 # Scripts that read rust-toolchain.toml dynamically via _tools.targets.
-DYNAMIC_SCRIPT_PINS = {
-    ".github/scripts/native_release_build.py": "TOOLCHAIN",
-    ".github/scripts/build_release_wheel.py": "SOLDR_TOOLCHAIN",
+# Each script's module-level pin, read by name so a rename is a visible failure.
+DYNAMIC_SCRIPT_PINS: dict[str, Callable[[ModuleType], str]] = {
+    ".github/scripts/native_release_build.py": lambda mod: mod.TOOLCHAIN,
+    ".github/scripts/build_release_wheel.py": lambda mod: mod.SOLDR_TOOLCHAIN,
 }
 
 
@@ -154,9 +157,9 @@ def test_dynamic_release_script_pins_read_rust_toolchain_toml():
     from conftest import load_script_module
 
     pin = root_pin()
-    for rel, name in DYNAMIC_SCRIPT_PINS.items():
+    for rel, pin_of in DYNAMIC_SCRIPT_PINS.items():
         mod = load_script_module(REPO_ROOT / rel, f"pin_check_{Path(rel).stem}")
-        assert getattr(mod, name) == pin, f"{rel}:{name} drifted from {pin}"
+        assert pin_of(mod) == pin, f"{rel} drifted from {pin}"
 
 
 def test_soldr_maturin_task_uses_the_root_pin():

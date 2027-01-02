@@ -23,7 +23,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -80,11 +80,21 @@ def parse_cli(argv: list[str]) -> CliArgs:
     return CliArgs(soldr=raw.soldr, channel=raw.channel, target=raw.target)
 
 
-def main(argv: list[str]) -> int:
+class ProvisionTarget(Protocol):
+    """`provision_target`: install one target through Soldr; raises on failure."""
+
+    def __call__(self, soldr: Path, *, channel: str, target: str) -> None: ...
+
+
+def main(
+    argv: list[str],
+    *,
+    provision: ProvisionTarget = provision_target,
+) -> int:
     args = parse_cli(argv)
 
     try:
-        provision_target(args.soldr, channel=args.channel, target=args.target)
+        provision(args.soldr, channel=args.channel, target=args.target)
     except (OSError, subprocess.CalledProcessError, AsyncSoldrError) as error:
         print(
             f"failed to provision {args.target} through Soldr: {error}", file=sys.stderr

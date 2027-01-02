@@ -20,17 +20,19 @@ from conftest import git, load_script_module
 import soldr._env as _env
 
 ROOT = Path(__file__).resolve().parents[1]
+for _p in (ROOT / "ci",):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 
 
-def _load_ci(monkeypatch: pytest.MonkeyPatch, rel: str, name: str) -> Any:
-    monkeypatch.setattr(sys, "path", [str(ROOT / "ci"), *sys.path])
+def _load_ci(rel: str, name: str) -> Any:
     return load_script_module(ROOT / rel, name)
 
 
 def test_candidate_base_refs_honors_push_base_remote_and_detached_remote_gate_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    graph = _load_ci(monkeypatch, "ci/crate_graph.py", "soldr_crate_graph_5479")
+    graph = _load_ci("ci/crate_graph.py", "soldr_crate_graph_5479")
 
     custom = graph.BaseRefConfig(
         remote="upstream", base="release", is_remote_gate=False
@@ -70,7 +72,7 @@ def test_candidate_base_refs_honors_push_base_remote_and_detached_remote_gate_fa
 def test_changed_paths_honors_custom_base_and_detached_remote_gate_repo(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    graph = _load_ci(monkeypatch, "ci/crate_graph.py", "soldr_crate_graph_git_5479")
+    graph = _load_ci("ci/crate_graph.py", "soldr_crate_graph_git_5479")
 
     # Seed base commit on `release` (no `origin/main` ref exists!).
     git(repo, "checkout", "-q", "-b", "release")
@@ -123,7 +125,7 @@ def test_changed_paths_honors_custom_base_and_detached_remote_gate_repo(
 def test_source_soldr_decision_skips_bootstrap_when_driver_untouched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runner = _load_ci(monkeypatch, "ci/push_rust_lint.py", "soldr_push_rust_5479")
+    runner = _load_ci("ci/push_rust_lint.py", "soldr_push_rust_5479")
 
     capable = runner.SoldrVersion(0, 9, 68)
     old = runner.SoldrVersion(0, 9, 66)
@@ -203,7 +205,7 @@ def test_source_soldr_decision_skips_bootstrap_when_driver_untouched(
 def test_cross_target_concurrency_uncaps_high_vcpu_and_high_disk_dells(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runner = _load_ci(monkeypatch, "ci/push_rust_lint.py", "soldr_push_conc_5479")
+    runner = _load_ci("ci/push_rust_lint.py", "soldr_push_conc_5479")
     gib = 1024**3
 
     # 64-vCPU / 500 GiB Forge Dell (even without CI=1) runs all 10 targets in parallel.
@@ -279,7 +281,7 @@ def test_issue_5558_dell_96gib_volume_and_high_vcpu_governed_by_disk_cap(
     """forge-ci/soldr#5558: Dell `@soldr-gates` has a 96 GiB DISK_LIMIT, so
     free space can never reach 128 GiB; disk_cap = (free - 2 GiB) / 3 GiB
     and workers must govern Dell and high-vCPU hosts directly."""
-    runner = _load_ci(monkeypatch, "ci/push_rust_lint.py", "soldr_push_conc_5558")
+    runner = _load_ci("ci/push_rust_lint.py", "soldr_push_conc_5558")
     gib = 1024**3
 
     for is_ci in (False, True):
@@ -376,7 +378,7 @@ def test_issue_5558_dell_96gib_volume_and_high_vcpu_governed_by_disk_cap(
 def test_attest_sla_evaluator_pure_within_and_breached_snapshots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sla = _load_ci(monkeypatch, "ci/attest_sla.py", "soldr_attest_sla_5479")
+    sla = _load_ci("ci/attest_sla.py", "soldr_attest_sla_5479")
 
     # Within SLA (42.5s <= 120s).
     ok_snap = sla.AttestTimingSnapshot(
@@ -472,7 +474,6 @@ def test_push_emits_sla_warning_when_remote_offload_exceeds_120s(
 
     # Simulate a 145s remote Dell attestation using a deterministic monotonic clock.
     ticks = iter([1000.0, 1002.0, 1002.0, 1145.0, 1145.0])
-    monkeypatch.setattr(push_mod.time, "monotonic", lambda: next(ticks))
 
     def fake_run(_cmd: list[str]) -> int:
         return 0
@@ -486,6 +487,7 @@ def test_push_emits_sla_warning_when_remote_offload_exceeds_120s(
         repo_root=repo_root,
         run_cmd=fake_run,
         exec_prooft=fake_exec,
+        clock=lambda: next(ticks),
     )
     assert rc == 0
     err = capsys.readouterr().err
@@ -500,7 +502,7 @@ def test_candidate_base_refs_prefers_explicit_base_and_base_sha_over_default_ori
     """forge-ci/soldr#5798 Item #13: on main push (HEAD == origin/main) and
     merge_group, explicit --base-ref and BASE_SHA must take precedence over
     the default origin/main fallback so changed_paths never returns []."""
-    graph = _load_ci(monkeypatch, "ci/crate_graph.py", "soldr_crate_graph_5798")
+    graph = _load_ci("ci/crate_graph.py", "soldr_crate_graph_5798")
 
     # BASE_SHA without explicit SOLDR_PUSH_BASE must come before origin/main.
     base_sha = "b" * 40

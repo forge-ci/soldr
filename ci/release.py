@@ -84,6 +84,12 @@ from _tools import (  # noqa: E402 -- source-relative bootstrap
     async_transport_from_completed_process_runner,
     default_async_transport,
 )
+from _tools import (  # noqa: E402 -- source-relative bootstrap
+    RunConclusion as ApiRunConclusion,
+)
+from _tools import (  # noqa: E402 -- source-relative bootstrap
+    RunStatus as ApiRunStatus,
+)
 from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
     HttpClient,
     parse_json_body,
@@ -388,13 +394,13 @@ def tagged_sha(tag: str, run: Runner) -> str | None:
 
 
 # stringly: edge
-def _map_run_status(status: object) -> RunStatus:
-    return parse_run_status(getattr(status, "value", ""))
+def _map_run_status(status: ApiRunStatus) -> RunStatus:
+    return parse_run_status(status.value)
 
 
 # stringly: edge
-def _map_run_conclusion(conclusion: object) -> RunConclusion:
-    return parse_run_conclusion(getattr(conclusion, "value", ""))
+def _map_run_conclusion(conclusion: ApiRunConclusion) -> RunConclusion:
+    return parse_run_conclusion(conclusion.value)
 
 
 async def ci_full_runs_async(sha: str, run: Runner) -> list[CiRun]:

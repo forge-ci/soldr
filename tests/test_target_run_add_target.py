@@ -6,7 +6,6 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml
@@ -74,14 +73,16 @@ def test_blank_workflow_values_are_rejected(value: str) -> None:
 
 
 def test_subprocess_failure_is_reported_as_a_failed_helper(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def fail(*_args: Any, **_kwargs: Any) -> None:
+    def fail(soldr: Path, *, channel: str, target: str) -> None:
         raise subprocess.CalledProcessError(9, ["soldr"])
 
-    monkeypatch.setattr(helper, "provision_target", fail)
     assert (
-        helper.main(["--soldr", "soldr", "--channel", "1.95.0", "--target", TARGET])
+        helper.main(
+            ["--soldr", "soldr", "--channel", "1.95.0", "--target", TARGET],
+            provision=fail,
+        )
         == 1
     )
     assert f"failed to provision {TARGET} through Soldr" in capsys.readouterr().err

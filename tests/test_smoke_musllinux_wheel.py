@@ -61,9 +61,7 @@ def test_missing_dist_is_a_named_smoke_failure(tmp_path: Path) -> None:
         smoke.smoke_musllinux_wheel(expected="0.9.2", dist=tmp_path / "missing")
 
 
-def test_smoke_runs_the_checked_docker_command(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_smoke_runs_the_checked_docker_command(tmp_path: Path) -> None:
     dist = tmp_path / "dist"
     dist.mkdir()
     observed: list[RunCall] = []
@@ -83,11 +81,11 @@ def test_smoke_runs_the_checked_docker_command(
             elapsed_secs=0.01,
         )
 
-    monkeypatch.setattr(
-        smoke, "_make_client", lambda: AsyncDockerClient(transport=fake_transport)
+    smoke.smoke_musllinux_wheel(
+        expected="0.9.2",
+        dist=dist,
+        client=AsyncDockerClient(transport=fake_transport),
     )
-
-    smoke.smoke_musllinux_wheel(expected="0.9.2", dist=dist)
 
     assert observed == [
         RunCall(smoke.docker_command(expected="0.9.2", dist=dist), StdioMode.INHERIT)

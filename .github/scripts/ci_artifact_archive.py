@@ -27,7 +27,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -126,28 +126,38 @@ def _pack_with_tar_zstd(stage_dir: Path, output: Path, zstd_level: int) -> None:
         raise CiArtifactArchiveError(str(exc)) from exc
 
 
+class TarZstdPacker(Protocol):
+    def __call__(self, stage_dir: Path, output: Path, zstd_level: int, /) -> None: ...
+
+
 def pack(
     *,
     stage_dir: Path,
     output: Path,
     zstd_level: int = DEFAULT_ZSTD_LEVEL,
     soldr_bin: Path | None = None,
+    tar_zstd: TarZstdPacker | None = None,
 ) -> Path:
-    """Compress ``stage_dir`` into a `.tar.zst` archive at ``output``."""
+    """Compress ``stage_dir`` into a `.tar.zst` archive at ``output``.
+
+    ``tar_zstd`` is read at call time. It is the fallback packer; CI passes none.
+    A packer that writes nothing still fails the "archive was not written" check.
+    """
     if not stage_dir.is_dir():
         raise CiArtifactArchiveError(f"stage directory not found: {stage_dir}")
     output.parent.mkdir(parents=True, exist_ok=True)
     raw_bytes = directory_bytes(stage_dir)
     started = time.monotonic()
+    pack_tar_zstd = _pack_with_tar_zstd if tar_zstd is None else tar_zstd
 
     backend = "tar+zstd"
     if soldr_bin is not None and soldr_bin.is_file():
         if _pack_with_soldr(soldr_bin, stage_dir, output, zstd_level):
             backend = "soldr-archive"
         else:
-            _pack_with_tar_zstd(stage_dir, output, zstd_level)
+            pack_tar_zstd(stage_dir, output, zstd_level)
     else:
-        _pack_with_tar_zstd(stage_dir, output, zstd_level)
+        pack_tar_zstd(stage_dir, output, zstd_level)
 
     if not output.is_file() or output.stat().st_size == 0:
         raise CiArtifactArchiveError(f"archive was not written: {output}")

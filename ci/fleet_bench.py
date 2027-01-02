@@ -540,13 +540,19 @@ def parse_args(argv: Sequence[str] | None = None) -> CliArgs:
     )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Entry point."""
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    loadavg: Callable[[], Sequence[float]] | None = None,
+    cpu_count: Callable[[], int | None] | None = None,
+    free_space: Callable[[Path], float] = free_gib,
+) -> int:
+    """Entry point. The host probes are injectable for tests; None means the real one."""
     args = parse_args(argv)
     if args.runs < 1:
         print("fleet_bench: --runs must be at least 1", file=sys.stderr)
         return 2
-    verdict = load_verdict(args.max_load_per_cpu)
+    verdict = load_verdict(args.max_load_per_cpu, loadavg, cpu_count)
     if not verdict.quiet:
         message = (
             f"fleet_bench: host is busy: load {verdict.load_1m:.1f} on "
@@ -561,7 +567,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 3
         print(message + "; continuing because --allow-busy was given", file=sys.stderr)
     probe = args.work_dir or Path(tempfile.gettempdir())
-    free = free_gib(probe)
+    free = free_space(probe)
     if free < args.min_free_gib:
         print(
             f"fleet_bench: only {free:.1f} GiB free under {probe} "

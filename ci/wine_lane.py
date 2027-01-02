@@ -49,6 +49,9 @@ from _tools import (  # noqa: E402 -- script-relative import precedes this
     SoldrCargoTest,
     StdioMode,
 )
+from _tools.async_docker_types import (  # noqa: E402  # pylint: disable=wrong-import-position
+    MountSource,
+)
 
 # pylint: disable-next=wrong-import-position
 from crate_graph import (  # noqa: E402 -- script-relative import precedes this
@@ -228,7 +231,7 @@ async def run_exe_async(
         network=DockerNetworkMode.NONE,
         bind_mounts=(
             BindMount(
-                source=str(ROOT),
+                source=MountSource(str(ROOT)),
                 target=ContainerPath(str(ROOT)),
                 read_only=True,
             ),

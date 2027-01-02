@@ -1136,7 +1136,13 @@ def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _
     return _CliArgs(report=raw.report, inventory=raw.inventory)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    collect: Callable[[Path], list[Finding]] | None = None,
+) -> int:
+    # `collect` is read at call time; CI passes none and gets the real scan.
+    scan = collect_repo_findings if collect is None else collect
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--report",
@@ -1154,7 +1160,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(record, sort_keys=True))
         return 0
 
-    findings = collect_repo_findings(REPO_ROOT)
+    findings = scan(REPO_ROOT)
     if args.report:
         for item in findings:
             print(

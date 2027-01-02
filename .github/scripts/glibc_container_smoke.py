@@ -53,6 +53,9 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     DockerRunRequest,
     ImageRef,
 )
+from _tools.async_docker_types import (  # noqa: E402  # pylint: disable=wrong-import-position
+    MountSource,
+)
 
 # CentOS 7 based, glibc 2.17 -- the exact floor soldr#1060 targets and the
 # same baseline `manylinux_2_17` names. Pulled from quay.io (not Docker Hub)
@@ -79,7 +82,7 @@ def _smoke_request(binary: Path, image: str) -> DockerRunRequest:
         require_local_image=True,
         bind_mounts=(
             BindMount(
-                source=str(binary.resolve()),
+                source=MountSource(str(binary.resolve())),
                 target=mount_target,
                 read_only=True,
             ),

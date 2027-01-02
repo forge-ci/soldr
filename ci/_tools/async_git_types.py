@@ -169,16 +169,25 @@ class AsyncGitError(Exception):
 
 
 @dataclass(frozen=True)
-class CommitId:
-    """Validated 40- or 64-character lowercase Git object ID."""
+class _CommitIdFields:
+    """Generated ``__init__`` for `CommitId`; it stores whatever it is given."""
 
     value: str
 
-    def __post_init__(self) -> None:
-        raw = self.value.strip()
+
+@dataclass(frozen=True, init=False)
+class CommitId(_CommitIdFields):
+    """Validated 40- or 64-character lowercase Git object ID.
+
+    The constructor normalizes before calling the generated base ``__init__``:
+    a frozen dataclass cannot assign its own field after construction.
+    """
+
+    def __init__(self, value: str) -> None:
+        raw = value.strip()
         if not _HEX_OID_RE.fullmatch(raw):
-            raise ValueError(f"invalid Git object ID: {self.value!r}")
-        object.__setattr__(self, "value", raw.lower())
+            raise ValueError(f"invalid Git object ID: {value!r}")
+        super().__init__(raw.lower())
 
 
 @dataclass(frozen=True)
@@ -260,14 +269,21 @@ class PathGlob:
 
 
 @dataclass(frozen=True)
-class CloneUrl:
-    """Validated Git clone source URL or local repository path without credentials."""
+class _CloneUrlFields:
+    """Generated ``__init__`` for `CloneUrl`; it stores whatever it is given."""
 
     value: str
 
-    def __post_init__(self) -> None:
-        cleaned = _validate_clean_remote_url(self.value)
-        object.__setattr__(self, "value", cleaned)
+
+@dataclass(frozen=True, init=False)
+class CloneUrl(_CloneUrlFields):
+    """Validated Git clone source URL or local repository path without credentials.
+
+    The constructor strips the URL before the generated base ``__init__`` stores it.
+    """
+
+    def __init__(self, value: str) -> None:
+        super().__init__(_validate_clean_remote_url(value))
 
 
 @dataclass(frozen=True)
@@ -615,15 +631,22 @@ class RemoteGetUrlRequest:
 
 
 @dataclass(frozen=True)
-class RemoteAddRequest:
-    """Register a clean remote URL via ``git remote add <remote> <url>``."""
+class _RemoteAddFields:
+    """Generated ``__init__`` for `RemoteAddRequest`; it stores whatever it is given."""
 
     remote: RemoteName
     url: str
 
-    def __post_init__(self) -> None:
-        cleaned = _validate_clean_remote_url(self.url)
-        object.__setattr__(self, "url", cleaned)
+
+@dataclass(frozen=True, init=False)
+class RemoteAddRequest(_RemoteAddFields):
+    """Register a clean remote URL via ``git remote add <remote> <url>``.
+
+    The constructor strips the URL before the generated base ``__init__`` stores it.
+    """
+
+    def __init__(self, remote: RemoteName, url: str) -> None:
+        super().__init__(remote, _validate_clean_remote_url(url))
 
 
 @dataclass(frozen=True)

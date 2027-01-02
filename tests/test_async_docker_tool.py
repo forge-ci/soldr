@@ -112,6 +112,9 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     parse_image_inspect,
     redact_plan_argv,
 )
+from _tools.async_docker_types import (  # noqa: E402  # pylint: disable=wrong-import-position
+    MountSource,
+)
 
 from soldr._async_process import (  # noqa: E402  # pylint: disable=wrong-import-position
     execute_async,
@@ -325,7 +328,7 @@ def test_manifest_golden_buildx_container_and_volume_ops() -> None:
             labels=(DockerLabel("io.soldr.managed", "true"),),
             bind_mounts=(
                 BindMount(
-                    source="/host/path with spaces",
+                    source=MountSource("/host/path with spaces"),
                     target=ContainerPath("/repo"),
                     read_only=True,
                     style=MountStyle.MOUNT_FLAG,
@@ -427,7 +430,9 @@ def test_manifest_golden_buildx_container_and_volume_ops() -> None:
             capabilities=(DockerCapability("NET_ADMIN"),),
             stop_timeout_secs=120,
             env_vars=(DockerEnvVar("VERSION", "11e"),),
-            bind_mounts=(BindMount("/tmp/shared", ContainerPath("/shared")),),
+            bind_mounts=(
+                BindMount(MountSource("/tmp/shared"), ContainerPath("/shared")),
+            ),
         )
     ).argv == (
         "docker",
@@ -552,12 +557,12 @@ def test_manifest_rejects_flag_injection_nul_newline_and_malformed_inputs() -> N
         DockerEnvVar("OK", "val\x00nul")
     with pytest.raises(ValueError):
         BindMount(
-            "/a,readonly=false",
+            MountSource("/a,readonly=false"),
             ContainerPath("/repo"),
             style=MountStyle.MOUNT_FLAG,
         )
     with pytest.raises(ValueError):
-        BindMount("-leading-dash", ContainerPath("/repo"))
+        BindMount(MountSource("-leading-dash"), ContainerPath("/repo"))
     with pytest.raises(ValueError):
         DockerCliPath(r"C:\Windows\System32\cmd.exe")
     with pytest.raises(ValueError):
@@ -897,10 +902,9 @@ def test_win_wheel_local_builds_from_stdin_dockerfile() -> None:
 
 
 def test_winvm_lane_find_vm_handles_unavailable_docker_and_inspect_json(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     mod = _load_script("ci/winvm_lane.py", "winvm_lane_t")
-    monkeypatch.setattr(mod, "OUT", tmp_path)
 
     async def missing_transport(_plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
         return _completed(
@@ -912,7 +916,9 @@ def test_winvm_lane_find_vm_handles_unavailable_docker_and_inspect_json(
     assert (
         asyncio.run(
             mod.find_vm_async(
-                "dockur-win", client=AsyncDockerClient(transport=missing_transport)
+                "dockur-win",
+                client=AsyncDockerClient(transport=missing_transport),
+                out=tmp_path,
             )
         )
         is None
@@ -940,7 +946,9 @@ def test_winvm_lane_find_vm_handles_unavailable_docker_and_inspect_json(
 
     vm = asyncio.run(
         mod.find_vm_async(
-            "dockur-win", client=AsyncDockerClient(transport=ok_transport)
+            "dockur-win",
+            client=AsyncDockerClient(transport=ok_transport),
+            out=tmp_path,
         )
     )
     assert vm is not None

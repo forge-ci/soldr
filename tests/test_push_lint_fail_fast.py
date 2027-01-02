@@ -252,10 +252,9 @@ def test_local_gate_skips_exclusive_checks_after_parallel_failure(
         gate.Lane.RUST,
         exclusive=True,
     )
-    monkeypatch.setattr(gate, "checks", lambda *_a, **_kw: [fast_fail, heavy_exclusive])
-    monkeypatch.setattr(gate, "prepare_log_dir", lambda: tmp_path / "logs")
+    deps = gate.LocalGateDeps(checks_for=lambda _base: [fast_fail, heavy_exclusive])
 
-    code = gate.main(["--lane", "all"], base_ref="origin/main")
+    code = gate.main(["--lane", "all"], base_ref="origin/main", deps=deps)
     captured = capsys.readouterr()
 
     assert code == 1
@@ -284,9 +283,9 @@ def test_local_gate_runs_exclusive_checks_when_parallel_checks_pass(
         gate.Lane.RUST,
         exclusive=True,
     )
-    monkeypatch.setattr(gate, "checks", lambda *_a, **_kw: [fast_ok, heavy_exclusive])
+    deps = gate.LocalGateDeps(checks_for=lambda _base: [fast_ok, heavy_exclusive])
 
-    code = gate.main(["--lane", "all"], base_ref="origin/main")
+    code = gate.main(["--lane", "all"], base_ref="origin/main", deps=deps)
 
     assert code == 0
     assert marker.read_text(encoding="utf-8") == "ran"

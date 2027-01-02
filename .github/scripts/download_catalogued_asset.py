@@ -69,13 +69,14 @@ def download_one_of(
     output: Path,
     *,
     http: HttpClient = HTTP,
+    transfer: TransferLimits = TRANSFER,
 ) -> str:
     """Download from the first mirror that serves the file, then verify it."""
     policy = RetryPolicy(
-        attempts=TRANSFER.attempts,
-        timeout_secs=TRANSFER.stall_timeout_secs,
-        budget_secs=TRANSFER.max_transfer_secs,
-        base_delay_secs=TRANSFER.retry_base_delay_secs,
+        attempts=transfer.attempts,
+        timeout_secs=transfer.stall_timeout_secs,
+        budget_secs=transfer.max_transfer_secs,
+        base_delay_secs=transfer.retry_base_delay_secs,
         single_attempt_because="the limits were set to one attempt",
     )
     last_kind = "unknown"
@@ -104,7 +105,11 @@ def download_one_of(
 
 
 def download_verified(  # noqa: C901
-    metadata: AssetMetadata, output: Path, *, http: HttpClient = HTTP
+    metadata: AssetMetadata,
+    output: Path,
+    *,
+    http: HttpClient = HTTP,
+    transfer: TransferLimits = TRANSFER,
 ) -> AssetMetadata:
     expected = str(metadata.get("sha256", "")).lower()
     if len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
@@ -134,7 +139,9 @@ def download_verified(  # noqa: C901
     part_paths: list[Path] = []
     try:
         if urls:
-            download_one_of(urls, expected, expected_size, temporary, http=http)
+            download_one_of(
+                urls, expected, expected_size, temporary, http=http, transfer=transfer
+            )
         else:
             with temporary.open("wb") as assembled:
                 for expected_number, part_obj in enumerate(parts, start=1):
@@ -162,7 +169,12 @@ def download_verified(  # noqa: C901
                     )
                     part_paths.append(part_path)
                     download_one_of(
-                        part_urls, part_sha, part_size, part_path, http=http
+                        part_urls,
+                        part_sha,
+                        part_size,
+                        part_path,
+                        http=http,
+                        transfer=transfer,
                     )
                     if part_path.stat().st_size != part_size:
                         raise SystemExit(

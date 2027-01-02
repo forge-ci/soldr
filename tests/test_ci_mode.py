@@ -456,11 +456,8 @@ def test_cli_exits_nonzero_with_clear_stderr_on_banned_ci_full_label(
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(MODE, "lookup_author_permission", lambda *_, **__: "write")
-    monkeypatch.setattr(
-        "sys.argv",
+    rc = MODE.main(
         [
-            "ci_mode.py",
             "--event-name",
             "pull_request",
             "--event-path",
@@ -470,8 +467,8 @@ def test_cli_exits_nonzero_with_clear_stderr_on_banned_ci_full_label(
             "--github-output",
             str(out_path),
         ],
+        lookup_permission=lambda *_: "write",
     )
-    rc = MODE.main()
     captured = capsys.readouterr()
     assert rc == 1
     assert "ci-full" in captured.err
@@ -772,21 +769,18 @@ def test_selector_rejects_a_different_checkout_without_sha_override(
     output = tmp_path / "output"
     event.write_text(json.dumps({"pull_request": {"head": {"sha": SHA}}}))
     monkeypatch.chdir(ROOT)
-    monkeypatch.setattr(MODE, "lookup_author_permission", lambda *args: "write")
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "ci_mode.py",
-            "--event-name",
-            "pull_request",
-            "--event-path",
-            str(event),
-            "--github-output",
-            str(output),
-        ],
-    )
     with pytest.raises(ValueError, match="checked out .* expected " + SHA):
-        MODE.main()
+        MODE.main(
+            [
+                "--event-name",
+                "pull_request",
+                "--event-path",
+                str(event),
+                "--github-output",
+                str(output),
+            ],
+            lookup_permission=lambda *args: "write",
+        )
     assert not output.exists()
 
 

@@ -477,10 +477,11 @@ class BarMetricContractTests(unittest.TestCase):
     def test_every_bar_metric_exists_in_totals(self) -> None:
         records = self._one_miss()
         summary = _summarize(records)
-        for metric in measure_libgit2_cost.BAR_METRICS:
-            self.assertTrue(hasattr(summary.totals, metric))
-            scoped = _summarize(records, bar_metric=metric)
-            self.assertEqual(scoped.verdict.metric, metric)
+        for metric in measure_libgit2_cost.BarMetric:
+            # `bar_seconds_for` is an exhaustive match, so every bar has a field.
+            self.assertIsInstance(summary.totals.bar_seconds_for(metric), float)
+            scoped = _summarize(records, bar_metric=metric.value)
+            self.assertEqual(scoped.verdict.metric, metric.value)
 
     def test_record_counts_are_not_accepted_as_a_seconds_bar(self) -> None:
         # `totals` also carries `miss_records`/`hit_records`; comparing a

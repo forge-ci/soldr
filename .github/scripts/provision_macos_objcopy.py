@@ -18,7 +18,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -113,14 +113,20 @@ def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _
     return _CliArgs(soldr=raw.soldr, channel=raw.channel, rustc=raw.rustc)
 
 
-def main(argv: list[str]) -> int:
+class Provision(Protocol):
+    """`provision_objcopy`: install and smoke the pinned rust-objcopy."""
+
+    def __call__(self, soldr: Path, *, channel: str, rustc: Path) -> Path: ...
+
+
+def main(argv: list[str], *, provision: Provision = provision_objcopy) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--soldr", required=True, type=Path)
     parser.add_argument("--channel", required=True)
     parser.add_argument("--rustc", required=True, type=Path)
     args = parse_cli_args(parser, argv)
     try:
-        objcopy = provision_objcopy(args.soldr, channel=args.channel, rustc=args.rustc)
+        objcopy = provision(args.soldr, channel=args.channel, rustc=args.rustc)
     except (
         AsyncBinaryHostError,
         OSError,

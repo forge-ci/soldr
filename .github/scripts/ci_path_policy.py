@@ -10,7 +10,7 @@ import asyncio
 import json
 import subprocess
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path, PurePosixPath
@@ -1046,14 +1046,22 @@ def _git_client() -> AsyncGitClient:
     return AsyncGitClient(Path.cwd(), AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT))
 
 
+def _client(git: AsyncGitClient | None) -> AsyncGitClient:
+    # Read the default at call time; a caller may pass its own client (tests do).
+    return _git_client() if git is None else git
+
+
 async def pull_request_paths(
-    pull_request: PullRequestRange | None, *, triple_dot: bool = True
+    pull_request: PullRequestRange | None,
+    *,
+    triple_dot: bool = True,
+    git: AsyncGitClient | None = None,
 ) -> list[str] | None:
     if pull_request is None:
         return None
     try:
         return list(
-            await _git_client().diff_paths(
+            await _client(git).diff_paths(
                 Revision(pull_request.base_sha),
                 DiffRevision(Revision(pull_request.head_sha)),
                 triple_dot=triple_dot,
@@ -1066,7 +1074,9 @@ async def pull_request_paths(
         return None
 
 
-async def changed_paths_for_event(event_name: str, event_text: str) -> list[str] | None:
+async def changed_paths_for_event(
+    event_name: str, event_text: str, *, git: AsyncGitClient | None = None
+) -> list[str] | None:
     """Resolve changed paths for path-scoped events; None fails closed."""
 
     event_kind = parse_path_event(event_name)
@@ -1075,7 +1085,9 @@ async def changed_paths_for_event(event_name: str, event_text: str) -> list[str]
     diff_range = parse_diff_range(event_name, event_text)
     if diff_range is not None:
         paths = await pull_request_paths(
-            diff_range, triple_dot=(event_kind is not PathEventKind.PUSH)
+            diff_range,
+            triple_dot=(event_kind is not PathEventKind.PUSH),
+            git=git,
         )
         if paths is not None:
             return paths
@@ -1084,7 +1096,7 @@ async def changed_paths_for_event(event_name: str, event_text: str) -> list[str]
         # merge/push commit: diff against first parent; fail closed if git fails.
         try:
             return list(
-                await _git_client().diff_paths(
+                await _client(git).diff_paths(
                     Revision("HEAD^1"),
                     DiffHead(),
                     triple_dot=False,
@@ -1142,12 +1154,12 @@ class CliArgs(NamedTuple):
     github_output: str
 
 
-def parse_cli() -> CliArgs:
+def parse_cli(argv: Sequence[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-name", default=_env.get(EnvKey.GITHUB_EVENT_NAME, ""))
     parser.add_argument("--event-path", default=_env.get(EnvKey.GITHUB_EVENT_PATH, ""))
     parser.add_argument("--github-output", default=_env.get(EnvKey.GITHUB_OUTPUT, ""))
-    raw = parser.parse_args()
+    raw = parser.parse_args(argv)
     return CliArgs(
         event_name=raw.event_name,
         event_path=raw.event_path,
@@ -1155,8 +1167,17 @@ def parse_cli() -> CliArgs:
     )
 
 
-def main() -> int:
-    args = parse_cli()
+# `changed` is read at call time; CI passes neither argument, so the real diff runs.
+ChangedPathsForEvent = Callable[[str, str], Coroutine[object, object, list[str] | None]]
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    changed: ChangedPathsForEvent | None = None,
+) -> int:
+    args = parse_cli(argv)
+    changed_paths = changed_paths_for_event if changed is None else changed
     event_text = (
         Path(args.event_path).read_text(encoding="utf-8")
         if args.event_path and Path(args.event_path).is_file()
@@ -1164,7 +1185,7 @@ def main() -> int:
     )
     outputs = select(
         args.event_name,
-        asyncio.run(changed_paths_for_event(args.event_name, event_text)),
+        asyncio.run(changed_paths(args.event_name, event_text)),
     )
     if not args.github_output:
         raise SystemExit("--github-output (or GITHUB_OUTPUT) is required")

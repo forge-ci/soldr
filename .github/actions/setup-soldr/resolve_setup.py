@@ -10,7 +10,7 @@ import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, NewType
+from typing import Any, NewType, Protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # pyright: ignore[reportSysPathMutation]
@@ -221,7 +221,13 @@ def _write_outputs(values: dict[str, str]) -> None:
                 fh.write(f"{key}={value}\n")
 
 
-def main() -> None:
+class LatestRelease(Protocol):
+    """`resolve_latest_soldr_release`: the latest release tag, or "" on failure."""
+
+    def __call__(self, repo: str, /) -> str: ...
+
+
+def main(*, resolve_latest: LatestRelease = resolve_latest_soldr_release) -> None:
     workspace = Path(_env.require(EnvKey.ACTION_WORKSPACE)).resolve()
     runner_temp = Path(_env.get(EnvKey.RUNNER_TEMP, workspace / ".tmp")).resolve()
 
@@ -272,7 +278,7 @@ def main() -> None:
     # runners. See issue #214.
     resolved_soldr_version = soldr_version
     if _is_empty_or_latest(soldr_version):
-        resolved_soldr_version = resolve_latest_soldr_release(soldr_repo)
+        resolved_soldr_version = resolve_latest(soldr_repo)
     cache_key_soldr_version = _normalize_release_tag(resolved_soldr_version) or "latest"
 
     toolchain_signature = {

@@ -211,13 +211,11 @@ def test_four_distinct_verdicts_and_coverage_counts() -> None:
 
 
 def test_zero_verified_controls_never_passes_even_in_advisory_mode(
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
     """Zero verified required controls must fail and never appear as a clean pass."""
     summary_path = tmp_path / "summary.md"
-    monkeypatch.setattr(AUDIT, "http_fetch", lambda _token: all_403_fetch)
     with _env.patch(
         {
             EnvKey.GH_TOKEN: "ghs_workflow_secret_value_12345",
@@ -225,7 +223,10 @@ def test_zero_verified_controls_never_passes_even_in_advisory_mode(
         },
         remove=(EnvKey.SOLDR_SETTINGS_AUDIT_TOKEN,),
     ):
-        rc = AUDIT.main(["--repo", REPO, "--coverage-policy", "advisory"])
+        rc = AUDIT.main(
+            ["--repo", REPO, "--coverage-policy", "advisory"],
+            make_fetch=lambda _token: all_403_fetch,
+        )
     assert rc == 1
     stdout = capsys.readouterr().out
     first_line = stdout.splitlines()[0]
@@ -248,7 +249,6 @@ def test_zero_verified_controls_never_passes_even_in_advisory_mode(
 
 
 def test_advisory_vs_required_policy_for_partial_coverage(
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
@@ -260,7 +260,6 @@ def test_advisory_vs_required_policy_for_partial_coverage(
             )
         }
     )
-    monkeypatch.setattr(AUDIT, "http_fetch", lambda _token: one_403)
     summary_advisory = tmp_path / "advisory.md"
     with _env.patch(
         {
@@ -269,7 +268,10 @@ def test_advisory_vs_required_policy_for_partial_coverage(
         },
         remove=(EnvKey.SOLDR_SETTINGS_AUDIT_TOKEN,),
     ):
-        rc_advisory = AUDIT.main(["--repo", REPO, "--coverage-policy", "advisory"])
+        rc_advisory = AUDIT.main(
+            ["--repo", REPO, "--coverage-policy", "advisory"],
+            make_fetch=lambda _token: one_403,
+        )
     advisory_out = capsys.readouterr().out
     assert rc_advisory == 0
     assert advisory_out.splitlines()[0].startswith("::warning title=")
@@ -289,7 +291,10 @@ def test_advisory_vs_required_policy_for_partial_coverage(
         },
         remove=(EnvKey.SOLDR_SETTINGS_AUDIT_TOKEN,),
     ):
-        rc_required = AUDIT.main(["--repo", REPO, "--coverage-policy", "required"])
+        rc_required = AUDIT.main(
+            ["--repo", REPO, "--coverage-policy", "required"],
+            make_fetch=lambda _token: one_403,
+        )
     required_out = capsys.readouterr().out
     assert rc_required == 1
     assert required_out.splitlines()[0].startswith("::error title=")
@@ -301,7 +306,6 @@ def test_advisory_vs_required_policy_for_partial_coverage(
 
 
 def test_configured_audit_token_access_denial_gives_token_specific_guidance(
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """When SOLDR_SETTINGS_AUDIT_TOKEN is set yet gets 403, explain verifying its read permissions."""
@@ -314,12 +318,11 @@ def test_configured_audit_token_access_denial_gives_token_specific_guidance(
             status_code=403,
         )
 
-    monkeypatch.setattr(AUDIT, "http_fetch", lambda _token: leaking_403)
     with _env.patch(
         {EnvKey.SOLDR_SETTINGS_AUDIT_TOKEN: secret_tok},
         remove=(EnvKey.GH_TOKEN, EnvKey.GITHUB_STEP_SUMMARY),
     ):
-        rc = AUDIT.main(["--repo", REPO])
+        rc = AUDIT.main(["--repo", REPO], make_fetch=lambda _token: leaking_403)
     out = capsys.readouterr().out
     assert rc == 1
     assert secret_tok not in out
@@ -439,14 +442,12 @@ def test_missing_baseline_file_reports_zero_coverage_and_missing_config(
 
 
 def test_confirmed_drift_fails_in_both_policies_and_names_drifted_controls(
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
     drifted = live(
         **{f"/repos/{REPO}": {**BASELINE["repository"], "allow_auto_merge": True}}
     )
-    monkeypatch.setattr(AUDIT, "http_fetch", lambda _token: drifted)
     summary_path = tmp_path / "drift.md"
     for policy in ("advisory", "required"):
         with _env.patch(
@@ -456,7 +457,10 @@ def test_confirmed_drift_fails_in_both_policies_and_names_drifted_controls(
             },
             remove=(EnvKey.GH_TOKEN,),
         ):
-            rc = AUDIT.main(["--repo", REPO, "--coverage-policy", policy])
+            rc = AUDIT.main(
+                ["--repo", REPO, "--coverage-policy", policy],
+                make_fetch=lambda _token: drifted,
+            )
         out = capsys.readouterr().out
         assert rc == 1
         first_line = out.splitlines()[0]

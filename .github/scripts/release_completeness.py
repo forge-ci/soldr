@@ -1100,7 +1100,12 @@ def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArg
     )
 
 
-def main(argv: list[str] | None = None, *, http: HttpClient = HTTP) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    http: HttpClient = HTTP,
+    publishable: Callable[[], list[str]] = publishable_crates,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", help="release tag, e.g. v0.9.1")
     parser.add_argument(
@@ -1147,7 +1152,7 @@ def main(argv: list[str] | None = None, *, http: HttpClient = HTTP) -> int:
         for asset in expected_github_assets(tag, triples):
             print(asset)
         return 0
-    crates = publishable_crates()
+    crates = publishable()
     print(crates_io_plan(crates))
     report = collect_release_completeness(tag, triples, crates, http=http)
     if not report.is_complete:

@@ -55,11 +55,7 @@ def test_execution_modes_no_longer_include_dockur() -> None:
 
 
 @pytest.mark.parametrize("mode", ["native", "x86_64-rosetta"])
-def test_replay_inherits_color_and_output_streams(
-    mode: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import sys
-
+def test_replay_inherits_color_and_output_streams(mode: str) -> None:
     command = [
         "soldr",
         "replay-nextest",
@@ -69,7 +65,6 @@ def test_replay_inherits_color_and_output_streams(
         "nextest",
         "run",
     ]
-    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--execution", mode, "--", *command])
     calls: list[list[str]] = []
 
     # No env, stdout or stderr overrides: the packaged runner inherits the
@@ -78,7 +73,6 @@ def test_replay_inherits_color_and_output_streams(
         assert check
         calls.append(argv)
 
-    monkeypatch.setattr(runner.subprocess, "run", inherit)
-    assert runner.main() == 0
+    assert runner.main(["--execution", mode, "--", *command], run=inherit) == 0
     prefix = [] if mode == "native" else ["arch", "-x86_64"]
     assert calls == [[*prefix, *command]]

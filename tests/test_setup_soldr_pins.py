@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 from conftest import load_script_module
 
@@ -46,7 +45,11 @@ def test_workflow_paths_discovers_yml_and_yaml(tmp_path: Path) -> None:
     assert module.workflow_text(tmp_path) == "name: yml\n\nname: yaml\n"
 
 
-def test_yaml_workflow_is_verified(tmp_path: Path, monkeypatch) -> None:
+async def _fake_release_sha() -> str:
+    return "a" * 40
+
+
+def test_yaml_workflow_is_verified(tmp_path: Path) -> None:
     module = load_verify_module()
     workflows = tmp_path / ".github" / "workflows"
     workflows.mkdir(parents=True)
@@ -54,14 +57,10 @@ def test_yaml_workflow_is_verified(tmp_path: Path, monkeypatch) -> None:
         "name: check\nsteps:\n  - uses: zackees/setup-soldr@not-a-sha\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        module,
-        "resolve_setup_soldr_release_sha",
-        AsyncMock(side_effect=lambda: "a" * 40),
-    )
-
     try:
-        asyncio.run(module.verify_setup_soldr_pins(tmp_path))
+        asyncio.run(
+            module.verify_setup_soldr_pins(tmp_path, resolve_sha=_fake_release_sha)
+        )
     except SystemExit as exc:
         assert "must be pinned to a full SHA" in str(exc)
     else:
@@ -117,7 +116,7 @@ def test_ci_does_not_carry_stale_setup_soldr_fallback_resets() -> None:
     assert "- name: Restore checkout after soldr-cook" not in executable_yaml(build)
 
 
-def test_v0_9_80_pin_is_rejected_as_stale(tmp_path: Path, monkeypatch) -> None:
+def test_v0_9_80_pin_is_rejected_as_stale(tmp_path: Path) -> None:
     module = load_verify_module()
     workflows = tmp_path / ".github" / "workflows"
     workflows.mkdir(parents=True)
@@ -126,21 +125,18 @@ def test_v0_9_80_pin_is_rejected_as_stale(tmp_path: Path, monkeypatch) -> None:
         f"name: check\nsteps:\n  - uses: zackees/setup-soldr@{old}\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        module,
-        "resolve_setup_soldr_release_sha",
-        AsyncMock(side_effect=lambda: "a" * 40),
-    )
 
     try:
-        asyncio.run(module.verify_setup_soldr_pins(tmp_path))
+        asyncio.run(
+            module.verify_setup_soldr_pins(tmp_path, resolve_sha=_fake_release_sha)
+        )
     except SystemExit as exc:
         assert f"stale setup-soldr SHA remains in workflows: {old}" in str(exc)
     else:
         raise AssertionError("v0.9.80 pin unexpectedly passed verification")
 
 
-def test_patched_0_9_67_pin_is_rejected_as_stale(tmp_path: Path, monkeypatch) -> None:
+def test_patched_0_9_67_pin_is_rejected_as_stale(tmp_path: Path) -> None:
     module = load_verify_module()
     workflows = tmp_path / ".github" / "workflows"
     workflows.mkdir(parents=True)
@@ -149,14 +145,11 @@ def test_patched_0_9_67_pin_is_rejected_as_stale(tmp_path: Path, monkeypatch) ->
         f"name: check\nsteps:\n  - uses: zackees/setup-soldr@{old}\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        module,
-        "resolve_setup_soldr_release_sha",
-        AsyncMock(side_effect=lambda: "a" * 40),
-    )
 
     try:
-        asyncio.run(module.verify_setup_soldr_pins(tmp_path))
+        asyncio.run(
+            module.verify_setup_soldr_pins(tmp_path, resolve_sha=_fake_release_sha)
+        )
     except SystemExit as exc:
         assert f"stale setup-soldr SHA remains in workflows: {old}" in str(exc)
     else:

@@ -11,11 +11,11 @@ import json
 import re
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple, NewType, TypedDict, cast
+from typing import NamedTuple, NewType, Protocol, TypedDict, cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -63,17 +63,73 @@ SETTLE_SLEEP_SECONDS = 10.0
 _active_deadline: float | None = None
 
 
-def _remaining_seconds(deadline: float | None) -> float | None:
+class ListAttemptJobs(Protocol):
+    """`list_run_attempt_jobs`."""
+
+    def __call__(
+        self,
+        repository: str,
+        run_id: str,
+        attempt: str,
+        token: str,
+        /,
+        *,
+        runtime: SummaryRuntime,
+    ) -> list[object]: ...
+
+
+class ForceCancel(Protocol):
+    """`force_cancel_run`."""
+
+    def __call__(
+        self, repository: str, run_id: str, token: str, /, *, runtime: SummaryRuntime
+    ) -> None: ...
+
+
+class ConcludeCancelled(Protocol):
+    """`conclude_cancelled_attempt`."""
+
+    def __call__(
+        self, *, deadline: float | None = None, runtime: SummaryRuntime
+    ) -> int: ...
+
+
+class LookupReplacement(Protocol):
+    """`lookup_replacement_run`."""
+
+    def __call__(
+        self,
+        repository: str,
+        run_id: str,
+        token: str,
+        *,
+        event_name: str = "",
+        head_sha: str = "",
+        deadline: float | None = None,
+        runtime: SummaryRuntime,
+    ) -> str: ...
+
+
+def _runtime(runtime: SummaryRuntime | None) -> SummaryRuntime:
+    return SummaryRuntime() if runtime is None else runtime
+
+
+def _remaining_seconds(
+    deadline: float | None, *, runtime: SummaryRuntime | None = None
+) -> float | None:
     effective = _active_deadline if deadline is None else deadline
     if effective is None:
         return None
-    return max(0.0, effective - time.monotonic())
+    return max(0.0, effective - _runtime(runtime).monotonic())
 
 
 def _request_timeout(
-    deadline: float | None = None, *, default: float = HTTP_TIMEOUT_SECONDS
+    deadline: float | None = None,
+    *,
+    default: float = HTTP_TIMEOUT_SECONDS,
+    runtime: SummaryRuntime | None = None,
 ) -> float:
-    remaining = _remaining_seconds(deadline)
+    remaining = _remaining_seconds(deadline, runtime=runtime)
     if remaining is None:
         return default
     if remaining <= 0.5:
@@ -906,21 +962,15 @@ def is_merge_group_ref_eviction(event_name: str, text: str) -> bool:
 
 
 def merge_group_ref_eviction_jobs(
-    event_name: str, reason_pairs: Sequence[object]
+    event_name: str, reason_pairs: Sequence[ci_summary_diagnostics.ReasonPair]
 ) -> list[str]:
     """Return job names whose failure explanation indicates a merge_group ref eviction."""
     if parse_github_event(event_name) is not _GitHubEvent.MERGE_GROUP:
         return []
     evicted: list[str] = []
     for pair in reason_pairs:
-        job = getattr(pair, "job", "")
-        detail = getattr(pair, "detail", "")
-        if (
-            isinstance(job, str)
-            and isinstance(detail, str)
-            and is_merge_group_ref_eviction(event_name, detail)
-        ):
-            evicted.append(job)
+        if is_merge_group_ref_eviction(event_name, pair.detail):
+            evicted.append(pair.job)
     return evicted
 
 
@@ -999,11 +1049,13 @@ def _explain_audit_detailed(
     attempt: str = "",
     server_url: str = "https://github.com",
     write_summary: bool = True,
+    runtime: SummaryRuntime | None = None,
 ) -> ExplainedAudit:
     """Append each failed job's cause (ci_failure_reasons.py) to its audit line."""
     failed = {m.group(1) for line in audit if (m := _AUDIT_FAILED.match(line))}
     if not failed:
         return ExplainedAudit(lines=audit, reasons=())
+    rt = _runtime(runtime)
     repo_val = (
         _env.get(EnvKey.GITHUB_REPOSITORY, "") if repository is None else repository
     )
@@ -1017,13 +1069,13 @@ def _explain_audit_detailed(
                 repo_val,
                 tok_val,
                 failed=failed,
-                fetch=ci_failure_reasons.fetch_log,
+                fetch=rt.fetch_log,
                 deadline=eff_deadline,
                 cleanup_headroom=CLEANUP_HEADROOM_SECONDS,
                 run_id=run_id,
                 attempt=attempt,
                 server_url=server_url,
-                clock=time.monotonic,
+                clock=rt.monotonic,
             )
         except TypeError:
             explanations = explain_fn(jobs, repo_val, tok_val, failed=failed)
@@ -1053,10 +1105,11 @@ def explain_audit_failures(
     jobs: Sequence[object],
     *,
     deadline: float | None = None,
+    runtime: SummaryRuntime | None = None,
 ) -> list[str]:
     """Append each failed job's cause to its audit line and write step summary."""
     return _explain_audit_detailed(
-        audit, jobs, deadline=deadline, write_summary=True
+        audit, jobs, deadline=deadline, write_summary=True, runtime=runtime
     ).lines
 
 
@@ -1097,13 +1150,19 @@ def _read_github(
 
 
 def list_run_attempt_jobs(
-    repository: str, run_id: str, attempt: str, token: str, *, http: HttpClient = HTTP
+    repository: str,
+    run_id: str,
+    attempt: str,
+    token: str,
+    *,
+    http: HttpClient = HTTP,
+    runtime: SummaryRuntime | None = None,
 ) -> list[object]:
     """Every job of one run attempt, following pagination."""
     jobs: list[object] = []
     page = 1
     while True:
-        timeout = _request_timeout()
+        timeout = _request_timeout(runtime=runtime)
         url = (
             f"https://api.github.com/repos/{repository}/actions/runs/{run_id}"
             f"/attempts/{attempt}/jobs?per_page=100&page={page}"
@@ -1136,6 +1195,7 @@ def lookup_replacement_run(
     event_name: str = "",
     head_sha: str = "",
     deadline: float | None = None,
+    runtime: SummaryRuntime | None = None,
 ) -> str:
     """Best-effort lookup of a newer replacement workflow run for true supersession."""
     if not repository or not run_id or not token:
@@ -1144,7 +1204,7 @@ def lookup_replacement_run(
         current_id = int(run_id)
     except ValueError:
         return ""
-    remaining = _remaining_seconds(deadline)
+    remaining = _remaining_seconds(deadline, runtime=runtime)
     timeout = REPLACEMENT_LOOKUP_TIMEOUT_SECONDS
     if remaining is not None:
         budget = remaining - CLEANUP_HEADROOM_SECONDS
@@ -1176,15 +1236,17 @@ def settled_run_attempt_jobs(
     token: str,
     *,
     deadline: float | None = None,
+    runtime: SummaryRuntime | None = None,
 ) -> list[object]:
     """Refresh stale job states before auditing; CI Pre is never waited on."""
     global _active_deadline
+    rt = _runtime(runtime)
     prev_deadline = _active_deadline
     if deadline is not None:
         _active_deadline = deadline
     try:
         for number in range(1, SETTLE_MAX_ATTEMPTS + 1):
-            jobs = list_run_attempt_jobs(repository, run_id, attempt, token)
+            jobs = rt.list_attempt_jobs(repository, run_id, attempt, token, runtime=rt)
             pending = [
                 str(cast(Mapping[str, object], job).get("name", ""))
                 for job in jobs
@@ -1202,7 +1264,7 @@ def settled_run_attempt_jobs(
             )
             if (jobs and not pending) or number == SETTLE_MAX_ATTEMPTS:
                 return jobs
-            remaining = _remaining_seconds(deadline)
+            remaining = _remaining_seconds(deadline, runtime=rt)
             if remaining is not None:
                 sleep_budget = remaining - CLEANUP_HEADROOM_SECONDS
                 if sleep_budget <= 0.0:
@@ -1212,9 +1274,9 @@ def settled_run_attempt_jobs(
                         flush=True,
                     )
                     return jobs
-                time.sleep(min(SETTLE_SLEEP_SECONDS, sleep_budget))
+                rt.sleep(min(SETTLE_SLEEP_SECONDS, sleep_budget))
             else:
-                time.sleep(SETTLE_SLEEP_SECONDS)
+                rt.sleep(SETTLE_SLEEP_SECONDS)
         raise AssertionError("unreachable job listing attempt")
     finally:
         _active_deadline = prev_deadline
@@ -1285,7 +1347,12 @@ def current_selection_failures(
 
 
 def force_cancel_run(
-    repository: str, run_id: str, token: str, *, http: HttpClient = HTTP
+    repository: str,
+    run_id: str,
+    token: str,
+    *,
+    http: HttpClient = HTTP,
+    runtime: SummaryRuntime | None = None,
 ) -> None:
     """Ask GitHub to cancel this run, including its `always()` jobs."""
     request = HttpRequest(
@@ -1293,33 +1360,37 @@ def force_cancel_run(
         method=HttpMethod.POST,
         headers=_github_headers(token),
     )
-    http.fetch(request, policy=RetryPolicy.within(_request_timeout()))
+    http.fetch(request, policy=RetryPolicy.within(_request_timeout(runtime=runtime)))
 
 
 CANCEL_GRACE_SECONDS = 30
 
 
-def conclude_cancelled_attempt(*, deadline: float | None = None) -> int:
+def conclude_cancelled_attempt(
+    *, deadline: float | None = None, runtime: SummaryRuntime | None = None
+) -> int:
     """Turn this job into `cancelled` for a cancelled (e.g. superseded) attempt."""
     print("::warning::CI summary: run attempt was cancelled; concluding cancelled")
+    rt = _runtime(runtime)
     token = _env.get(EnvKey.GITHUB_TOKEN, "")
     try:
-        force_cancel_run(
+        rt.force_cancel(
             _env.get(EnvKey.GITHUB_REPOSITORY, ""),
             _env.get(EnvKey.GITHUB_RUN_ID, ""),
             token,
+            runtime=rt,
         )
-        remaining = _remaining_seconds(deadline)
+        remaining = _remaining_seconds(deadline, runtime=rt)
         grace = (
             min(
-                float(CANCEL_GRACE_SECONDS),
+                rt.cancel_grace_seconds,
                 max(0.0, remaining - CLEANUP_HEADROOM_SECONDS),
             )
             if remaining is not None
-            else float(CANCEL_GRACE_SECONDS)
+            else rt.cancel_grace_seconds
         )
         if grace > 0.0:
-            time.sleep(grace)
+            rt.sleep(grace)
     except (OSError, ValueError) as error:
         safe = ci_summary_diagnostics.sanitize_diagnostic_text(
             str(error), secrets=(token,) if token else ()
@@ -1328,6 +1399,26 @@ def conclude_cancelled_attempt(*, deadline: float | None = None) -> int:
         return 1
     print("::error::CI summary failed: the cancelled attempt was not cancelled")
     return 1
+
+
+@dataclass(frozen=True)
+class SummaryRuntime:
+    """Clock, sleeps and GitHub calls the summary reaches through a name.
+
+    The defaults are the real ones, read when a `SummaryRuntime()` is built;
+    tests pass `replace(...)` copies with typed fakes.
+    """
+
+    monotonic: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+    list_attempt_jobs: ListAttemptJobs = list_run_attempt_jobs
+    force_cancel: ForceCancel = force_cancel_run
+    conclude_cancelled: ConcludeCancelled = conclude_cancelled_attempt
+    lookup_replacement: LookupReplacement = lookup_replacement_run
+    lookup_pull_request: Callable[..., object] = ci_mode.lookup_current_pull_request
+    lookup_permission: Callable[..., str | None] = ci_mode.lookup_author_permission
+    fetch_log: Callable[..., str] = ci_failure_reasons.fetch_log
+    cancel_grace_seconds: float = float(CANCEL_GRACE_SECONDS)
 
 
 def _build_candidate_identity(
@@ -1517,6 +1608,7 @@ def _emit_cancelled_primary_failure(
     attempt_jobs: Sequence[object],
     list_error: str,
     deadline: float | None,
+    runtime: SummaryRuntime | None = None,
 ) -> int:
     senv = session.summary_env
     secrets = senv.secrets()
@@ -1535,6 +1627,7 @@ def _emit_cancelled_primary_failure(
         attempt=senv.run_attempt,
         server_url=senv.server_url,
         write_summary=False,
+        runtime=runtime,
     )
     note = ci_summary_diagnostics.cancellation_context_note(analysis)
     final_failures = [
@@ -1596,8 +1689,10 @@ def cancelled_attempt_result(
     *,
     deadline: float | None = None,
     session: SummarySession | None = None,
+    runtime: SummaryRuntime | None = None,
 ) -> int | None:
     """Handle cancelled attempts with settlement, first-cause retention, and reporting (#5448)."""
+    rt = _runtime(runtime)
     eff_env = session.summary_env if session is not None else read_summary_env()
     selector = needs.get("ci-mode", {})
     cancelled_selector = (
@@ -1637,6 +1732,7 @@ def cancelled_attempt_result(
             eff_env.run_attempt,
             eff_env.token,
             deadline=deadline,
+            runtime=rt,
         )
     except (OSError, ValueError) as error:
         list_error = ci_summary_diagnostics.sanitize_diagnostic_text(
@@ -1658,15 +1754,17 @@ def cancelled_attempt_result(
             attempt_jobs=attempt_jobs,
             list_error=list_error,
             deadline=deadline,
+            runtime=rt,
         )
 
-    replacement_url = lookup_replacement_run(
+    replacement_url = rt.lookup_replacement(
         eff_env.repository,
         eff_env.run_id,
         eff_env.token,
         event_name=eff_env.event_name,
         head_sha=eff_env.expected_sha,
         deadline=deadline,
+        runtime=rt,
     )
     attempt_url = eff_session.run_ctx.attempt_url()
     details: list[str] = [
@@ -1679,7 +1777,7 @@ def cancelled_attempt_result(
     if replacement_url:
         details.append(f"replacement={replacement_url}")
     print(f"::notice::CI summary cancellation: {'; '.join(details)}")
-    return conclude_cancelled_attempt(deadline=deadline)
+    return rt.conclude_cancelled(deadline=deadline, runtime=rt)
 
 
 def _load_event_doc(event_path: str) -> JsonDocument | None:
@@ -1701,12 +1799,14 @@ def _lookup_live_pr_state(
     env: SummaryEnv,
     *,
     deadline: float,
+    runtime: SummaryRuntime | None = None,
 ) -> LivePrLookup:
     if event_doc is None:
         return LivePrLookup(event=None, permission=None)
+    rt = _runtime(runtime)
     try:
-        timeout = _request_timeout(deadline, default=20.0)
-        lookup_pr = ci_mode.lookup_current_pull_request
+        timeout = _request_timeout(deadline, default=20.0, runtime=rt)
+        lookup_pr = rt.lookup_pull_request
         event_dict = event_doc.as_map()
         try:
             current_event = lookup_pr(
@@ -1717,8 +1817,8 @@ def _lookup_live_pr_state(
         if not isinstance(current_event, Mapping):
             return LivePrLookup(event=None, permission=None)
         current_map = cast(Mapping[str, object], current_event)
-        timeout = _request_timeout(deadline, default=20.0)
-        lookup_perm = ci_mode.lookup_author_permission
+        timeout = _request_timeout(deadline, default=20.0, runtime=rt)
+        lookup_perm = rt.lookup_permission
         current_dict = dict(current_map)
         try:
             permission = lookup_perm(
@@ -1789,6 +1889,7 @@ def _evaluate_live_summary(
     trigger_event: JsonDocument | None,
     current_event: JsonDocument | None,
     deadline: float,
+    runtime: SummaryRuntime | None = None,
 ) -> EvaluationResult:
     current_failures: list[str] = []
     trigger_ban_failures: list[str] = []
@@ -1845,6 +1946,7 @@ def _evaluate_live_summary(
         failures=failures,
         policy_failures=tuple(policy_failures),
         deadline=deadline,
+        runtime=runtime,
     )
 
 
@@ -1856,7 +1958,9 @@ def _audit_and_enrich(
     failures: list[str],
     policy_failures: tuple[str, ...],
     deadline: float,
+    runtime: SummaryRuntime | None = None,
 ) -> EvaluationResult:
+    rt = _runtime(runtime)
     senv = session.summary_env
     secrets = senv.secrets()
     try:
@@ -1866,6 +1970,7 @@ def _audit_and_enrich(
             senv.run_attempt,
             senv.token,
             deadline=deadline,
+            runtime=rt,
         )
     except (OSError, ValueError) as error:
         enriched = _enrich_required_job_failures(
@@ -1943,6 +2048,7 @@ def _audit_and_enrich(
         attempt=senv.run_attempt,
         server_url=senv.server_url,
         write_summary=False,
+        runtime=rt,
     )
     enriched = _enrich_required_job_failures(
         session, failures=failures, plan=plan, attempt_jobs=attempt_jobs
@@ -2022,8 +2128,10 @@ class _CliArgs(NamedTuple):
     report: Path
 
 
-def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
-    raw = parser.parse_args()
+def parse_cli_args(
+    parser: argparse.ArgumentParser, argv: Sequence[str] | None = None
+) -> _CliArgs:
+    raw = parser.parse_args(None if argv is None else list(argv))
     return _CliArgs(
         adapter=raw.adapter,
         full_contract=raw.full_contract,
@@ -2031,15 +2139,18 @@ def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
     )
 
 
-def main() -> int:
+def main(
+    argv: Sequence[str] | None = None, *, runtime: SummaryRuntime | None = None
+) -> int:
     global _active_deadline
+    rt = _runtime(runtime)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, required=True)
     parser.add_argument("--full-contract", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
-    args = parse_cli_args(parser)
+    args = parse_cli_args(parser, argv)
     prev_deadline = _active_deadline
-    deadline = time.monotonic() + SUMMARY_DEADLINE_SECONDS
+    deadline = rt.monotonic() + SUMMARY_DEADLINE_SECONDS
     _active_deadline = deadline
     try:
         adapter_raw = args.adapter.read_bytes()
@@ -2063,7 +2174,9 @@ def main() -> int:
             candidate=_build_candidate_identity(env, event_doc),
             report_path=args.report,
         )
-        cancelled = cancelled_attempt_result(needs, deadline=deadline, session=session)
+        cancelled = cancelled_attempt_result(
+            needs, deadline=deadline, session=session, runtime=rt
+        )
         if cancelled is not None:
             return cancelled
 
@@ -2071,7 +2184,9 @@ def main() -> int:
         current_event: JsonDocument | None = None
         effective_permission = selector_permission
         if parse_github_event(env.event_name) is _GitHubEvent.PULL_REQUEST:
-            live_pr = _lookup_live_pr_state(event_doc, env, deadline=deadline)
+            live_pr = _lookup_live_pr_state(
+                event_doc, env, deadline=deadline, runtime=rt
+            )
             current_event = live_pr.event
             effective_permission = live_pr.permission or "unknown"
 
@@ -2117,6 +2232,7 @@ def main() -> int:
                     trigger_event=event_doc,
                     current_event=current_event,
                     deadline=deadline,
+                    runtime=rt,
                 )
             except (ValueError, TypeError, KeyError) as error:
                 safe_err = ci_summary_diagnostics.sanitize_diagnostic_text(
@@ -2199,7 +2315,7 @@ def main() -> int:
                 "had no runner and executed no steps; coverage is unvalidated. "
                 "Rerun failed jobs when runner capacity recovers."
             )
-            return conclude_cancelled_attempt()
+            return rt.conclude_cancelled(runtime=rt)
         return int(bool(result.failures))
     finally:
         _active_deadline = prev_deadline

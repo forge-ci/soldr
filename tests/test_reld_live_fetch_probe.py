@@ -3,16 +3,87 @@
 from __future__ import annotations
 
 import json
+import sys
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from conftest import load_script_module
 
-probe = load_script_module(
-    Path(__file__).resolve().parents[1] / "ci" / "reld_live_fetch_probe.py"
+_CI = str(Path(__file__).resolve().parents[1] / "ci")
+if _CI not in sys.path:
+    sys.path.insert(0, _CI)  # pyright: ignore[reportSysPathMutation]
+import reld_live_fetch_probe as probe  # noqa: E402
+from _tools import (  # noqa: E402
+    AsyncCommandOutcome,
+    AsyncSoldrClient,
+    AsyncSoldrOptions,
+    CleanupState,
+    OutputStream,
+    PartialOutputStatus,
+    PipeDrainState,
+    SoldrCliRequest,
+    StreamChunk,
+    TerminationReason,
 )
+
+
+class _TimedOutStream:
+    """An output stream that yields `chunks` and then reports a timeout.
+
+    It records each lifecycle call, so the test can show the probe finished and exited it.
+    """
+
+    def __init__(self, chunks: list[StreamChunk]) -> None:
+        self._chunks = chunks
+        self.finished = False
+        self.exited = False
+
+    async def __aenter__(self) -> _TimedOutStream:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.exited = True
+
+    def __aiter__(self) -> AsyncIterator[StreamChunk]:
+        return self._chunks_iter()
+
+    async def _chunks_iter(self) -> AsyncIterator[StreamChunk]:
+        for chunk in self._chunks:
+            yield chunk
+
+    async def finish(self) -> AsyncCommandOutcome:
+        self.finished = True
+        return AsyncCommandOutcome(
+            reason=TerminationReason.TIMED_OUT,
+            returncode=None,
+            stdout=b"",
+            stderr=b"",
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.01,
+        )
+
+
+class _SpawnRecorder:
+    """`ProbeClient` stand-in: the real manifest, one stream, and each request it saw."""
+
+    def __init__(self, options: AsyncSoldrOptions, stream: _TimedOutStream) -> None:
+        self.manifest = AsyncSoldrClient(options).manifest
+        self._stream = stream
+        self.requests: list[SoldrCliRequest] = []
+
+    async def spawn_stream(
+        self,
+        request: SoldrCliRequest,
+        *,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> _TimedOutStream:
+        self.requests.append(request)
+        return self._stream
 
 
 def _artifact(name: str, executable: str | None) -> str:
@@ -65,25 +136,30 @@ def test_reld_linked_outputs_reads_successful_records_on_any_separator(
 
 
 def test_run_probe_build_streams_stderr_and_dumps_diagnostics_on_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     invocation_log = tmp_path / "reld-invocations.jsonl"
     invocation_log.write_text('{"status":"pending"}\n', encoding="utf-8")
 
-    stream = MagicMock()
-    stream.__aiter__.return_value = [
-        SimpleNamespace(
-            stream=probe.OutputStream.STDOUT, data=b'{"reason":"compiler-artifact"}\n'
-        ),
-        SimpleNamespace(
-            stream=probe.OutputStream.STDERR, data=b"reld: downloading archive...\n"
-        ),
-    ]
-    stream.finish = AsyncMock(
-        return_value=SimpleNamespace(reason=probe.TerminationReason.TIMED_OUT)
+    stream = _TimedOutStream(
+        [
+            StreamChunk(
+                stream=OutputStream.STDOUT,
+                data=b'{"reason":"compiler-artifact"}\n',
+            ),
+            StreamChunk(
+                stream=OutputStream.STDERR,
+                data=b"reld: downloading archive...\n",
+            ),
+        ]
     )
-    spawn = AsyncMock(return_value=stream)
-    monkeypatch.setattr(probe.AsyncSoldrClient, "spawn_stream", spawn)
+
+    recorders: list[_SpawnRecorder] = []
+
+    def make_client(options: AsyncSoldrOptions) -> _SpawnRecorder:
+        recorder = _SpawnRecorder(options, stream)
+        recorders.append(recorder)
+        return recorder
 
     with pytest.raises(SystemExit, match="timed out after 600s"):
         probe.run_probe_build(
@@ -92,13 +168,14 @@ def test_run_probe_build_streams_stderr_and_dumps_diagnostics_on_timeout(
             invocation_log,
             tmp_path,
             timeout=600,
+            make_client=make_client,
         )
 
-    spawn.assert_awaited_once()
-    assert spawn.await_args is not None
-    assert spawn.await_args.args[0].deadline_secs == 600
-    stream.finish.assert_awaited_once()
-    stream.__aexit__.assert_awaited_once()
+    assert len(recorders) == 1
+    assert len(recorders[0].requests) == 1
+    assert recorders[0].requests[0].deadline_secs == 600
+    assert stream.finished
+    assert stream.exited
     err = capsys.readouterr().err
     assert "build timed out after 600s" in err
     assert "compiler-artifact" in err

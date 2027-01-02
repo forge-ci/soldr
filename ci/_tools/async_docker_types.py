@@ -185,17 +185,7 @@ class BindMount:
     read_only: bool = False
     style: MountStyle = MountStyle.VOLUME_FLAG
 
-    def __init__(
-        self,
-        source: str,
-        target: ContainerPath,
-        read_only: bool = False,
-        style: MountStyle = MountStyle.VOLUME_FLAG,
-    ) -> None:
-        object.__setattr__(self, "source", MountSource(source))
-        object.__setattr__(self, "target", target)
-        object.__setattr__(self, "read_only", read_only)
-        object.__setattr__(self, "style", style)
+    def __post_init__(self) -> None:
         if not self.source:
             raise ValueError("bind mount source must be non-empty")
         reject_control_chars(self.source, "bind mount source")

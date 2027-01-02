@@ -122,19 +122,17 @@ class VerifierCall:
     check: bool
 
 
-def test_verify_bundle_runs_verifier_with_all_staged_binaries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_verify_bundle_runs_verifier_with_all_staged_binaries(tmp_path: Path) -> None:
     package = tmp_path / "package"
     expected = write_bundle(package, "x86_64-unknown-linux-musl")
     calls: list[VerifierCall] = []
 
-    def fake_run(command: list[str], check: bool) -> None:
+    def fake_run(command: list[str], /, *, check: bool) -> None:
         calls.append(VerifierCall(command, check))
 
-    monkeypatch.setattr(bundle.subprocess, "run", fake_run)
-
-    bundle.verify_bundle("static", "x86_64-unknown-linux-musl", package, "2.39")
+    bundle.verify_bundle(
+        "static", "x86_64-unknown-linux-musl", package, "2.39", run=fake_run
+    )
 
     assert calls == [
         VerifierCall(

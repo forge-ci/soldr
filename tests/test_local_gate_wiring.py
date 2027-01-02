@@ -177,8 +177,8 @@ def test_owner_lint_receipt_falls_back_to_hosted_lint(
     monkeypatch.setenv("HEAD_SHA", "head")
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    monkeypatch.setattr(verifier, "verify", AsyncMock(side_effect=lambda *_: failures))
-    assert verifier.main() == 0
+    writer = AsyncMock(side_effect=lambda *_: failures)
+    assert verifier.main(verify_writer=writer) == 0
     log = capsys.readouterr().out
     if failures:
         lines = dict(
@@ -223,18 +223,14 @@ def test_owner_attestation_two_rejected_receipts_diagnostic_and_redaction(
     monkeypatch.setenv("HEAD_SHA", head_sha)
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    monkeypatch.setattr(
-        verifier,
-        "verify",
-        AsyncMock(
-            side_effect=lambda *_: [
-                'rust/x86_64-unknown-linux-gnu/clippy: bad-stamp (stamp does not match: {"stamp":"0123456789abcdef0123456789abcdef","sig":"deadbeefcafebabe0123456789abcdef"})',
-                "python/all/ruff-check: missing (omitted: not run locally)",
-            ]
-        ),
+    writer = AsyncMock(
+        side_effect=lambda *_: [
+            'rust/x86_64-unknown-linux-gnu/clippy: bad-stamp (stamp does not match: {"stamp":"0123456789abcdef0123456789abcdef","sig":"deadbeefcafebabe0123456789abcdef"})',
+            "python/all/ruff-check: missing (omitted: not run locally)",
+        ]
     )
 
-    assert verifier.main() == 0
+    assert verifier.main(verify_writer=writer) == 0
 
     log = capsys.readouterr().out
     summary_text = summary.read_text(encoding="utf-8")

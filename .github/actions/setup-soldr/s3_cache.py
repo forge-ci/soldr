@@ -249,6 +249,14 @@ def urllib_transport(
         raise
 
 
+class HttpTransport(Protocol):
+    """`urllib_transport`: one HTTP request; an error status comes back, not raised."""
+
+    def __call__(
+        self, method: str, url: str, headers: HeaderMap, body: RequestBody, /
+    ) -> HttpResponse: ...
+
+
 class S3Error(RuntimeError):
     pass
 
@@ -719,6 +727,12 @@ class Config:
         )
 
 
+class MakeClient(Protocol):
+    """`Config.client`: the S3 client for a configuration."""
+
+    def __call__(self, cfg: Config, /) -> S3Client: ...
+
+
 def config_from_env(env: Mapping[str, str]) -> Config | None:
     bucket = env.get(EnvKey.INPUT_S3_BUCKET.value, "").strip()
     endpoint = env.get(EnvKey.INPUT_S3_ENDPOINT.value, "").strip()
@@ -884,6 +898,7 @@ async def cmd_restore_async(
     env: Mapping[str, str],
     *,
     tools: AsyncBootstrapToolsClient | None = None,
+    make_client: MakeClient = Config.client,
 ) -> int:
     cfg = config_from_env(env)
     if cfg is None:
@@ -891,7 +906,7 @@ async def cmd_restore_async(
         _write_kv(EnvKey.GITHUB_OUTPUT, {"enabled": "false"})
         return 0
     active_tools = tools or AsyncBootstrapToolsClient()
-    client = cfg.client()
+    client = make_client(cfg)
     l2 = _l2_root(env)
     states: dict[str, FamilyStateMap] = {}
     outputs = {"enabled": "true", "cache_hit": "false", "build_cache_hit": "false"}
@@ -934,14 +949,16 @@ def cmd_restore(
     env: Mapping[str, str],
     *,
     tools: AsyncBootstrapToolsClient | None = None,
+    make_client: MakeClient = Config.client,
 ) -> int:
-    return asyncio.run(cmd_restore_async(env, tools=tools))
+    return asyncio.run(cmd_restore_async(env, tools=tools, make_client=make_client))
 
 
 async def cmd_save_async(
     env: Mapping[str, str],
     *,
     tools: AsyncBootstrapToolsClient | None = None,
+    make_client: MakeClient = Config.client,
 ) -> int:
     cfg = config_from_env(env)
     state_file = env.get(STATE_ENV, "").strip()
@@ -959,7 +976,7 @@ async def cmd_save_async(
     if not isinstance(raw_families, Mapping) or not isinstance(l2_root_raw, str):
         print("::warning::s3-cache: incomplete state file; nothing to save")
         return 0
-    client = cfg.client()
+    client = make_client(cfg)
     event = env.get(EnvKey.SOLDR_S3_EVENT_NAME.value, "").strip()
     protected: set[str] = set()
     for name, raw_fam in cast(Mapping[str, object], raw_families).items():
@@ -1002,8 +1019,9 @@ def cmd_save(
     env: Mapping[str, str],
     *,
     tools: AsyncBootstrapToolsClient | None = None,
+    make_client: MakeClient = Config.client,
 ) -> int:
-    return asyncio.run(cmd_save_async(env, tools=tools))
+    return asyncio.run(cmd_save_async(env, tools=tools, make_client=make_client))
 
 
 # --- placement CLI -----------------------------------------------------------
@@ -1018,7 +1036,9 @@ def du_bytes(root: Path) -> int:
     return sum(f.stat().st_size for f in root.rglob("*") if f.is_file())
 
 
-def gh_cache_used_bytes(env: Mapping[str, str]) -> int | None:
+def gh_cache_used_bytes(
+    env: Mapping[str, str], *, transport: HttpTransport = urllib_transport
+) -> int | None:
     """Repository GitHub cache usage, or None when it cannot be read.
 
     ``SOLDR_GH_CACHE_USED_BYTES`` overrides the lookup so the placement decision
@@ -1042,7 +1062,7 @@ def gh_cache_used_bytes(env: Mapping[str, str]) -> int | None:
         }
     )
     try:
-        status, _hdrs, body = urllib_transport("GET", url, headers, None)
+        status, _hdrs, body = transport("GET", url, headers, None)
     except Exception as error:  # pylint: disable=broad-exception-caught
         # A usage lookup that fails must not fail the job: the caller turns
         # "unknown" into the conservative S3 placement.
@@ -1064,7 +1084,9 @@ def gh_cache_used_bytes(env: Mapping[str, str]) -> int | None:
     )
 
 
-def cmd_placement(env: Mapping[str, str]) -> int:
+def cmd_placement(
+    env: Mapping[str, str], *, transport: HttpTransport = urllib_transport
+) -> int:
     """Decide, and report, which single store an artifact belongs in."""
     root = Path(env.get(EnvKey.INPUT_PLACEMENT_PATH.value, "") or "")
     size = du_bytes(root)
@@ -1072,7 +1094,7 @@ def cmd_placement(env: Mapping[str, str]) -> int:
         env.get(EnvKey.INPUT_GH_CACHE_BUDGET.value, "") or GH_CACHE_BUDGET_DEFAULT
     )
     prefer = parse_cache_store(env.get(EnvKey.INPUT_PLACEMENT_PREFER.value, "auto"))
-    used = gh_cache_used_bytes(env)
+    used = gh_cache_used_bytes(env, transport=transport)
     if used is None:
         # Unknown usage: stay on GitHub. Measured on obs-rust/obs-studio, a
         # level-2 restore is never faster than the level-1 one and a cold cook
@@ -1142,7 +1164,9 @@ def _parse_gh_cache_entry(item: object) -> GhCacheEntry | None:
     )
 
 
-def gh_cache_entries(env: Mapping[str, str]) -> list[GhCacheEntry] | None:
+def gh_cache_entries(
+    env: Mapping[str, str], *, transport: HttpTransport = urllib_transport
+) -> list[GhCacheEntry] | None:
     """Every actions/cache entry the REST API reports, or None if unreadable."""
     repository = env.get(EnvKey.SOLDR_GITHUB_REPOSITORY.value, "").strip()
     token = env.get(EnvKey.SOLDR_GITHUB_TOKEN.value, "").strip()
@@ -1155,7 +1179,7 @@ def gh_cache_entries(env: Mapping[str, str]) -> list[GhCacheEntry] | None:
             f"https://api.github.com/repos/{repository}/actions/caches"
             f"?per_page=100&page={page}"
         )
-        status, _hdrs, body = urllib_transport("GET", url, _gh_headers(env), None)
+        status, _hdrs, body = transport("GET", url, _gh_headers(env), None)
         if status != 200:
             return None
         try:
@@ -1177,16 +1201,23 @@ def gh_cache_entries(env: Mapping[str, str]) -> list[GhCacheEntry] | None:
         page += 1
 
 
-def gh_delete_cache(env: Mapping[str, str], cache_id: int) -> int:
+def gh_delete_cache(
+    env: Mapping[str, str],
+    cache_id: int,
+    *,
+    transport: HttpTransport = urllib_transport,
+) -> int:
     repository = env.get(EnvKey.SOLDR_GITHUB_REPOSITORY.value, "").strip()
     url = f"https://api.github.com/repos/{repository}/actions/caches/{cache_id}"
-    status, _hdrs, _body = urllib_transport("DELETE", url, _gh_headers(env), None)
+    status, _hdrs, _body = transport("DELETE", url, _gh_headers(env), None)
     return status
 
 
-def cmd_prune(env: Mapping[str, str]) -> int:
+def cmd_prune(
+    env: Mapping[str, str], *, transport: HttpTransport = urllib_transport
+) -> int:
     """Delete level-1 entries down to the budget. Deletion only, never a move."""
-    entries = gh_cache_entries(env)
+    entries = gh_cache_entries(env, transport=transport)
     if entries is None:
         print(
             "s3-cache prune: skipped (no repository/token, or the cache listing "
@@ -1218,7 +1249,7 @@ def cmd_prune(env: Mapping[str, str]) -> int:
         return 0
     failed = 0
     for entry in plan.to_delete:
-        status = gh_delete_cache(env, entry.id)
+        status = gh_delete_cache(env, entry.id, transport=transport)
         if status in (200, 204):
             print(
                 f"s3-cache prune: deleted id={entry.id} size={entry.size} key={entry.key}"

@@ -41,7 +41,7 @@ import asyncio
 import json
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
@@ -124,16 +124,14 @@ class Decisions:
     # soldr#2469 3.1: build, smoke and verify the full production matrix on
     # the exact candidate, publishing nothing.
     dry_run: bool = False
-    should_release: bool = field(init=False)
 
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "should_release",
+    @property
+    def should_release(self) -> bool:
+        return (
             self.dry_run
             or self.should_publish_github_release
             or self.should_publish_pypi
-            or self.should_publish_npm,
+            or self.should_publish_npm
         )
 
 

@@ -36,7 +36,7 @@ import json
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple, Sequence
+from typing import NamedTuple, Protocol, Sequence
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -193,13 +193,26 @@ class CliArgs(NamedTuple):
     full: bool
 
 
-def parse_cli() -> CliArgs:
+class DecideWindowsE2e(Protocol):
+    """`decide_windows_e2e`: whether the platform E2E lanes run for this event."""
+
+    def __call__(
+        self,
+        *,
+        event_name: str,
+        labels: Sequence[str],
+        changed_paths: Sequence[str],
+        full: bool = False,
+    ) -> Decision: ...
+
+
+def parse_cli(argv: Sequence[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-name", default=_env.get(EnvKey.GITHUB_EVENT_NAME, ""))
     parser.add_argument("--event-path", default=_env.get(EnvKey.GITHUB_EVENT_PATH, ""))
     parser.add_argument("--github-output", default=_env.get(EnvKey.GITHUB_OUTPUT, ""))
     parser.add_argument("--full", action="store_true")
-    raw = parser.parse_args()
+    raw = parser.parse_args(argv)
     return CliArgs(
         event_name=raw.event_name,
         event_path=raw.event_path,
@@ -208,8 +221,12 @@ def parse_cli() -> CliArgs:
     )
 
 
-def main() -> int:
-    args = parse_cli()
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    decide: DecideWindowsE2e = decide_windows_e2e,
+) -> int:
+    args = parse_cli(argv)
 
     event: dict = {}
     if args.event_path:
@@ -219,7 +236,7 @@ def main() -> int:
         if args.event_name == "pull_request" and not args.full
         else []
     )
-    decision = decide_windows_e2e(
+    decision = decide(
         event_name=args.event_name,
         labels=_labels(event),
         changed_paths=paths,

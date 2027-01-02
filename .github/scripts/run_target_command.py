@@ -8,7 +8,7 @@ import argparse
 import subprocess
 from collections.abc import Sequence
 from enum import Enum
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 EXECUTION_MODES = frozenset({"native", "x86_64-rosetta", "x86_64-recovery"})
 
@@ -65,8 +65,10 @@ class _CliArgs(NamedTuple):
     command: list[str]
 
 
-def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
-    raw = parser.parse_args()
+def _parse_cli_args(
+    parser: argparse.ArgumentParser, argv: Sequence[str] | None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
     if (
         not isinstance(raw.execution, str)
         or not isinstance(raw.preflight, bool)
@@ -80,12 +82,22 @@ def _parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
     )
 
 
-def main() -> int:
+class RunArgv(Protocol):
+    """`subprocess.run` for the packaged command; `check=True` is always passed."""
+
+    def __call__(self, argv: list[str], /, *, check: bool) -> object: ...
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    run: RunArgv = subprocess.run,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execution", choices=sorted(EXECUTION_MODES), required=True)
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
-    args = _parse_cli_args(parser)
+    args = _parse_cli_args(parser, argv)
     command = strip_remainder_delimiter(args.command)
 
     if args.preflight:
@@ -94,7 +106,7 @@ def main() -> int:
         argv = command_argv(args.execution, command)
     except ValueError as error:
         parser.error(str(error))
-    subprocess.run(argv, check=True)
+    run(argv, check=True)
     return 0
 
 

@@ -15,7 +15,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, NamedTuple, TypedDict, cast
+from typing import Any, NamedTuple, Protocol, TypedDict, cast
 
 # Use typed ci/_tools client without an installed Python dependency.
 _ROOT = Path(__file__).resolve().parents[2]
@@ -125,7 +125,13 @@ def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _
     return _CliArgs(version=raw.version, repo=raw.repo, draft=raw.draft)
 
 
-def main(argv: list[str] | None = None) -> int:
+class FetchRelease(Protocol):
+    """`fetch_release`: one release's draft flag and assets, by tag."""
+
+    async def __call__(self, tag: str, repo: str, /) -> ReleaseData: ...
+
+
+def main(argv: list[str] | None = None, *, fetch: FetchRelease = fetch_release) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="release tag, e.g. v0.9.1")
     parser.add_argument(
@@ -142,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     tag = args.version if args.version.startswith("v") else f"v{args.version}"
     try:
         failures = verify_release_assets(
-            tag, asyncio.run(fetch_release(tag, args.repo)), draft=args.draft
+            tag, asyncio.run(fetch(tag, args.repo)), draft=args.draft
         )
     except (
         subprocess.CalledProcessError,

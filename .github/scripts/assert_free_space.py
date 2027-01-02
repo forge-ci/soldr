@@ -39,9 +39,31 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 GIB = 1024**3
+
+
+class VolumeUsage(Protocol):
+    """The `free` and `total` byte counts of `shutil.disk_usage`."""
+
+    @property
+    def free(self) -> int: ...
+
+    @property
+    def total(self) -> int: ...
+
+
+class MeasureVolume(Protocol):
+    """`shutil.disk_usage`: free and total bytes of the volume holding a path."""
+
+    def __call__(self, path: Path, /) -> VolumeUsage: ...
+
+
+class MeasureArchive(Protocol):
+    """`archive_size`: the archive's size in bytes, or None when unknown."""
+
+    def __call__(self, archive: Path | None, /) -> int | None: ...
 
 
 @dataclass(frozen=True)
@@ -135,6 +157,7 @@ def evaluate(
     label: str = "",
     archive: Path | None = None,
     archive_bytes: int | None = None,
+    measure_volume: MeasureVolume = shutil.disk_usage,
 ) -> Verdict:
     """Measure ``path``'s volume against ``floor_bytes``.
 
@@ -157,7 +180,7 @@ def evaluate(
             ),
         )
     try:
-        usage = shutil.disk_usage(measured)
+        usage = measure_volume(measured)
     except OSError as error:
         return Verdict(
             ok=False,
@@ -282,12 +305,17 @@ def parse_cli(argv: list[str] | None = None) -> CliArgs:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    measure_archive: MeasureArchive = archive_size,
+    measure_volume: MeasureVolume = shutil.disk_usage,
+) -> int:
     args = parse_cli(argv)
 
     absolute = max(int(args.min_free_gib * GIB), args.min_free_bytes)
     reserve = max(int(args.reserve_gib * GIB), args.reserve_bytes)
-    measured_archive = archive_size(args.archive)
+    measured_archive = measure_archive(args.archive)
     floor = required_floor(
         absolute, measured_archive, args.archive_multiple, reserve_bytes=reserve
     )
@@ -298,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
         label=args.label,
         archive=args.archive,
         archive_bytes=measured_archive,
+        measure_volume=measure_volume,
     )
     if verdict.ok:
         print(verdict.message)

@@ -113,7 +113,7 @@ def test_check_macho_architecture_rejects_a_non_macho_file(tmp_path: Path) -> No
         MODULE.check_macho_architecture(binary, "x86_64")
 
 
-def test_run_passes_the_argv_to_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_passes_the_argv_to_subprocess() -> None:
     captured: dict[str, list[str]] = {}
 
     class _Result:  # pylint: disable=too-few-public-methods
@@ -123,8 +123,7 @@ def test_run_passes_the_argv_to_subprocess(monkeypatch: pytest.MonkeyPatch) -> N
         captured["argv"] = argv
         return _Result()
 
-    monkeypatch.setattr(MODULE, "run_captured", fake_run)
-    result = MODULE.run([Path("/extracted/soldr"), "--version"])
+    result = MODULE.run([Path("/extracted/soldr"), "--version"], capture=fake_run)
     assert captured["argv"] == ["/extracted/soldr", "--version"]
     assert result.stdout == "soldr 0.9.10\n"
 
@@ -153,9 +152,7 @@ def test_copy_into_share_dir_fails_when_a_binary_is_missing(tmp_path: Path) -> N
         MODULE.copy_into_share_dir(extract, share, "")
 
 
-def test_stage_macos_wheel_runtime_is_content_addressed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_stage_macos_wheel_runtime_is_content_addressed(tmp_path: Path) -> None:
     wheel = _write_wheel(tmp_path, version="0.9.10")
     payload = b"portable cpython archive"
     observed: dict[str, str] = {}
@@ -165,12 +162,13 @@ def test_stage_macos_wheel_runtime_is_content_addressed(
         assert expected_sha256 == hashlib.sha256(payload).hexdigest()
         destination.write_bytes(payload)
 
-    monkeypatch.setattr(MODULE, "download_verified", fake_download)
-    monkeypatch.setattr(
-        MODULE, "MACOS_X64_PYTHON_SHA256", hashlib.sha256(payload).hexdigest()
-    )
     share = tmp_path / "share"
-    staged_name = MODULE.stage_macos_wheel_runtime(wheel, share)
+    staged_name = MODULE.stage_macos_wheel_runtime(
+        wheel,
+        share,
+        download=fake_download,
+        expected_sha256=hashlib.sha256(payload).hexdigest(),
+    )
 
     assert observed["url"] == MODULE.MACOS_X64_PYTHON_URL
     assert (share / MODULE.MACOS_X64_PYTHON_ARCHIVE).read_bytes() == payload
@@ -284,9 +282,7 @@ def test_wheel_import_targets_a_module_the_wheel_ships() -> None:
     assert f"import {module}" in script
 
 
-def test_check_authenticode_covers_archive_and_wheel_pe_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_check_authenticode_covers_archive_and_wheel_pe_files(tmp_path: Path) -> None:
     extract = tmp_path / "extracted"
     extract.mkdir()
     (extract / "soldr.exe").write_bytes(b"MZ")
@@ -303,16 +299,14 @@ def test_check_authenticode_covers_archive_and_wheel_pe_files(
 
     import asyncio
 
-    monkeypatch.setattr(MODULE, "authenticode_status", status)
     with pytest.raises(SystemExit, match="NotSigned"):
-        asyncio.run(MODULE.check_authenticode(extract, wheel))
+        asyncio.run(MODULE.check_authenticode(extract, wheel, status_of=status))
     assert sorted(seen) == ["0-soldr.exe", "soldr.exe"]
 
     async def always_valid(_binary: Path) -> str:
         return "Valid"
 
-    monkeypatch.setattr(MODULE, "authenticode_status", always_valid)
-    asyncio.run(MODULE.check_authenticode(extract, wheel))
+    asyncio.run(MODULE.check_authenticode(extract, wheel, status_of=always_valid))
 
 
 def test_allow_unsigned_flag_skips_authenticode_only_when_requested(
@@ -340,16 +334,16 @@ def test_allow_unsigned_flag_skips_authenticode_only_when_requested(
     async def fake_auth(_extract: Path, wheel_path: Path) -> None:
         auth_calls.append(wheel_path)
 
-    monkeypatch.setattr(MODULE, "extract_archive", fake_extract)
-    monkeypatch.setattr(MODULE, "check_authenticode", fake_auth)
-    monkeypatch.setattr(
-        MODULE, "check_version_output", AsyncMock(side_effect=lambda *_args: None)
+    # The Windows host and every external call are passed by value; argv is
+    # given directly, so nothing on `sys` is patched.
+    deps = MODULE.SmokeDeps(
+        extract_archive=fake_extract,
+        check_authenticode=fake_auth,
+        check_version_output=AsyncMock(side_effect=lambda *_args: None),
+        run=lambda *_args: None,
+        is_windows=lambda: True,
     )
-    monkeypatch.setattr(MODULE, "run", lambda *_args: None)
-    monkeypatch.setattr(MODULE.sys, "platform", "win32")
-
     base_argv = [
-        "smoke_release_artifacts.py",
         "--target",
         "x86_64-pc-windows-msvc",
         "--expected-version",
@@ -357,11 +351,9 @@ def test_allow_unsigned_flag_skips_authenticode_only_when_requested(
         "--dist",
         str(dist),
     ]
-    monkeypatch.setattr(MODULE.sys, "argv", base_argv)
-    assert MODULE.main() == 0
+    assert MODULE.main(base_argv, deps=deps) == 0
     assert auth_calls == [wheel]
 
     auth_calls.clear()
-    monkeypatch.setattr(MODULE.sys, "argv", [*base_argv, "--allow-unsigned"])
-    assert MODULE.main() == 0
+    assert MODULE.main([*base_argv, "--allow-unsigned"], deps=deps) == 0
     assert auth_calls == []

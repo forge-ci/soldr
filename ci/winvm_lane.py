@@ -200,11 +200,14 @@ def _kvm_usable() -> bool:
 
 
 async def find_vm_async(
-    container: str, *, client: AsyncDockerClient | None = None
+    container: str,
+    *,
+    client: AsyncDockerClient | None = None,
+    out: Path = OUT,
 ) -> Vm | None:
     """The VM's shared folder, SSH port and key, from `docker container inspect`."""
     docker = client or AsyncDockerClient(AsyncDockerOptions(cwd=ROOT))
-    log = OUT / "docker-inspect.json"
+    log = out / "docker-inspect.json"
     try:
         info = await docker.inspect_container(
             ContainerName(container),

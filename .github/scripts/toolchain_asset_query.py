@@ -26,7 +26,7 @@ import sys
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol
 from urllib.parse import urljoin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -101,9 +101,13 @@ class Platform:
 
     def matches(self, expected: Platform) -> bool:
         """True when this (actual) platform satisfies the `expected` candidate."""
-        for key in ("os", "arch", "libc", "abi"):
-            wanted = getattr(expected, key)
-            actual = getattr(self, key)
+        pairs = (
+            (self.os, expected.os),
+            (self.arch, expected.arch),
+            (self.libc, expected.libc),
+            (self.abi, expected.abi),
+        )
+        for actual, wanted in pairs:
             if wanted is not None:
                 if actual != wanted:
                     return False
@@ -329,10 +333,24 @@ def fetch_json(url: str, *, http: HttpClient = HTTP) -> Any:
     return decode_json(fetch_bytes(url, http=http), url)
 
 
-def load_tool_manifest(origin: str, tool: str) -> LoadedManifest:
+class FetchBytes(Protocol):
+    """Fetches one HTTPS URL and returns its body; `fetch_bytes` is the real one."""
+
+    def __call__(self, url: str, /) -> bytes: ...
+
+
+class ToolOrigins(Protocol):
+    """`toolchain_origins`: the catalogue origins to try, in order."""
+
+    def __call__(self, explicit: str | None, /) -> list[str]: ...
+
+
+def load_tool_manifest(
+    origin: str, tool: str, *, fetch: FetchBytes = fetch_bytes
+) -> LoadedManifest:
     """Follow and verify a tool descriptor from the published root index."""
     root = f"{origin.rstrip('/')}/manifest.json"
-    index = decode_json(fetch_bytes(root), root)
+    index = decode_json(fetch(root), root)
     if not isinstance(index, dict) or index.get("schema_version") != 1:
         raise SystemExit(f"catalogue index at {root} is not a schema_version 1 object")
     tools = index.get("tools")
@@ -361,7 +379,7 @@ def load_tool_manifest(origin: str, tool: str) -> LoadedManifest:
         raise SystemExit(f"catalogue descriptor for {tool} has invalid size_bytes")
 
     url = urljoin(f"{origin.rstrip('/')}/", relative_url)
-    raw = fetch_bytes(url)
+    raw = fetch(url)
     if len(raw) != expected_size:
         raise SystemExit(
             f"catalogue descriptor size mismatch for {tool}: "
@@ -374,6 +392,20 @@ def load_tool_manifest(origin: str, tool: str) -> LoadedManifest:
             f"expected {expected_sha}, got {actual_sha}"
         )
     return LoadedManifest(url, parse_manifest(decode_json(raw, url), url))
+
+
+class LoadOne(Protocol):
+    """`load_tool_manifest` for one origin: the verified manifest, or SystemExit."""
+
+    def __call__(self, origin: str, tool: str, /) -> LoadedManifest: ...
+
+
+@dataclass(frozen=True)
+class ManifestLoader:
+    """Collaborators of the origin-failover manifest lookup; tests pass typed fakes."""
+
+    origins: ToolOrigins = toolchain_origins
+    load_one: LoadOne = load_tool_manifest
 
 
 def normalize_os(value: str) -> str:
@@ -606,14 +638,19 @@ def find_asset(
 
 
 def _load_manifest(
-    *, tool: str, origin: str | None, tool_manifest_url_override: str | None
+    *,
+    tool: str,
+    origin: str | None,
+    tool_manifest_url_override: str | None,
+    loader: ManifestLoader | None = None,
 ) -> LoadedManifest:
+    loader = ManifestLoader() if loader is None else loader
     if tool_manifest_url_override:
         url = tool_manifest_url_override
         return LoadedManifest(url, parse_manifest(fetch_json(url), display_url(url)))
     return with_origin_failover(
-        toolchain_origins(origin),
-        lambda chosen: load_tool_manifest(chosen, tool),
+        loader.origins(origin),
+        lambda chosen: loader.load_one(chosen, tool),
         label=f"soldr-toolchain manifest for {tool}",
     )
 
@@ -649,11 +686,14 @@ def resolve_tool_metadata(
     arch: str,
     extra: str | None,
     version: str,
+    loader: ManifestLoader | None = None,
 ) -> ToolMetadata:
+    loader = ManifestLoader() if loader is None else loader
     loaded = _load_manifest(
         tool=tool,
         origin=origin,
         tool_manifest_url_override=tool_manifest_url_override,
+        loader=loader,
     )
     release = find_release(loaded.manifest, version)
     os_key = normalize_os(platform)
@@ -682,8 +722,10 @@ def resolve_metadata(
     arch: str,
     extra: str | None,
     version: str,
+    loader: ManifestLoader | None = None,
 ) -> ResolvedMetadata:
     """Wire-dict form of `resolve_tool_metadata` for the JSON consumers."""
+    loader = ManifestLoader() if loader is None else loader
     return ResolvedMetadata(
         resolve_tool_metadata(
             tool=tool,
@@ -693,6 +735,7 @@ def resolve_metadata(
             arch=arch,
             extra=extra,
             version=version,
+            loader=loader,
         ).to_dict()
     )
 

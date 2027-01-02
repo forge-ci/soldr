@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import AsyncMock
+from typing import TYPE_CHECKING
 
 from conftest import load_script_module
+
+if TYPE_CHECKING:
+    # Static names for annotations only; the runtime copy is `verify` below.
+    import verify_github_release_assets as verify_types
 
 ROOT = Path(__file__).parents[1]
 verify = load_script_module(
@@ -16,8 +20,8 @@ verify = load_script_module(
 
 def complete_release(
     tag: str = "v0.9.2", *, draft: bool = False, first_asset_size: int = 1
-) -> object:
-    """A `gh release view --json` document: raw JSON, so not a record type."""
+) -> verify_types.ReleaseData:
+    """A `gh release view --json` document, in the shape `fetch_release` returns."""
     names = list(
         verify.RELEASE_COMPLETENESS.expected_github_assets(
             tag, verify.RELEASE_COMPLETENESS.included_triples()
@@ -52,13 +56,14 @@ def test_zero_sized_asset_is_rejected() -> None:
     ]
 
 
-def test_main_reports_fixture_result(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(
-        verify,
-        "fetch_release",
-        AsyncMock(side_effect=lambda _tag, _repo: complete_release()),
+def test_main_reports_fixture_result(capsys) -> None:
+    async def fake_fetch(_tag: str, _repo: str, /) -> verify_types.ReleaseData:
+        return complete_release()
+
+    assert (
+        verify.main(["--version", "0.9.2", "--repo", "example/soldr"], fetch=fake_fetch)
+        == 0
     )
-    assert verify.main(["--version", "0.9.2", "--repo", "example/soldr"]) == 0
     assert "v0.9.2 has 19 expected assets" in capsys.readouterr().out
 
 

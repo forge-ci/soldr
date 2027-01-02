@@ -37,6 +37,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
@@ -323,7 +324,11 @@ def smoke(args: _CliArgs) -> None:  # noqa: C901
                 raise SmokeError(f"bundled {tool} failed:\n{result.stderr}")
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    run_smoke: Callable[[_CliArgs], None] = smoke,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     parser.add_argument("--target", required=True)
@@ -337,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = _parse_cli_args(parser, argv)
     try:
-        smoke(args)
+        run_smoke(args)
     except SmokeError as error:
         print(str(error), file=sys.stderr)
         return 1

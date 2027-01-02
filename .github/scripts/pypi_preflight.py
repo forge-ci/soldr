@@ -239,7 +239,13 @@ def probe_project_headroom(
     )
 
 
-def _run_headroom_mode(project: str, *, project_limit: int, min_headroom: int) -> int:
+def _run_headroom_mode(
+    project: str,
+    *,
+    project_limit: int,
+    min_headroom: int,
+    fetch: Callable[[str], object] = fetch_project,
+) -> int:
     if min_headroom < 0:
         print(
             f"::error::--min-headroom-bytes must be non-negative, got {min_headroom}",
@@ -247,7 +253,7 @@ def _run_headroom_mode(project: str, *, project_limit: int, min_headroom: int) -
         )
         return 1
     try:
-        published = published_files(fetch_project(project))
+        published = published_files(fetch(project))
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
         print(
             f"::error::cannot establish the PyPI project's current size ({error}); "
@@ -276,13 +282,18 @@ def _run_headroom_mode(project: str, *, project_limit: int, min_headroom: int) -
 
 
 def _run_wheel_mode(
-    dist_dir: Path, project: str, *, file_limit: int, project_limit: int
+    dist_dir: Path,
+    project: str,
+    *,
+    file_limit: int,
+    project_limit: int,
+    fetch: Callable[[str], object] = fetch_project,
 ) -> int:
     wheels = local_wheels(dist_dir)
     for wheel in wheels:
         print(f"{wheel.size:>12}  {wheel.name}")
     try:
-        published = published_files(fetch_project(project))
+        published = published_files(fetch(project))
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
         print(
             f"::error::cannot establish the PyPI project's current size ({error}); "
@@ -328,7 +339,11 @@ def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    fetch: Callable[[str], object] = fetch_project,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", default="dist")
     parser.add_argument("--project", default=PROJECT)
@@ -356,13 +371,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if min_headroom is not None:
         return _run_headroom_mode(
-            project, project_limit=project_limit, min_headroom=min_headroom
+            project,
+            project_limit=project_limit,
+            min_headroom=min_headroom,
+            fetch=fetch,
         )
     return _run_wheel_mode(
         Path(dist_arg),
         project,
         file_limit=file_limit,
         project_limit=project_limit,
+        fetch=fetch,
     )
 
 

@@ -7,6 +7,7 @@ import asyncio
 import re
 import threading
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -20,23 +21,9 @@ from soldr._env import EnvKey
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _deps_with(runner, *, run_checks=None, run_one=None):
-    """Real collaborators built now, with `run_checks` or `run_one` replaced when given."""
-    real = runner.default_deps()
-    return runner.RustLintDeps(
-        source_soldr=real.source_soldr,
-        changed_paths=real.changed_paths,
-        select_checks=real.select_checks,
-        combine_checks=real.combine_checks,
-        run_checks=real.run_checks if run_checks is None else run_checks,
-        run_one=real.run_one if run_one is None else run_one,
-        declared_targets=real.declared_targets,
-        cpu_count=real.cpu_count,
-        available_memory_bytes=real.available_memory_bytes,
-        cgroup_cpu_quota_cpus=real.cgroup_cpu_quota_cpus,
-        resolve_dylint_concurrency=real.resolve_dylint_concurrency,
-        process_run=real.process_run,
-    )
+def _deps_with(runner, **replaced):
+    """Real collaborators built now, with the named fields replaced by the caller."""
+    return replace(runner.default_deps(), **replaced)
 
 
 def test_push_execs_prooft_from_one_pin() -> None:
@@ -337,13 +324,21 @@ def test_failed_clippy_batch_reports_every_member_unproven(monkeypatch, capsys):
         for check in runner.rust_lint_commands([host, *targets], host)
         if check.batch_targets
     )
-    monkeypatch.setattr(
-        runner.subprocess,
-        "run",
-        lambda command, **_kwargs: subprocess.CompletedProcess(command, 101),
-    )
+
+    def failing_process(command, **_kwargs):
+        return subprocess.CompletedProcess(command, 101)
+
     cancelled = threading.Event()
-    result = runner._run_one(batch, host, ROOT, 2, {}, cancelled, threading.Lock())
+    result = runner._run_one(
+        batch,
+        host,
+        ROOT,
+        2,
+        {},
+        cancelled,
+        threading.Lock(),
+        deps=_deps_with(runner, process_run=failing_process),
+    )
     assert result.returncode == 101
     assert cancelled.is_set()
     assert f"Clippy unproven: {', '.join(targets)}" in capsys.readouterr().out
@@ -391,13 +386,19 @@ def test_failed_dylint_batch_reports_every_member_unproven(monkeypatch, capsys):
         for check in runner.rust_lint_commands([host, *targets], host)
         if check.batch_targets and check.tool is runner.LintTool.DYLINT
     )
-    monkeypatch.setattr(
-        runner.subprocess,
-        "run",
-        lambda command, **_kwargs: subprocess.CompletedProcess(command, 101),
-    )
+
+    def failing_process(command, **_kwargs):
+        return subprocess.CompletedProcess(command, 101)
+
     result = runner._run_one(
-        batch, host, ROOT, 2, {}, threading.Event(), threading.Lock()
+        batch,
+        host,
+        ROOT,
+        2,
+        {},
+        threading.Event(),
+        threading.Lock(),
+        deps=_deps_with(runner, process_run=failing_process),
     )
     assert result.returncode == 101
     assert f"Dylint unproven: {', '.join(targets)}" in capsys.readouterr().out
@@ -449,26 +450,41 @@ def test_run_rust_lint_never_stops_ambient_daemon_or_broker(
     fake_tool_transport(
         monkeypatch, "soldr", lambda plan: (lambda *_a, **_k: Done())(list(plan.argv))
     )
-    monkeypatch.setattr(
-        runner.subprocess, "run", lambda cmd, **_k: calls.append(list(cmd)) or Done()
-    )
+    # Not a deps field: `run_rust_lint_async` calls `_git_common_dir_async` directly
+    # (push_rust_lint.py is outside this round), so it stays patched here.
     monkeypatch.setattr(runner, "_git_common_dir_async", AsyncMock(return_value=None))
-    monkeypatch.setattr(
-        runner, "_source_soldr", AsyncMock(side_effect=lambda *_a: tmp_path / "soldr")
-    )
-    monkeypatch.setattr(runner, "changed_paths", AsyncMock(side_effect=lambda _r: None))
-    monkeypatch.setattr(
-        runner,
-        "select_checks",
-        lambda *_a: runner.SelectedChecks((batch,), None, 0),
-    )
+
+    async def source_soldr(*_a: object) -> Path:
+        return tmp_path / "soldr"
+
+    async def no_changed_paths(_root: Path, /, *, config: object = None) -> None:
+        return None
+
+    def selected(*_a: object):
+        return runner.SelectedChecks((batch,), None, 0)
+
+    def record_process(cmd, **_k):
+        calls.append(list(cmd))
+        return Done()
 
     def run_checks(_checks, _host, _deps) -> int:
         seen.update(SOLDR=_env.require(EnvKey.SOLDR_CACHE_DIR))
         return 0
 
     try:
-        assert runner.run_rust_lint(deps=_deps_with(runner, run_checks=run_checks)) == 0
+        assert (
+            runner.run_rust_lint(
+                deps=_deps_with(
+                    runner,
+                    process_run=record_process,
+                    source_soldr=source_soldr,
+                    changed_paths=no_changed_paths,
+                    select_checks=selected,
+                    run_checks=run_checks,
+                )
+            )
+            == 0
+        )
     finally:
         _env.unset(EnvKey.SOLDR_CACHE_DIR)
     assert not any("shutdown" in c or "remove" in c for c in calls), calls
@@ -489,8 +505,14 @@ def test_hosted_batched_lint_reuses_the_checkout_soldr(monkeypatch, tmp_path) ->
         returncode = 0
         output = f"host: {host}\n"
 
-    def unexpected_source_build(*_args: object) -> None:
+    async def unexpected_source_build(*_args: object) -> Path:
         raise AssertionError("hosted lint already has a source-built Soldr")
+
+    async def no_changed_paths(_root: Path, /, *, config: object = None) -> None:
+        return None
+
+    def selected(*_a: object):
+        return runner.SelectedChecks((batch,), None, 0)
 
     def run_checks(checks: object, selected_host: str, _deps) -> int:
         assert checks == (batch,)
@@ -501,16 +523,18 @@ def test_hosted_batched_lint_reuses_the_checkout_soldr(monkeypatch, tmp_path) ->
     fake_tool_transport(
         monkeypatch, "soldr", lambda plan: (lambda *_a, **_k: Done())(list(plan.argv))
     )
-    monkeypatch.setattr(
-        runner, "_source_soldr", AsyncMock(side_effect=unexpected_source_build)
+    assert (
+        runner.run_rust_lint(
+            deps=_deps_with(
+                runner,
+                source_soldr=unexpected_source_build,
+                changed_paths=no_changed_paths,
+                select_checks=selected,
+                run_checks=run_checks,
+            )
+        )
+        == 0
     )
-    monkeypatch.setattr(runner, "changed_paths", AsyncMock(side_effect=lambda _r: None))
-    monkeypatch.setattr(
-        runner,
-        "select_checks",
-        lambda *_a: runner.SelectedChecks((batch,), None, 0),
-    )
-    assert runner.run_rust_lint(deps=_deps_with(runner, run_checks=run_checks)) == 0
 
 
 def test_py_static_lane_includes_py002_py003_ratchet() -> None:
@@ -571,19 +595,13 @@ def test_push_local_python_preflight_blocks_before_remote_or_push(
 
     # 2b. soldr#5887: prefers `soldr lint python --check` when soldr is on PATH,
     # falling back to `ci/local_gate.py --lane py-static` when absent.
-    orig_which = push_mod.shutil.which
-    try:
-        push_mod.shutil.which = lambda _name: "/usr/local/bin/soldr"
-        assert push_mod.local_python_preflight_argv() == [
-            "soldr",
-            "lint",
-            "python",
-            "--check",
-        ]
-        push_mod.shutil.which = lambda _name: None
-        assert push_mod.local_python_preflight_argv()[-2:] == ["--lane", "py-static"]
-    finally:
-        push_mod.shutil.which = orig_which
+    assert push_mod.local_python_preflight_argv(
+        which=lambda _name: "/usr/local/bin/soldr"
+    ) == ["soldr", "lint", "python", "--check"]
+    assert push_mod.local_python_preflight_argv(which=lambda _name: None)[-2:] == [
+        "--lane",
+        "py-static",
+    ]
 
     # 3. Failing preflight inside push.main aborts before remote offload and prooft
     remote_called: list[object] = []
@@ -642,13 +660,6 @@ def test_push_local_python_preflight_surfaces_failing_check_names(
     )
     assert parsed.log_paths == ("/tmp/saved/basedpyright.log",)
 
-    monkeypatch.setattr(
-        push_mod,
-        "_run_capturing_output",
-        lambda _cmd, _cwd: push_mod.CapturedCommandRun(
-            returncode=1, output=saved_output
-        ),
-    )
     rc = push_mod.run_local_python_preflight(
         [],
         tmp_path,
@@ -656,6 +667,9 @@ def test_push_local_python_preflight_surfaces_failing_check_names(
         "origin",
         {},
         git=lambda _r, *args: "ci/local_gate.py\n" if args[0] == "diff" else "",
+        capture=lambda _cmd, _cwd: push_mod.CapturedCommandRun(
+            returncode=1, output=saved_output
+        ),
     )
     assert rc == 1
     err = capsys.readouterr().err
@@ -693,9 +707,9 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
         "origin",
         {},
         runner=lambda cmd: (ran.append(cmd), 0)[1],
-        git=lambda _r, *args: "crates/soldr-cli/src/main.rs\n"
-        if args[0] == "diff"
-        else "",
+        git=lambda _r, *args: (
+            "crates/soldr-cli/src/main.rs\n" if args[0] == "diff" else ""
+        ),
     )
     assert rc == 0
     assert len(ran) == 6
@@ -709,9 +723,9 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
         "origin",
         {},
         runner=lambda cmd: (ran_tests.append(cmd), 0)[1],
-        git=lambda _r, *args: "crates/soldr-cli/tests/foo.rs\n"
-        if args[0] == "diff"
-        else "",
+        git=lambda _r, *args: (
+            "crates/soldr-cli/tests/foo.rs\n" if args[0] == "diff" else ""
+        ),
     )
     assert rc_tests == 0
     assert len(ran_tests) == 7

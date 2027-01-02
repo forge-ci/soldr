@@ -15,7 +15,6 @@ assert _spec.loader is not None
 _boundary = importlib.util.module_from_spec(_spec)
 sys.modules["env_flag_boundary"] = _boundary
 _spec.loader.exec_module(_boundary)
-_boundary_dynamic: Any = _boundary
 
 
 def test_workspace_has_zero_violations(monkeypatch: Any) -> None:
@@ -58,20 +57,15 @@ def test_the_definition_site_is_out_of_scope() -> None:
 def test_tests_examples_and_benches_are_scanned(tmp_path: Path) -> None:
     # Dylint now checks only `--lib --bins` (soldr#4776); this scan is what
     # still covers integration tests, examples and benches.
-    original_root = _boundary_dynamic.SOURCE_ROOT
     test_root = tmp_path / "crates"
-    try:
-        _boundary_dynamic.SOURCE_ROOT = test_root
-        for root in ("src", "tests", "examples", "benches"):
-            path = test_root / "demo" / root / "flag.rs"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                'fn on(v: &str) -> bool { matches!(v, "1" | "true") }',
-                encoding="utf-8",
-            )
-        assert len(_boundary.violations()) == 4
-    finally:
-        _boundary_dynamic.SOURCE_ROOT = original_root
+    for root in ("src", "tests", "examples", "benches"):
+        path = test_root / "demo" / root / "flag.rs"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            'fn on(v: &str) -> bool { matches!(v, "1" | "true") }',
+            encoding="utf-8",
+        )
+    assert len(_boundary.violations(test_root)) == 4
 
 
 def test_python_hand_rolled_truthy_and_falsy_sets_are_caught() -> None:
@@ -97,7 +91,7 @@ def test_workspace_has_zero_python_violations() -> None:
     assert asyncio.run(_boundary.scan_python(REPO_ROOT)) == {}
 
 
-def test_python_zero_tolerance_fails_unconditionally(monkeypatch: Any) -> None:
+def test_python_zero_tolerance_fails_unconditionally() -> None:
     fake_findings = _boundary.PythonFindingsByFile(
         {
             "ci/bad.py": [
@@ -107,17 +101,22 @@ def test_python_zero_tolerance_fails_unconditionally(monkeypatch: Any) -> None:
             ]
         }
     )
-    monkeypatch.setattr(_boundary_dynamic, "violations", lambda: [])
-    monkeypatch.setattr(
-        _boundary_dynamic,
-        "scan_python",
-        AsyncMock(side_effect=lambda _root: fake_findings),
+    assert (
+        _boundary.main(
+            [],
+            python_scan=AsyncMock(side_effect=lambda _root: fake_findings),
+            rust_scan=lambda: [],
+        )
+        == 1
     )
-    assert _boundary.main([]) == 1
 
-    monkeypatch.setattr(
-        _boundary_dynamic,
-        "scan_python",
-        AsyncMock(side_effect=lambda _root: _boundary.PythonFindingsByFile()),
+    assert (
+        _boundary.main(
+            [],
+            python_scan=AsyncMock(
+                side_effect=lambda _root: _boundary.PythonFindingsByFile()
+            ),
+            rust_scan=lambda: [],
+        )
+        == 0
     )
-    assert _boundary.main([]) == 0

@@ -418,28 +418,30 @@ def test_pinned_dylint_version_reports_a_missing_entry():
 # ---------------------------------------------------------------------------
 
 
-def test_main_skips_when_the_catalogue_cannot_be_resolved(monkeypatch, capsys):
+def test_main_skips_when_the_catalogue_cannot_be_resolved(capsys):
     """A Pages blip must not fail every PR."""
 
-    def unreachable(_origin: str):
+    def unreachable(_origin: str | None):
         raise GUARD.CatalogueUnavailable("network error")
 
-    monkeypatch.setattr(GUARD, "load_catalogue", unreachable)
-    assert GUARD.main([]) == 0
+    assert GUARD.main([], fetch_catalogue=unreachable) == 0
     assert "skipped" in capsys.readouterr().out
 
 
-def test_main_skips_when_the_catalogue_is_malformed(monkeypatch, capsys):
-    monkeypatch.setattr(
-        GUARD,
-        "load_catalogue",
-        lambda _origin: GUARD.LoadedCatalogue("https://example.test/c", {}),
+def test_main_skips_when_the_catalogue_is_malformed(capsys):
+    assert (
+        GUARD.main(
+            [],
+            fetch_catalogue=lambda _origin: GUARD.LoadedCatalogue(
+                "https://example.test/c", {}
+            ),
+        )
+        == 0
     )
-    assert GUARD.main([]) == 0
     assert "skipped" in capsys.readouterr().out
 
 
-def test_main_passes_when_every_triple_has_a_driver(monkeypatch, capsys):
+def test_main_passes_when_every_triple_has_a_driver(capsys):
     version = GUARD.pinned_dylint_version(
         (REPO_ROOT / GUARD.KNOWN_TOOLS_RELATIVE).read_text(encoding="utf-8")
     )
@@ -451,16 +453,19 @@ def test_main_passes_when_every_triple_has_a_driver(monkeypatch, capsys):
             for triple in EXPECTED_TRIPLES
         ],
     }
-    monkeypatch.setattr(
-        GUARD,
-        "load_catalogue",
-        lambda _origin: GUARD.LoadedCatalogue("https://example.test/c", payload),
+    assert (
+        GUARD.main(
+            [],
+            fetch_catalogue=lambda _origin: GUARD.LoadedCatalogue(
+                "https://example.test/c", payload
+            ),
+        )
+        == 0
     )
-    assert GUARD.main([]) == 0
     assert "all 8 release-included triples" in capsys.readouterr().out
 
 
-def test_main_failure_names_every_gap_and_where_each_pin_came_from(monkeypatch, capsys):
+def test_main_failure_names_every_gap_and_where_each_pin_came_from(capsys):
     """The message must be actionable without opening the script."""
     version = GUARD.pinned_dylint_version(
         (REPO_ROOT / GUARD.KNOWN_TOOLS_RELATIVE).read_text(encoding="utf-8")
@@ -475,13 +480,15 @@ def test_main_failure_names_every_gap_and_where_each_pin_came_from(monkeypatch, 
             if triple not in absent
         ],
     }
-    monkeypatch.setattr(
-        GUARD,
-        "load_catalogue",
-        lambda _origin: GUARD.LoadedCatalogue("https://example.test/c", payload),
+    assert (
+        GUARD.main(
+            [],
+            fetch_catalogue=lambda _origin: GUARD.LoadedCatalogue(
+                "https://example.test/c", payload
+            ),
+        )
+        == 1
     )
-
-    assert GUARD.main([]) == 1
     out = capsys.readouterr().out
     for triple in absent:
         assert triple in out

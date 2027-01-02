@@ -159,19 +159,21 @@ def test_async_release_probe_manifest_renders_golden_argv_without_dash_c_or_dash
     )
 
 
-def test_async_release_probe_manifest_render_performs_zero_filesystem_io(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    def _boom(self: Path, strict: bool = False) -> Path:
-        del self, strict
+class _NoResolvePath(Path):
+    """A path that fails if render() resolves it; render builds no other paths."""
+
+    def resolve(self, strict: bool = False) -> Path:
         raise AssertionError("Path.resolve() must not be called inside pure render()")
 
-    monkeypatch.setattr(Path, "resolve", _boom)
+
+def test_async_release_probe_manifest_render_performs_zero_filesystem_io(
+    tmp_path: Path,
+) -> None:
     manifest = AsyncReleaseProbeManifest(
-        worker_script=tmp_path / "worker.py",
-        authenticode_script=tmp_path / "authenticode.ps1",
+        worker_script=_NoResolvePath(tmp_path / "worker.py"),
+        authenticode_script=_NoResolvePath(tmp_path / "authenticode.ps1"),
     )
-    target = Path("nonexistent-dir") / "soldr.exe"
+    target = _NoResolvePath("nonexistent-dir") / "soldr.exe"
     plan = manifest.render(AuthenticodeStatusRequest(binary=ProbeBinaryPath(target)))
     assert plan.argv[-2:] == ("-LiteralPath", str(target))
     assert plan.deferred_canonical_path == target
