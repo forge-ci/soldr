@@ -448,6 +448,7 @@ impl State {
                     .unwrap_or(u32::MAX),
             ),
             has_active_build_lease: Some(has_active_build_lease(&self.paths)),
+            handles: Some(Box::new(crate::daemon::handle_leak::report())),
         }
     }
 }

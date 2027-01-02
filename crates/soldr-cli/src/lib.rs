@@ -136,6 +136,7 @@ pub(crate) mod broker_daemon_disk;
 pub(crate) mod broker_deadlines;
 pub(crate) mod broker_debug;
 pub(crate) mod broker_endpoint_owner;
+pub(crate) mod broker_handles;
 /// soldr#2388: container-safe broker/session socket identity (graceful fallback
 /// when the OS provides no `/etc/machine-id`).
 pub mod broker_identity;

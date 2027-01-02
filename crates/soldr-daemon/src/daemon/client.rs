@@ -322,6 +322,11 @@ pub fn shutdown_direct(sock_path: &Path) -> Result<ShutdownAck, ClientError> {
     }
 }
 
+/// [`status`] of the daemon that serves `paths`.
+pub fn status_for(paths: &SoldrPaths) -> Result<StatusInfo, ClientError> {
+    status(&default_sock_path(paths))
+}
+
 #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn status(sock_path: &Path) -> Result<StatusInfo, ClientError> {
     match submit_request(sock_path, &Request::Status)? {

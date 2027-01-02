@@ -592,6 +592,7 @@ mod tests {
             package_version: Some(crate::broker_route_version::own_version().to_string()),
             active_resident_leases: Some(0),
             has_active_build_lease: Some(false),
+            handles: None,
         }
     }
 

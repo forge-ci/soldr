@@ -364,7 +364,7 @@ async fn relay_after_handoff_fallback(
 
     // Portable fallback: no reconnect. The exact accepted stream that carried
     // Hello now carries SessionStart and the complete compile exchange.
-    crate::platform::ipc::relay::relay(stream, backend).await
+    crate::platform::ipc::relay::relay(stream, &[], backend).await
 }
 
 /// Connected daemon backend stream proof token (soldr#4988 / soldr#5136).
@@ -483,4 +483,18 @@ impl AcceptGate {
             }
         }
     }
+}
+
+async fn write_handoff_ready_async(
+    stream: &mut local_socket::Stream,
+    ack: &running_process::broker::protocol::HandoffAck,
+) -> io::Result<()> {
+    let frame = running_process::broker::server::handoff_ready_frame(ack);
+    write_frame_async(stream, &frame).await
+}
+
+fn duplicate_handoff_stream(
+    stream: &local_socket::Stream,
+) -> io::Result<kernal_api::ipc::raw::local_socket::Stream> {
+    crate::platform::ipc::broker::duplicate_stream(stream)
 }

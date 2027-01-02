@@ -178,6 +178,33 @@ and asks the singleton broker to create the route.
 Do not delete PID files, sockets, or `state.sqlite3`; those are ownership and
 forensic records, not recovery switches.
 
+### A service leaks handles
+
+Each service holds some handles while idle, so an open count is never 0. A
+*leaked* handle is one that should have been closed: a socket whose other end is
+closed, or a daemon session that never gets its request. The expected count is 0.
+
+- `soldr daemon status` and `soldr broker status` show the open, limit and leaked
+  counts (`handles` with `--json`).
+- `soldr broker leaks` checks the broker and its daemon. Run it at the end of a CI
+  job. It waits up to `--grace-secs` (default 10) for normal closes, and counts
+  only handles that stay leaked for all of that time, so other jobs may use the
+  daemon meanwhile.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | No leak, or no broker is running |
+| 72 | `HANDLE LEAK DETECTED!!!`, with the process and the count |
+| 3 | A process could not be checked: it is from an older soldr, or the host cannot report closed peers |
+
+Both services also check themselves every minute and log
+`HANDLE LEAK DETECTED!!!` for as long as a leak lasts. When leaks hold a quarter of
+the handle limit, the service exits with code 72, before it can no longer serve
+anyone. If the daemon exits, a compile that has printed nothing is retried once; one
+that has printed output fails. If the broker exits, running builds fail with
+"could not connect to the soldr broker", because only a new `soldr` command starts a
+broker. In both cases the next build starts a new service.
+
 ### Distinct cache roots interfere
 
 This is a correctness bug. One user-session broker must route distinct

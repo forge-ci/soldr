@@ -373,6 +373,37 @@ message WireStatusInfo {
   // with older daemon images (absent decodes as unknown, never idle).
   optional uint32 active_resident_leases = 16;
   optional bool has_active_build_lease = 17;
+  // Follow-up to soldr#5998. Absent from an older daemon: unknown, not clean.
+  optional WireHandleReport handles = 18;
+}
+
+// Open handles of one service process. The broker sends the same message as
+// JSON, under `handles` in its admin status.
+message WireHandleReport {
+  // Absent where the host cannot count or limit them.
+  optional uint64 open = 1;
+  optional uint64 soft_limit = 2;
+  // Leaks the process has confirmed itself (two minutes old or more).
+  uint32 leaked = 3;
+  // Whether this host can tell that a peer has closed its end. When false,
+  // `suspects` covers idle sessions only.
+  bool sees_closed_peers = 4;
+  // Handles that are leaked if they stay like this. Most are just closing, so
+  // a reader compares two replies.
+  repeated WireHandleSuspect suspects = 5;
+}
+
+enum WireSuspectKind {
+  WIRE_SUSPECT_KIND_UNSPECIFIED = 0;
+  WIRE_SUSPECT_KIND_CLOSED_SOCKET = 1;
+  WIRE_SUSPECT_KIND_IDLE_SESSION = 2;
+}
+
+// The fields only identify a handle between two replies of one process.
+message WireHandleSuspect {
+  WireSuspectKind kind = 1;
+  uint64 slot = 2;
+  uint64 object = 3;
 }
 
 message WireCookStats {

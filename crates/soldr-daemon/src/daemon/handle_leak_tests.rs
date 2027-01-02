@@ -3,33 +3,58 @@ use crate::daemon::accept_retry::tests::in_own_process;
 use crate::platform::process::open_files::set_open_file_soft_limit;
 use kernal_api::ipc::raw::local_socket::tokio::{prelude::*, Listener, Stream};
 
-fn socket(descriptor: i32, inode: u64) -> HungUpSocket {
-    HungUpSocket { descriptor, inode }
+fn socket(descriptor: i32, inode: u64) -> Suspect {
+    Suspect::HungUp(HungUpSocket { descriptor, inode })
 }
 
 #[test]
 fn a_socket_is_leaked_only_when_three_sweeps_in_a_row_see_it() {
     let mut check = LeakCheck::default();
-    assert_eq!(check.sweep(vec![socket(5, 1)], 1000), Verdict::Clean);
+    assert_eq!(check.sweep(vec![socket(5, 1)], Some(1000)), Verdict::Clean);
     // Same number, different socket: the first one was closed.
-    assert_eq!(check.sweep(vec![socket(5, 2)], 1000), Verdict::Clean);
-    assert_eq!(check.sweep(vec![socket(5, 2)], 1000), Verdict::Clean);
-    assert_eq!(check.sweep(vec![socket(5, 2)], 1000), Verdict::Leaking(1));
+    assert_eq!(check.sweep(vec![socket(5, 2)], Some(1000)), Verdict::Clean);
+    assert_eq!(check.sweep(vec![socket(5, 2)], Some(1000)), Verdict::Clean);
+    assert_eq!(
+        check.sweep(vec![socket(5, 2)], Some(1000)),
+        Verdict::Leaking(1)
+    );
     // It is reported again for as long as it lasts.
-    assert_eq!(check.sweep(vec![socket(5, 2)], 1000), Verdict::Leaking(1));
-    assert_eq!(check.sweep(Vec::new(), 1000), Verdict::Clean);
+    assert_eq!(
+        check.sweep(vec![socket(5, 2)], Some(1000)),
+        Verdict::Leaking(1)
+    );
+    assert_eq!(check.sweep(Vec::new(), Some(1000)), Verdict::Clean);
 }
 
 #[test]
 fn leaks_holding_a_quarter_of_the_limit_are_fatal() {
     let sockets = |count| (0..count).map(|n| socket(n, 7)).collect::<Vec<_>>();
     let mut check = LeakCheck::default();
-    check.sweep(sockets(25), 100);
-    check.sweep(sockets(25), 100);
-    assert_eq!(check.sweep(sockets(24), 100), Verdict::Leaking(24));
-    check.sweep(sockets(25), 100);
-    check.sweep(sockets(25), 100);
-    assert_eq!(check.sweep(sockets(25), 100), Verdict::Fatal(25));
+    check.sweep(sockets(25), Some(100));
+    check.sweep(sockets(25), Some(100));
+    assert_eq!(check.sweep(sockets(24), Some(100)), Verdict::Leaking(24));
+    check.sweep(sockets(25), Some(100));
+    check.sweep(sockets(25), Some(100));
+    assert_eq!(check.sweep(sockets(25), Some(100)), Verdict::Fatal(25));
+    // A host without a limit cannot run out.
+    assert_eq!(check.sweep(sockets(25), None), Verdict::Leaking(25));
+}
+
+#[test]
+fn a_session_is_a_suspect_only_while_it_waits_for_a_request() {
+    let waiting = |id| {
+        suspects()
+            .expect("suspects")
+            .0
+            .contains(&Suspect::IdleSession(id))
+    };
+    let session = IdleSession::begin();
+    let id = session.0;
+    assert!(waiting(id));
+    let wire = Suspect::IdleSession(id).to_wire();
+    assert!(report().suspects.contains(&wire));
+    drop(session);
+    assert!(!waiting(id));
 }
 
 /// Accept connections whose client has already gone, and keep them.
@@ -59,7 +84,9 @@ fn leaked_sockets_are_logged_repeatedly_then_exit_the_process() {
     ) {
         let stderr = String::from_utf8_lossy(&child.stderr);
         assert_eq!(child.exit_code, HANDLE_LEAK_EXIT_CODE, "{stderr}");
-        let repeats = stderr.matches("HANDLE LEAK DETECTED!!! 4 sockets").count();
+        let repeats = stderr
+            .matches("HANDLE LEAK DETECTED!!! 4 handles (4 sockets")
+            .count();
         assert!(repeats >= 2, "reported {repeats} times: {stderr}");
         assert!(
             stderr.contains("HANDLE LEAK DETECTED!!! Exiting: "),
@@ -81,7 +108,7 @@ fn leaked_sockets_are_logged_repeatedly_then_exit_the_process() {
         let sweep_for = |limit| {
             kernal_api::rt::tokio::time::timeout(
                 limit,
-                sweep_every("test", Duration::from_millis(100)),
+                sweep_every("test", Duration::from_millis(100), None),
             )
         };
         let _few = leak(&listener, &path, 4).await;

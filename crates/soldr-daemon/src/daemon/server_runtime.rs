@@ -495,7 +495,7 @@ async fn run_async_recording(
     });
 
     let handle_leak_handle = kernal_api::rt::tokio::spawn(
-        crate::daemon::handle_leak::run_watchdog("soldr-daemon"),
+        crate::daemon::handle_leak::run_watchdog("soldr-daemon", Some(paths.clone())),
     );
 
     // soldr#3059 / soldr#4196: SIGTERM takes the fast-exit path while SIGINT

@@ -488,7 +488,10 @@ async fn serve_loop(
             crate::daemon::rss_ceiling::ProcessRole::Broker,
         ))
     });
-    let leak_watchdog = tokio::spawn(crate::daemon::handle_leak::run_watchdog("soldr broker"));
+    let leak_watchdog = tokio::spawn(crate::daemon::handle_leak::run_watchdog(
+        "soldr broker",
+        None,
+    ));
     let mut connections = tokio::task::JoinSet::new();
     let mut accepts = AcceptGate::default();
     loop {
@@ -578,9 +581,13 @@ async fn handle_connection(
         let admin = AdminRequest::decode(request.payload.as_slice())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let snapshot = state.snapshot_off_worker().await?;
-        let response =
+        let mut response =
             running_process::broker::server::admin::handle_admin_frame(request, &snapshot)
                 .map_err(io::Error::other)?;
+        if AdminVerb::try_from(admin.verb) == Ok(AdminVerb::Status) {
+            response.payload =
+                crate::broker_handles::add_to_status_reply(response.payload, admin.json).await?;
+        }
         write_frame_async(&mut stream, &response).await?;
         if AdminVerb::try_from(admin.verb) == Ok(AdminVerb::Shutdown) {
             request_shutdown(&shutdown);
@@ -787,17 +794,24 @@ async fn handle_daemon_control_tunnel(
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let local = running_process::broker::host_identity::current();
     let requested_service = request.service_name.clone();
-    let existing_endpoint =
-        if request.machine_id == local.machine_id && request.boot_id == local.boot_id {
-            let lookup_state = Arc::clone(&state);
-            tokio::task::spawn_blocking(move || {
-                lookup_state.private_control_endpoint_for_service(&requested_service)
-            })
-            .await
-            .map_err(|error| io::Error::other(format!("control adoption worker failed: {error}")))?
-        } else {
-            None
+    let mut early = Vec::new();
+    let existing_endpoint = if request.machine_id == local.machine_id
+        && request.boot_id == local.boot_id
+    {
+        let lookup_state = Arc::clone(&state);
+        let lookup = tokio::task::spawn_blocking(move || {
+            lookup_state.private_control_endpoint_for_service(&requested_service)
+        });
+        let Some(found) =
+            crate::platform::ipc::relay::until_hang_up(&mut stream, &mut early, lookup).await
+        else {
+            return Ok(());
         };
+        found
+            .map_err(|error| io::Error::other(format!("control adoption worker failed: {error}")))?
+    } else {
+        None
+    };
     let decision = if request.machine_id != local.machine_id || request.boot_id != local.boot_id {
         ControlTunnelDecision::Rejected(DaemonControlTunnelReply::reject(
             "shared Soldr home points at a broker from another machine or boot; use a machine-local home",
@@ -833,7 +847,7 @@ async fn handle_daemon_control_tunnel(
     let Some(backend) = backend else {
         return Ok(());
     };
-    crate::platform::ipc::relay::relay(stream, backend.into_inner()).await
+    crate::platform::ipc::relay::relay(stream, &early, backend.into_inner()).await
 }
 
 fn retryable_route_refusal(reply: &HelloReply) -> Option<(String, u64)> {
@@ -974,20 +988,6 @@ fn direct_handoff_eligible(server_capabilities: u64, token: &[u8]) -> bool {
     crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows
         && server_capabilities & CAP_HANDLE_PASSING != 0
         && !token.is_empty()
-}
-
-async fn write_handoff_ready_async(
-    stream: &mut local_socket::Stream,
-    ack: &running_process::broker::protocol::HandoffAck,
-) -> io::Result<()> {
-    let frame = running_process::broker::server::handoff_ready_frame(ack);
-    write_frame_async(stream, &frame).await
-}
-
-fn duplicate_handoff_stream(
-    stream: &local_socket::Stream,
-) -> io::Result<kernal_api::ipc::raw::local_socket::Stream> {
-    crate::platform::ipc::broker::duplicate_stream(stream)
 }
 
 include!("broker_server_io.rs");

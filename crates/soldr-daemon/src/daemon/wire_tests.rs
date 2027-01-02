@@ -390,6 +390,17 @@ fn status_response_round_trips_with_cook_stats() {
         package_version: Some("0.9.68+patch.afb40697c387".to_string()),
         active_resident_leases: Some(2),
         has_active_build_lease: Some(true),
+        handles: Some(Box::new(proto::WireHandleReport {
+            open: Some(37),
+            soft_limit: None,
+            leaked: 2,
+            sees_closed_peers: true,
+            suspects: vec![proto::WireHandleSuspect {
+                kind: proto::WireSuspectKind::IdleSession.into(),
+                slot: 0,
+                object: 9,
+            }],
+        })),
     };
     let resp = Response::Status(info.clone());
     let bytes = encode_response(&resp);
@@ -424,6 +435,7 @@ fn status_in_flight_count_distinguishes_absent_from_zero() {
         package_version: None,
         active_resident_leases: None,
         has_active_build_lease: None,
+        handles: None,
     };
     for expected in [None, Some(false), Some(true)] {
         info.maintenance_active = expected;

@@ -5,8 +5,8 @@
 //! low inherited soft limit ends in `EMFILE` under load.
 
 pub use crate::platform_imp::process::open_files::{
-    hung_up_sockets, open_file_limits, process_open_file_soft_limit, raise_open_file_limit,
-    set_open_file_soft_limit,
+    hung_up_sockets, open_file_limits, open_handle_count, process_open_file_soft_limit,
+    raise_open_file_limit, set_open_file_soft_limit,
 };
 
 /// One socket held open after its peer closed. The inode tells a reused

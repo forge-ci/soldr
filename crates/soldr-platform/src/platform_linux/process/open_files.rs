@@ -39,6 +39,12 @@ pub fn raise_open_file_limit() -> std::io::Result<(u64, u64)> {
     Ok((soft, hard))
 }
 
+/// How many descriptors this process has open.
+pub fn open_handle_count() -> std::io::Result<u64> {
+    // The listing itself holds one.
+    Ok((std::fs::read_dir("/proc/self/fd")?.count() as u64).saturating_sub(1))
+}
+
 /// Another process's soft limit, where the host can report it.
 pub fn process_open_file_soft_limit(pid: u32) -> Option<u64> {
     let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).ok()?;

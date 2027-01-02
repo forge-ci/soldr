@@ -521,6 +521,17 @@ fn control_tunnel_predial_refuses_unreachable_backend_instead_of_accepting_then_
 /// relays bytes bidirectionally.
 #[test]
 fn control_tunnel_predial_accepts_and_relays_live_backend() {
+    assert_control_tunnel_relays("late", false);
+}
+
+/// Bytes that arrive during the route lookup are part of the tunnel. They must
+/// reach the daemon, and must not pass for a hang-up.
+#[test]
+fn control_tunnel_keeps_bytes_sent_before_its_reply() {
+    assert_control_tunnel_relays("early", true);
+}
+
+fn assert_control_tunnel_relays(label: &str, send_before_reply: bool) {
     use kernal_api::rt::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -529,9 +540,10 @@ fn control_tunnel_predial_accepts_and_relays_live_backend() {
         .build()
         .expect("runtime");
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let session_socket = unique_test_socket_path(temp.path(), "d-ctrl-ok.session.sock");
+    let session_socket =
+        unique_test_socket_path(temp.path(), &format!("d-ctrl-{label}.session.sock"));
     let control_socket = private_control_endpoint_from_session(&session_socket);
-    let broker_socket = unique_test_socket_path(temp.path(), "broker-ctrl-ok.sock");
+    let broker_socket = unique_test_socket_path(temp.path(), &format!("broker-ctrl-{label}.sock"));
     let service_name = "test-ctrl-live";
 
     runtime.block_on(async {
@@ -575,6 +587,13 @@ fn control_tunnel_predial_accepts_and_relays_live_backend() {
             tracestate: String::new(),
         };
 
+        let mut client = crate::platform::ipc::connect::connect_local_socket(client_name)
+            .await
+            .expect("connect broker client");
+        if send_before_reply {
+            client.write_all(b"ping").await.expect("write early ping");
+            client.flush().await.expect("flush early ping");
+        }
         let server_state = Arc::clone(&state);
         let server_req = req_frame.clone();
         let server = tokio::spawn(async move {
@@ -582,9 +601,6 @@ fn control_tunnel_predial_accepts_and_relays_live_backend() {
             handle_daemon_control_tunnel(stream, server_req, server_state).await
         });
 
-        let mut client = crate::platform::ipc::connect::connect_local_socket(client_name)
-            .await
-            .expect("connect broker client");
         let reply_bytes = read_frame_async(&mut client)
             .await
             .expect("read control tunnel reply");
@@ -593,8 +609,10 @@ fn control_tunnel_predial_accepts_and_relays_live_backend() {
             DaemonControlTunnelReply::decode(reply_frame.payload.as_slice()).expect("decode reply");
         assert!(reply.accepted, "live control socket must be accepted");
 
-        client.write_all(b"ping").await.expect("write ping");
-        client.flush().await.expect("flush ping");
+        if !send_before_reply {
+            client.write_all(b"ping").await.expect("write ping");
+            client.flush().await.expect("flush ping");
+        }
         let mut resp = [0_u8; 4];
         client.read_exact(&mut resp).await.expect("read pong");
         assert_eq!(&resp, b"pong");
