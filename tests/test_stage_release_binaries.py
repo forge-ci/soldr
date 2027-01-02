@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from conftest import load_script_module
@@ -34,9 +36,12 @@ REPO_ROOT = Path(__file__).parents[1]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "auto-release.yml"
 
-stage = load_script_module(
-    SCRIPTS / "stage_release_binaries.py", "stage_release_binaries"
-)
+if TYPE_CHECKING:
+    import stage_release_binaries as stage
+else:
+    stage = load_script_module(
+        SCRIPTS / "stage_release_binaries.py", "stage_release_binaries"
+    )
 
 
 def write_file(directory: Path, name: str, contents: bytes = b"artifact") -> Path:
@@ -150,7 +155,16 @@ def test_macos_release_with_dsym_never_stages_it_into_package_dir(
     assert not (package / "soldr.dSYM").exists()
 
 
-def fake_objcopy_strip(calls: list[list[str]]):
+def host_facts(sys_platform: str, machine: str, home: Path) -> stage.StageDeps:
+    """A typed stand-in for the machine the staging code runs on."""
+    return stage.StageDeps(
+        sys_platform=lambda: sys_platform,
+        machine=lambda: machine,
+        home_dir=lambda: home,
+    )
+
+
+def fake_objcopy_strip(calls: list[list[str]]) -> Callable[[], AsyncBinaryHostClient]:
     """A stand-in AsyncBinaryHostClient factory for objcopy/strip that records
     invocations and mutates files the same shape the real tools would, without
     needing a real ELF binary or the tools themselves installed in the test
@@ -195,7 +209,7 @@ def fake_objcopy_strip(calls: list[list[str]]):
 
 
 def test_stage_debug_symbols_carves_linux_debug_info_via_objcopy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     release = tmp_path / "release"
     package = tmp_path / "package"
@@ -205,8 +219,6 @@ def test_stage_debug_symbols_carves_linux_debug_info_via_objcopy(
     stage.stage_release_binaries("x86_64-unknown-linux-gnu", release, package)
 
     calls: list[list[str]] = []
-    monkeypatch.setattr(stage, "_make_binary_host_client", fake_objcopy_strip(calls))
-
     staged = stage.stage_debug_symbols(
         "x86_64-unknown-linux-gnu",
         release,
@@ -214,6 +226,7 @@ def test_stage_debug_symbols_carves_linux_debug_info_via_objcopy(
         symbols,
         objcopy="objcopy",
         strip_tool="strip",
+        deps=stage.StageDeps(make_host_client=fake_objcopy_strip(calls)),
     )
 
     assert [path.name for path in staged] == ["soldr.debug"]
@@ -232,7 +245,7 @@ def test_stage_debug_symbols_carves_linux_debug_info_via_objcopy(
 
 
 def test_stage_debug_symbols_re_derives_a_daemon_that_was_not_hardlinked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """soldr#3038: 'verify by hash rather than assuming.'
 
@@ -254,8 +267,6 @@ def test_stage_debug_symbols_re_derives_a_daemon_that_was_not_hardlinked(
     (package / "soldr-daemon").write_bytes(b"stale-independent-copy")
 
     calls: list[list[str]] = []
-    monkeypatch.setattr(stage, "_make_binary_host_client", fake_objcopy_strip(calls))
-
     stage.stage_debug_symbols(
         "x86_64-unknown-linux-gnu",
         release,
@@ -263,6 +274,7 @@ def test_stage_debug_symbols_re_derives_a_daemon_that_was_not_hardlinked(
         symbols,
         objcopy="objcopy",
         strip_tool="strip",
+        deps=stage.StageDeps(make_host_client=fake_objcopy_strip(calls)),
     )
 
     assert (package / "soldr-daemon").read_bytes() == (package / "soldr").read_bytes()
@@ -283,7 +295,7 @@ def test_stage_debug_symbols_requires_the_binary_already_staged(
 
 
 def test_binutils_failure_is_wrapped_in_a_staging_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     async def failing_transport(_plan) -> AsyncCommandOutcome:
         return AsyncCommandOutcome(
@@ -299,22 +311,22 @@ def test_binutils_failure_is_wrapped_in_a_staging_error(
             elapsed_secs=0.01,
         )
 
-    monkeypatch.setattr(
-        stage,
-        "_make_binary_host_client",
-        lambda: AsyncBinaryHostClient(transport=failing_transport),
-    )
     with pytest.raises(stage.StagingError, match="objcopy failed"):
         stage.strip_elf_binary_with_debuglink(
             tmp_path / "soldr",
             tmp_path / "soldr.debug",
             objcopy="objcopy",
             strip_tool="strip",
+            deps=stage.StageDeps(
+                make_host_client=lambda: AsyncBinaryHostClient(
+                    transport=failing_transport
+                ),
+            ),
         )
 
 
 def test_stage_debug_symbols_stages_macos_dsym_and_strips_the_staged_binary(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     release = tmp_path / "release"
     package = tmp_path / "package"
@@ -326,10 +338,13 @@ def test_stage_debug_symbols_stages_macos_dsym_and_strips_the_staged_binary(
     stage.stage_release_binaries("aarch64-apple-darwin", release, package)
 
     calls: list[list[str]] = []
-    monkeypatch.setattr(stage, "_make_binary_host_client", fake_objcopy_strip(calls))
-
     staged = stage.stage_debug_symbols(
-        "aarch64-apple-darwin", release, package, symbols, darwin_strip="strip"
+        "aarch64-apple-darwin",
+        release,
+        package,
+        symbols,
+        darwin_strip="strip",
+        deps=stage.StageDeps(make_host_client=fake_objcopy_strip(calls)),
     )
 
     assert [path.name for path in staged] == ["soldr.dSYM"]
@@ -449,7 +464,6 @@ def no_managed_llvm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.delenv("SOLDR_LLVM_DIR", raising=False)
     monkeypatch.setenv("SOLDR_CACHE_DIR", str(empty))
     monkeypatch.setenv("RUSTUP_HOME", str(empty))
-    monkeypatch.setattr(stage.Path, "home", classmethod(lambda cls: empty))
     monkeypatch.setenv("PATH", str(empty))
     return empty
 
@@ -481,30 +495,23 @@ def fake_tool_dir(directory: Path, *names: str) -> Path:
     ],
 )
 def test_host_native_requires_linux_elf_and_a_matching_arch(
-    monkeypatch: pytest.MonkeyPatch, machine: str, target: str, native: bool
+    tmp_path: Path, machine: str, target: str, native: bool
 ) -> None:
-    monkeypatch.setattr(stage.sys, "platform", "linux")
-    monkeypatch.setattr(stage.platform, "machine", lambda: machine)
+    host = host_facts("linux", machine, tmp_path)
 
-    assert stage.target_is_host_native(target) is native
-
-
-def test_a_non_linux_host_is_never_treated_as_native(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(stage.sys, "platform", "darwin")
-    monkeypatch.setattr(stage.platform, "machine", lambda: "arm64")
-
-    assert stage.target_is_host_native("aarch64-unknown-linux-gnu") is False
+    assert stage.target_is_host_native(target, host) is native
 
 
-def test_host_native_target_keeps_the_host_gnu_binutils(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(stage.sys, "platform", "linux")
-    monkeypatch.setattr(stage.platform, "machine", lambda: "x86_64")
+def test_a_non_linux_host_is_never_treated_as_native(tmp_path: Path) -> None:
+    host = host_facts("darwin", "arm64", tmp_path)
 
-    assert stage.select_binutils("x86_64-unknown-linux-gnu") == stage.Binutils(
+    assert stage.target_is_host_native("aarch64-unknown-linux-gnu", host) is False
+
+
+def test_host_native_target_keeps_the_host_gnu_binutils(tmp_path: Path) -> None:
+    host = host_facts("linux", "x86_64", tmp_path)
+
+    assert stage.select_binutils("x86_64-unknown-linux-gnu", host) == stage.Binutils(
         "objcopy", "strip"
     )
 
@@ -513,12 +520,11 @@ def test_foreign_target_prefers_llvm_binutils_from_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_managed_llvm: Path
 ) -> None:
     """The macOS lanes' shape: soldr's managed LLVM is already first on PATH."""
-    monkeypatch.setattr(stage.sys, "platform", "linux")
-    monkeypatch.setattr(stage.platform, "machine", lambda: "x86_64")
+    host = host_facts("linux", "x86_64", no_managed_llvm)
     bin_dir = fake_tool_dir(tmp_path / "llvm" / "bin", "llvm-objcopy", "llvm-strip")
     monkeypatch.setenv("PATH", str(bin_dir))
 
-    tools = stage.select_binutils("aarch64-apple-darwin")
+    tools = stage.select_binutils("aarch64-apple-darwin", host)
     objcopy, strip_tool = tools.objcopy, tools.strip
 
     assert Path(objcopy).name == "llvm-objcopy"
@@ -529,8 +535,7 @@ def test_foreign_target_finds_llvm_in_the_managed_soldr_cache(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_managed_llvm: Path
 ) -> None:
     """Not on PATH, but materialized by `soldr prepare` under SOLDR_CACHE_DIR."""
-    monkeypatch.setattr(stage.sys, "platform", "linux")
-    monkeypatch.setattr(stage.platform, "machine", lambda: "x86_64")
+    host = host_facts("linux", "x86_64", no_managed_llvm)
     cache = tmp_path / "setup-soldr-soldr"
     fake_tool_dir(
         cache
@@ -546,7 +551,7 @@ def test_foreign_target_finds_llvm_in_the_managed_soldr_cache(
     )
     monkeypatch.setenv("SOLDR_CACHE_DIR", str(cache))
 
-    tools = stage.select_binutils("x86_64-apple-darwin")
+    tools = stage.select_binutils("x86_64-apple-darwin", host)
     objcopy, strip_tool = tools.objcopy, tools.strip
 
     assert Path(objcopy).name == "llvm-objcopy"
@@ -558,8 +563,7 @@ def test_foreign_target_finds_llvm_in_the_rustup_llvm_tools_component(
 ) -> None:
     """The backstop auto-release.yml installs. RUSTUP_HOME is read from the
     environment because setup-soldr relocates it away from ~/.rustup."""
-    monkeypatch.setattr(stage.sys, "platform", "linux")
-    monkeypatch.setattr(stage.platform, "machine", lambda: "x86_64")
+    host = host_facts("linux", "x86_64", no_managed_llvm)
     rustup = tmp_path / "rustup-home"
     fake_tool_dir(
         rustup
@@ -574,7 +578,7 @@ def test_foreign_target_finds_llvm_in_the_rustup_llvm_tools_component(
     )
     monkeypatch.setenv("RUSTUP_HOME", str(rustup))
 
-    tools = stage.select_binutils("aarch64-unknown-linux-gnu")
+    tools = stage.select_binutils("aarch64-unknown-linux-gnu", host)
     objcopy, strip_tool = tools.objcopy, tools.strip
 
     assert Path(objcopy).name == "llvm-objcopy"
@@ -590,8 +594,7 @@ def test_elf_target_falls_back_to_the_managed_cross_toolchain_binutils(
     the sibling objcopy/strip are derivable without hard-coding the vendor
     prefix soldr picked (`aarch64-conda-linux-gnu-`, today).
     """
-    monkeypatch.setattr(stage.sys, "platform", "linux")
-    monkeypatch.setattr(stage.platform, "machine", lambda: "x86_64")
+    host = host_facts("linux", "x86_64", no_managed_llvm)
     prefix = "aarch64-conda-linux-gnu"
     bundle = fake_tool_dir(
         tmp_path / "bundle" / "bin",
@@ -601,7 +604,7 @@ def test_elf_target_falls_back_to_the_managed_cross_toolchain_binutils(
     )
     monkeypatch.setenv("AR_aarch64_unknown_linux_gnu", str(bundle / f"{prefix}-ar"))
 
-    tools = stage.select_binutils("aarch64-unknown-linux-gnu")
+    tools = stage.select_binutils("aarch64-unknown-linux-gnu", host)
     objcopy, strip_tool = tools.objcopy, tools.strip
 
     assert Path(objcopy).name == f"{prefix}-objcopy"
@@ -632,12 +635,11 @@ def test_no_usable_tool_fails_loudly_naming_what_was_searched(
 ) -> None:
     """Never a silent skip: a release that cannot carve symbols must stop and
     say why, not ship an unstripped binary with no sidecar beside it."""
-    monkeypatch.setattr(stage.sys, "platform", "linux")
-    monkeypatch.setattr(stage.platform, "machine", lambda: "x86_64")
+    host = host_facts("linux", "x86_64", no_managed_llvm)
     monkeypatch.delenv("AR_aarch64_unknown_linux_gnu", raising=False)
 
     with pytest.raises(stage.StagingError) as error:
-        stage.select_binutils("aarch64-unknown-linux-gnu")
+        stage.select_binutils("aarch64-unknown-linux-gnu", host)
 
     message = str(error.value)
     assert "llvm-objcopy" in message
@@ -659,22 +661,22 @@ def test_stage_debug_symbols_auto_selects_when_no_tools_are_passed(
     write_file(dsym, "DWARF", b"symbols")
     stage.stage_release_binaries("aarch64-apple-darwin", release, package)
 
-    monkeypatch.setattr(
-        stage,
-        "select_binutils",
-        lambda target: stage.Binutils("llvm-objcopy", "llvm-strip"),
-    )
     calls: list[list[str]] = []
-    monkeypatch.setattr(stage, "_make_binary_host_client", fake_objcopy_strip(calls))
+    deps = stage.StageDeps(
+        make_host_client=fake_objcopy_strip(calls),
+        select_binutils=lambda target, _deps: stage.Binutils(
+            "llvm-objcopy", "llvm-strip"
+        ),
+    )
 
-    stage.stage_debug_symbols("aarch64-apple-darwin", release, package, symbols)
+    stage.stage_debug_symbols(
+        "aarch64-apple-darwin", release, package, symbols, deps=deps
+    )
 
     assert calls == [["llvm-strip", "-x", str(package / "soldr")]]
 
 
-def test_windows_never_needs_a_tool_selection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_windows_never_needs_a_tool_selection(tmp_path: Path) -> None:
     """Selection is lazy: a target with nothing to carve must not fail on
     discovering a tool it will never run."""
     release = tmp_path / "release"
@@ -684,21 +686,23 @@ def test_windows_never_needs_a_tool_selection(
     write_file(release, "soldr_cli.pdb", b"pdb-bytes")
     stage.stage_release_binaries("x86_64-pc-windows-msvc", release, package)
 
-    def explode(target: str):  # pragma: no cover - must never be reached
+    def explode(target: str, _deps: stage.StageDeps) -> stage.Binutils:
         raise AssertionError(f"select_binutils must not run for {target}")
-
-    monkeypatch.setattr(stage, "select_binutils", explode)
 
     assert (
         stage.stage_debug_symbols(
-            "x86_64-pc-windows-msvc", release, package, tmp_path / "symbols"
+            "x86_64-pc-windows-msvc",
+            release,
+            package,
+            tmp_path / "symbols",
+            deps=stage.StageDeps(select_binutils=explode),
         )
         == []
     )
 
 
 def test_a_darwin_build_without_a_dsym_never_needs_a_tool_selection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     release = tmp_path / "release"
     package = tmp_path / "package"
@@ -706,14 +710,16 @@ def test_a_darwin_build_without_a_dsym_never_needs_a_tool_selection(
     write_file(release, "soldr")
     stage.stage_release_binaries("aarch64-apple-darwin", release, package)
 
-    def explode(target: str):  # pragma: no cover - must never be reached
+    def explode(target: str, _deps: stage.StageDeps) -> stage.Binutils:
         raise AssertionError(f"select_binutils must not run for {target}")
-
-    monkeypatch.setattr(stage, "select_binutils", explode)
 
     assert (
         stage.stage_debug_symbols(
-            "aarch64-apple-darwin", release, package, tmp_path / "symbols"
+            "aarch64-apple-darwin",
+            release,
+            package,
+            tmp_path / "symbols",
+            deps=stage.StageDeps(select_binutils=explode),
         )
         == []
     )
@@ -753,7 +759,6 @@ def build_foreign_binary(tmp_path: Path, clang_target: str, name: str) -> Path |
 )
 def test_selected_tool_reads_a_real_foreign_binary_the_host_one_rejects(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     clang_target: str,
     name: str,
     target: str,
@@ -769,6 +774,7 @@ def test_selected_tool_reads_a_real_foreign_binary_the_host_one_rejects(
     artifact = build_foreign_binary(tmp_path, clang_target, name)
     if artifact is None:
         pytest.skip(f"clang cannot target {clang_target} here")
+    assert artifact is not None
 
     host_attempt = run_captured(
         ["objcopy", "--only-keep-debug", str(artifact), str(tmp_path / "host.debug")],
@@ -781,10 +787,10 @@ def test_selected_tool_reads_a_real_foreign_binary_the_host_one_rejects(
         "longer demonstrate the release failure it guards"
     )
 
-    monkeypatch.setattr(stage.sys, "platform", "linux")
-    monkeypatch.setattr(stage.platform, "machine", lambda: "x86_64")
+    # The real home, so a developer's installed LLVM stays in the search.
+    host = host_facts("linux", "x86_64", Path.home())
     try:
-        tools = stage.select_binutils(target)
+        tools = stage.select_binutils(target, host)
         objcopy, strip_tool = tools.objcopy, tools.strip
     except stage.StagingError:
         pytest.skip("no cross-capable binutils installed here")
@@ -794,5 +800,6 @@ def test_selected_tool_reads_a_real_foreign_binary_the_host_one_rejects(
         tmp_path / "out.debug",
         objcopy=objcopy,
         strip_tool=strip_tool,
+        deps=host,
     )
     assert (tmp_path / "out.debug").is_file()

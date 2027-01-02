@@ -384,11 +384,13 @@ def copy_into_share_dir(extract: Path, share_dir: Path, suffix: str) -> None:
         shutil.copy2(src, share_dir / name)
 
 
-def download_verified(url: str, destination: Path, expected_sha256: str) -> None:
+def download_verified(
+    url: str, destination: Path, expected_sha256: str, *, http: HttpClient = HTTP
+) -> None:
     """Download one immutable guest input and reject any byte drift."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     try:
-        content = HTTP.fetch(url, policy=DOWNLOAD_POLICY).body
+        content = http.fetch(url, policy=DOWNLOAD_POLICY).body
     except NetworkFailure as exc:
         sys.exit(f"ERROR: cannot download portable macOS Python: {exc}")
     actual = hashlib.sha256(content).hexdigest()

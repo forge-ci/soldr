@@ -44,6 +44,7 @@ import shlex
 import sys
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -1164,8 +1165,23 @@ def _evaluate_and_report_outcome(outcome: HarnessOutcome) -> int:
     return 0
 
 
-def _run_cacheability_main(args: CliArgs) -> int:
-    if not docker_available():
+@dataclass(frozen=True)
+class CacheabilitySeams:
+    """Docker-facing steps of the lane; the real ones unless a test passes fakes."""
+
+    docker_available: Callable[[], bool] = docker_available
+    build_image: Callable[[str], int] = build_image
+    run_harness: Callable[[str, list[str], PhaseTracker], HarnessOutcome] = run_harness
+    remove_volumes: Callable[[list[str]], None] = remove_volumes
+
+
+REAL_CACHEABILITY_SEAMS = CacheabilitySeams()
+
+
+def _run_cacheability_main(
+    args: CliArgs, seams: CacheabilitySeams = REAL_CACHEABILITY_SEAMS
+) -> int:
+    if not seams.docker_available():
         print(
             "error: docker is not available or the daemon is not reachable",
             file=sys.stderr,
@@ -1186,11 +1202,11 @@ def _run_cacheability_main(args: CliArgs) -> int:
     tracker = PhaseTracker(emit_groups=on_github_actions())
     try:
         build_started = time.monotonic()
-        image_code = build_image(args.image)
+        image_code = seams.build_image(args.image)
         tracker.record("docker build", time.monotonic() - build_started)
         if image_code != 0:
             return image_code
-        outcome = run_harness(args.image, volumes, tracker)
+        outcome = seams.run_harness(args.image, volumes, tracker)
         return _evaluate_and_report_outcome(outcome)
     finally:
         failed_phase = tracker.failed or tracker.current
@@ -1201,10 +1217,10 @@ def _run_cacheability_main(args: CliArgs) -> int:
         if args.keep_volumes:
             print("Keeping Docker volumes for inspection.")
         else:
-            remove_volumes(volumes)
+            seams.remove_volumes(volumes)
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, seams: CacheabilitySeams = REAL_CACHEABILITY_SEAMS) -> int:
     args = parse_args(argv)
     if args.explain_report is not None:
         # Before the Docker check: this runs *inside* the container, where
@@ -1214,7 +1230,7 @@ def main(argv: list[str]) -> int:
     if args.memory_pressure is not None:
         # Same reason as above: inside the container, no Docker to reach.
         return emit_memory_pressure(args.memory_pressure)
-    return _run_cacheability_main(args)
+    return _run_cacheability_main(args, seams)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 import shutil
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from enum import Enum
 from pathlib import Path
 
@@ -74,8 +74,16 @@ def _safe_destinations(workspace: Path) -> bool:
     )
 
 
+ToolchainResolver = Callable[[Path], dylint_toolchain_channel.DylintToolchain]
+
+
 def _admit_producer(
-    workspace: Path, cache: Path, env: Mapping[str, str], *, exact_hit: bool
+    workspace: Path,
+    cache: Path,
+    env: Mapping[str, str],
+    *,
+    exact_hit: bool,
+    resolve_toolchain: ToolchainResolver = dylint_toolchain_channel.resolve,
 ) -> None:
     root = workspace / "target/dylint"
     analysis = root / "target"
@@ -97,7 +105,7 @@ def _admit_producer(
         and analysis.is_symlink()
     )
     if (exact_hit or warm) and _analysis_root_valid(analysis, cache):
-        channel = dylint_toolchain_channel.resolve(workspace).channel
+        channel = resolve_toolchain(workspace).channel
         target = analysis / f"{channel}-{DEFAULT_TARGET}" / DEFAULT_TARGET
         if not any(p.is_symlink() for p in analysis.rglob("*")) and _has_host_analysis(
             target
@@ -183,7 +191,12 @@ def stage(workspace: Path, cache: Path, channel: str) -> bool:
 
 
 def prepare_consumer(
-    workspace: Path, cache: Path, env: Mapping[str, str], *, exact_hit: bool
+    workspace: Path,
+    cache: Path,
+    env: Mapping[str, str],
+    *,
+    exact_hit: bool,
+    resolve_toolchain: ToolchainResolver = dylint_toolchain_channel.resolve,
 ) -> None:
     """Connect an isolated copy only after a complete restore or trusted slot hit."""
     mode = parse_cache_mode(env.get("FORGE_CACHE_MODE", ""))
@@ -208,7 +221,7 @@ def prepare_consumer(
         print("hosted Dylint: no exact restore, using normal preparation")
         return
 
-    channel = dylint_toolchain_channel.resolve(workspace).channel
+    channel = resolve_toolchain(workspace).channel
     abi = f"{channel}-{DEFAULT_TARGET}"
     tree = source / abi
     if (
@@ -241,8 +254,13 @@ class Action(Enum):
     STAGE = "stage"
 
 
-def main() -> None:
-    action = Action(sys.argv[1])
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    resolve_toolchain: ToolchainResolver = dylint_toolchain_channel.resolve,
+) -> None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    action = Action(args[0])
     workspace = Path.cwd()
     cache = _env.get(EnvKey.SOLDR_CACHE_DIR)
     env = _env.snapshot()
@@ -250,9 +268,15 @@ def main() -> None:
     if action is Action.PREPARE:
         if not cache or not _safe_destinations(workspace):
             return
-        exact_hit = sys.argv[2:] == ["true"]
+        exact_hit = args[1:] == ["true"]
         if eligible:
-            _admit_producer(workspace, Path(cache), env, exact_hit=exact_hit)
+            _admit_producer(
+                workspace,
+                Path(cache),
+                env,
+                exact_hit=exact_hit,
+                resolve_toolchain=resolve_toolchain,
+            )
             prepare(workspace, Path(cache))
             dylint_toolchain_channel.emit("publish_dylint", "true")
         else:
@@ -261,14 +285,13 @@ def main() -> None:
                 Path(cache),
                 env,
                 exact_hit=exact_hit,
+                resolve_toolchain=resolve_toolchain,
             )
         return
     staged = bool(
         eligible
         and cache
-        and stage(
-            workspace, Path(cache), dylint_toolchain_channel.resolve(workspace).channel
-        )
+        and stage(workspace, Path(cache), resolve_toolchain(workspace).channel)
     )
     print(f"hosted Dylint: producer={_env.get(EnvKey.GITHUB_SHA)} staged={staged}")
     dylint_toolchain_channel.emit("staged", str(staged).lower())

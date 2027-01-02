@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 # Use regular-file capture without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -613,21 +613,95 @@ class _CliArgs(NamedTuple):
     repo: Path
 
 
-def parse_cli_args(parser: argparse.ArgumentParser) -> _CliArgs:
-    raw = parser.parse_args()
+def parse_cli_args(
+    parser: argparse.ArgumentParser, argv: list[str] | None = None
+) -> _CliArgs:
+    raw = parser.parse_args(argv)
     return _CliArgs(soldr=raw.soldr, target=raw.target, repo=raw.repo)
 
 
-def main() -> int:
+class PrepareStep(Protocol):
+    """The call shape of `prepare`; tests pass a typed fake."""
+
+    def __call__(
+        self,
+        soldr: str,
+        target: str,
+        env_file: Path,
+        *,
+        env: Mapping[str, str] | None = None,
+        save: Path | None = None,
+        restore: Path | None = None,
+    ) -> PreparedEnvironment: ...
+
+
+class VerifyArtifactStep(Protocol):
+    """The call shape of `verify_artifact`; tests pass a typed fake."""
+
+    def __call__(
+        self,
+        repo: Path,
+        target: str,
+        root: Path,
+        binary: Path,
+        env: Mapping[str, str],
+    ) -> None: ...
+
+
+class AssertPlanStep(Protocol):
+    """The call shape of `assert_plan`."""
+
+    def __call__(self, soldr: str, target: str, env: Mapping[str, str], /) -> None: ...
+
+
+class AssertEnvironmentStep(Protocol):
+    """The call shape of `assert_managed_environment`."""
+
+    def __call__(
+        self, env: Mapping[str, str], target: str, managed: Mapping[str, str], /
+    ) -> ManagedRoots: ...
+
+
+class BuildFixtureStep(Protocol):
+    """The call shape of `build_fixture`."""
+
+    def __call__(
+        self, soldr: str, target: str, env: Mapping[str, str], work: Path, /
+    ) -> Path: ...
+
+
+class StopStep(Protocol):
+    """The call shape of `stop_soldr_root` and `stop_soldr_broker`."""
+
+    def __call__(self, soldr: str, env: Mapping[str, str], /) -> None: ...
+
+
+@dataclass(frozen=True)
+class E2ESeams:
+    """The steps `main` drives; the real ones unless a test passes typed fakes."""
+
+    assert_plan: AssertPlanStep = assert_plan
+    prepare: PrepareStep = prepare
+    assert_managed_environment: AssertEnvironmentStep = assert_managed_environment
+    build_fixture: BuildFixtureStep = build_fixture
+    verify_artifact: VerifyArtifactStep = verify_artifact
+    stop_soldr_root: StopStep = stop_soldr_root
+    stop_soldr_broker: StopStep = stop_soldr_broker
+
+
+REAL_E2E_SEAMS = E2ESeams()
+
+
+def main(argv: list[str] | None = None, *, seams: E2ESeams = REAL_E2E_SEAMS) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--soldr", required=True)
     parser.add_argument("--target", required=True, choices=sorted(TARGETS))
     parser.add_argument("--repo", type=Path, required=True)
-    args = parse_cli_args(parser)
+    args = parse_cli_args(parser, argv)
     soldr = str(Path(args.soldr).resolve())
     checkout_env = fresh_checkout_env()
     try:
-        assert_plan(soldr, args.target, checkout_env)
+        seams.assert_plan(soldr, args.target, checkout_env)
         with tempfile.TemporaryDirectory(
             prefix=f"soldr-gnu-e2e-{TARGETS[args.target][0]}-",
             # Safety net, not the fix: `stop_soldr_root` below is what stops
@@ -642,7 +716,7 @@ def main() -> int:
             source_env = isolated_source_env(work / "source-soldr")
             source_stop_env: Mapping[str, str] = source_env
             try:
-                source = prepare(
+                source = seams.prepare(
                     soldr,
                     args.target,
                     work / "source-github.env",
@@ -650,40 +724,40 @@ def main() -> int:
                     save=archive,
                 )
                 source_stop_env = source.build_env
-                source_roots = assert_managed_environment(
+                source_roots = seams.assert_managed_environment(
                     source.build_env, args.target, source.managed
                 )
                 # Warm Cargo's fixture dependencies before proving that the restored
                 # toolchain itself is enough when Soldr is forbidden from networking.
-                build_fixture(
+                seams.build_fixture(
                     soldr, args.target, source.build_env, work / "source-build"
                 )
             finally:
                 # Stop the source root's daemon and broker BEFORE starting
                 # restored-build so Daemon #2 never collides with Daemon #1's
                 # root ownership or embedded node-cache lock (soldr#5303).
-                stop_soldr_root(soldr, source_stop_env)
+                seams.stop_soldr_root(soldr, source_stop_env)
 
             restored_env = isolated_restored_env(work / "restored-soldr")
             try:
-                restored = prepare(
+                restored = seams.prepare(
                     soldr,
                     args.target,
                     work / "restored-github.env",
                     env=_env.child_env(restored_env),
                     restore=archive,
                 )
-                roots = assert_managed_environment(
+                roots = seams.assert_managed_environment(
                     restored.build_env, args.target, restored.managed
                 )
                 if roots.root == source_roots.root:
                     raise RuntimeError(
                         "prepare archive did not restore into the clean Soldr root"
                     )
-                binary = build_fixture(
+                binary = seams.build_fixture(
                     soldr, args.target, restored.build_env, work / "restored-build"
                 )
-                verify_artifact(
+                seams.verify_artifact(
                     args.repo, args.target, roots.root, binary, restored.build_env
                 )
             finally:
@@ -693,9 +767,9 @@ def main() -> int:
                 # with "Directory not empty". The `finally` below stops the
                 # checkout root's broker, which is a different root, and runs
                 # only after cleanup has already been attempted.
-                stop_soldr_root(soldr, restored_env)
+                seams.stop_soldr_root(soldr, restored_env)
     finally:
-        stop_soldr_broker(soldr, checkout_env)
+        seams.stop_soldr_broker(soldr, checkout_env)
     return 0
 
 

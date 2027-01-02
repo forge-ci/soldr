@@ -146,8 +146,6 @@ def test_consumer_workflow_is_independent_of_publication() -> None:
 def test_consumer_writes_stay_private(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str, node: bool
 ) -> None:
-    import sys
-
     import hosted_dylint as subject
 
     monkeypatch.chdir(tmp_path)
@@ -164,11 +162,10 @@ def test_consumer_writes_stay_private(
     }
     for key, value in env.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr(
-        subject.dylint_toolchain_channel,
-        "resolve",
-        lambda _: subject.dylint_toolchain_channel.DylintToolchain(CHANNEL, "6.8.0"),
-    )
+
+    def resolve(_: Path) -> subject.dylint_toolchain_channel.DylintToolchain:
+        return subject.dylint_toolchain_channel.DylintToolchain(CHANNEL, "6.8.0")
+
     root = tmp_path / "target/dylint/target"
     if node:
         root.parent.mkdir(parents=True)
@@ -179,35 +176,31 @@ def test_consumer_writes_stay_private(
     (unit / "fingerprint").mkdir()
     (unit / "out/libsoldr_platform-abc.rmeta").write_bytes(b"metadata")
     (unit / "fingerprint/lib-soldr_platform").write_text("0" * 16)
-    monkeypatch.setattr(
-        sys, "argv", ["hosted_dylint.py", "prepare", "" if node else "true"]
-    )
+    prepare_argv = ["prepare", "" if node else "true"]
     lane = tmp_path / "target/lint-targets" / f"dylint-{HOST}" / "dylint/target"
     monkeypatch.setenv("FORGE_TRUST", "fork")
-    subject.main()
+    subject.main(prepare_argv, resolve_toolchain=resolve)
     assert not lane.exists()
     monkeypatch.setenv("FORGE_TRUST", "trusted")
     with monkeypatch.context() as missing:
         missing.setenv("FORGE_CACHE_WARM", "0")
-        missing.setattr(sys, "argv", ["hosted_dylint.py", "prepare", "false"])
-        subject.main()
+        subject.main(["prepare", "false"], resolve_toolchain=resolve)
         assert not lane.exists()
     (unit / "redirect").symlink_to(tmp_path)
-    subject.main()
+    subject.main(prepare_argv, resolve_toolchain=resolve)
     assert not lane.exists()
     (unit / "redirect").unlink()
     redirect = tmp_path / "target/host"
     redirect.symlink_to(root)
-    subject.main()
+    subject.main(prepare_argv, resolve_toolchain=resolve)
     assert not (root / "linux").exists()
     redirect.unlink()
-    subject.main()
+    subject.main(prepare_argv, resolve_toolchain=resolve)
     private = lane / unit.relative_to(root) / "out/libsoldr_platform-abc.rmeta"
     assert private.read_bytes() == b"metadata"
     private.write_bytes(b"changed")
     assert (unit / "out/libsoldr_platform-abc.rmeta").read_bytes() == b"metadata"
-    monkeypatch.setattr(sys, "argv", ["hosted_dylint.py", "stage"])
-    subject.main()
+    subject.main(["stage"], resolve_toolchain=resolve)
     assert "publish_dylint=true" not in output.read_text()
     assert "staged=false" in output.read_text()
 
@@ -215,10 +208,7 @@ def test_consumer_writes_stay_private(
     shutil.rmtree(tmp_path / "target/host")
     shutil.rmtree(tmp_path / "target/lint-targets")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
-    monkeypatch.setattr(
-        sys, "argv", ["hosted_dylint.py", "prepare", "" if node else "true"]
-    )
-    subject.main()
+    subject.main(prepare_argv, resolve_toolchain=resolve)
     assert lane.resolve() == root.resolve()
     assert (unit / "out/libsoldr_platform-abc.rmeta").is_file()
     assert "publish_dylint=true" in output.read_text()
@@ -229,8 +219,6 @@ def test_consumer_writes_stay_private(
 def test_main_interrupted_restore(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, redirect: str
 ) -> None:
-    import sys
-
     import hosted_dylint as subject
 
     monkeypatch.chdir(tmp_path)
@@ -244,7 +232,6 @@ def test_main_interrupted_restore(
         "GITHUB_OUTPUT": str(output),
     }.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr(sys, "argv", ["hosted_dylint.py", "prepare", ""])
     root = tmp_path / "target/dylint"
     root.parent.mkdir()
     outside = tmp_path / "outside"
@@ -254,7 +241,7 @@ def test_main_interrupted_restore(
     for name in ("target", "libraries"):
         (root / name).mkdir(parents=True)
         (root / name / "partial").touch()
-    subject.main()
+    subject.main(["prepare", ""])
     if redirect:
         assert not output.exists()
         assert not (outside / "linux").exists()

@@ -19,12 +19,16 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import yaml
 from conftest import load_script_module
 
 from soldr._process import run_captured
+
+if TYPE_CHECKING:
+    from ci._tools import AsyncCommandOutcome, AsyncInvocationPlan
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-gnu"
@@ -767,13 +771,13 @@ def test_embedded_rust_paths_uses_bounded_batch_git_calls(
     git_calls: list[list[str]] = []
     real_transport = pilot._git_transport
 
-    def spy_transport(plan: object) -> object:
-        argv = getattr(plan, "argv", ())
-        git_calls.append([str(part) for part in argv])
-        return real_transport(plan)
+    async def spy_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        git_calls.append([str(part) for part in plan.argv])
+        return await real_transport(plan)
 
-    monkeypatch.setattr(pilot, "_git_transport", spy_transport)
-    embedded = asyncio.run(pilot._embedded_rust_paths(repo, head, entries))
+    embedded = asyncio.run(
+        pilot._embedded_rust_paths(repo, head, entries, transport=spy_transport)
+    )
 
     assert embedded == frozenset(
         {"src/soldr/_env.py", "assets/banner.txt", "assets/bytes.bin"}
@@ -798,7 +802,11 @@ def test_embedded_rust_paths_uses_bounded_batch_git_calls(
     no_inc_entries = asyncio.run(pilot._ls_tree(repo, no_inc_head))
     git_calls.clear()
     assert (
-        asyncio.run(pilot._embedded_rust_paths(repo, no_inc_head, no_inc_entries))
+        asyncio.run(
+            pilot._embedded_rust_paths(
+                repo, no_inc_head, no_inc_entries, transport=spy_transport
+            )
+        )
         == frozenset()
     )
     assert len(git_calls) == 1 and "grep" in git_calls[0]

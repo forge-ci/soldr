@@ -10,19 +10,73 @@ import tempfile
 import time
 import types
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from unittest import mock
 
 from conftest import load_script_module
 
-from soldr import _env
+from soldr import _ConfigSettings, _env
 from soldr._env import EnvKey
 
 
 def _load_backend() -> Any:
     path = Path(__file__).parents[1] / "src" / "soldr" / "__init__.py"
     return load_script_module(path, "soldr_test_backend")
+
+
+_PLAIN_PYPROJECT = "[project]\nname = 'demo'\n"
+
+
+def _delegate_pyproject(name: str) -> str:
+    """A pyproject that delegates the PEP 517 hooks to the module ``name``."""
+    return (
+        "[build-system]\nrequires = []\n\n"
+        f'[tool.soldr.pep517]\ndelegate-backend = "{name}"\n'
+    )
+
+
+@contextlib.contextmanager
+def _working_in(root: Path) -> Iterator[None]:
+    """Run the body with ``root`` as the working directory (it holds a pyproject)."""
+    previous = os.getcwd()
+    os.chdir(root)
+    try:
+        yield
+    finally:
+        os.chdir(previous)
+
+
+@contextlib.contextmanager
+def _in_project(
+    pyproject: str = _PLAIN_PYPROJECT, cargo: "str | None" = None
+) -> Iterator[Path]:
+    """Run the body in a scratch project, as a PEP 517 frontend would.
+
+    The backend finds its project by walking up from the working directory, so
+    the manifests are real files and the working directory is the only thing set.
+    """
+    previous = os.getcwd()
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw)
+        (root / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+        if cargo is not None:
+            (root / "Cargo.toml").write_text(cargo, encoding="utf-8")
+        os.chdir(root)
+        try:
+            yield root
+        finally:
+            os.chdir(previous)
+
+
+class _PrepCall(NamedTuple):
+    config_settings: _ConfigSettings
+    editable: bool
+
+
+class _BuildEnv(dict[str, str]):
+    """The environment `_prep_env` hands to the maturin child."""
 
 
 class Pep517Pyo3PolicyTest(unittest.TestCase):
@@ -95,9 +149,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         behaviour needs a project that specifies nothing, so this stubs the
         reader rather than contriving a temp checkout.
         """
-        with mock.patch.object(
-            self.backend, "_project_dev_profile_options", return_value={}
-        ):
+        with _in_project():
             with _env.patch({EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"}):
                 env = self.backend._prep_env()
         self.assertEqual(env["CARGO_PROFILE_DEV_OPT_LEVEL"], "0")
@@ -108,11 +160,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
 
     def test_a_project_field_is_never_overridden_by_the_default(self) -> None:
         """The rule that made the original test fail, asserted directly."""
-        with mock.patch.object(
-            self.backend,
-            "_project_dev_profile_options",
-            return_value={"opt-level": "3"},
-        ):
+        with _in_project(cargo="[profile.dev]\nopt-level = 3\n"):
             with _env.patch({EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"}):
                 env = self.backend._prep_env()
         self.assertNotIn(
@@ -151,19 +199,17 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         self.assertEqual(values.get("name"), "a#b")
 
     def test_fallback_integer_opt_level_suppresses_env_default(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "Cargo.toml").write_text(self._INT_DEV, encoding="utf-8")
-            with mock.patch.dict(sys.modules, {"tomllib": None}):
-                with mock.patch.object(
-                    self.backend, "_project_root", return_value=Path(tmp)
-                ):
-                    options = self.backend._project_dev_profile_options()
-                    self.assertIn("opt-level", options)
-                    with _env.patch(
-                        {EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"},
-                        remove=[EnvKey.CARGO_PROFILE_DEV_OPT_LEVEL],
-                    ):
-                        env = self.backend._prep_env()
+        with (
+            _in_project(cargo=self._INT_DEV),
+            mock.patch.dict(sys.modules, {"tomllib": None}),
+        ):
+            options = self.backend._project_dev_profile_options()
+            self.assertIn("opt-level", options)
+            with _env.patch(
+                {EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"},
+                remove=[EnvKey.CARGO_PROFILE_DEV_OPT_LEVEL],
+            ):
+                env = self.backend._prep_env()
         self.assertNotIn("CARGO_PROFILE_DEV_OPT_LEVEL", env)
 
     def test_caller_profile_and_environment_values_win(self) -> None:
@@ -186,21 +232,34 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
 
     def test_maturin_child_copies_configured_target_environment(self) -> None:
         settings = {"profile": "release", "target": "linux-arm64"}
-        environment = {
-            "CARGO_TARGET_DIR": "/managed/target/linux-arm64/release",
-            "SOLDR_PEP517_PROFILE": "release",
-        }
-        with mock.patch.object(
-            self.backend, "_prep_env", return_value=environment
-        ) as prep:
-            with mock.patch.object(self.backend, "_run_pep517_streaming") as run_child:
-                self.backend._maturin_pep517(
-                    "build-wheel",
-                    config_settings=settings,
-                    editable=True,
-                )
-        prep.assert_called_once_with(settings, editable=True)
-        child = run_child.call_args.kwargs["env"]
+        environment = _BuildEnv(
+            {
+                "CARGO_TARGET_DIR": "/managed/target/linux-arm64/release",
+                "SOLDR_PEP517_PROFILE": "release",
+            }
+        )
+        prep_calls: list[_PrepCall] = []
+        child_envs: list[object] = []
+
+        def prep(
+            config_settings: _ConfigSettings, *, editable: bool = False
+        ) -> _BuildEnv:
+            prep_calls.append(_PrepCall(config_settings, editable))
+            return environment
+
+        steps = self.backend._Pep517Steps(
+            prep_env=prep,
+            stats_mode=self.backend._stats_mode,
+            run_streaming=lambda cmd, env: child_envs.append(env),
+        )
+        self.backend._maturin_pep517(
+            "build-wheel",
+            config_settings=settings,
+            editable=True,
+            steps=steps,
+        )
+        self.assertEqual(prep_calls, [_PrepCall(settings, True)])
+        child = child_envs[0]
         self.assertEqual(child, environment)
         self.assertIsNot(child, environment)
 
@@ -405,11 +464,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         self.assertEqual(stream.getvalue(), "")
 
     def test_project_dev_profile_overrides_only_its_explicit_fields(self) -> None:
-        with mock.patch.object(
-            self.backend,
-            "_project_dev_profile_options",
-            return_value={"opt-level": "1", "codegen-units": "32"},
-        ):
+        with _in_project(cargo="[profile.dev]\nopt-level = 1\ncodegen-units = 32\n"):
             with _env.patch({EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"}, clear=True):
                 env = self.backend._prep_env()
         self.assertNotIn("CARGO_PROFILE_DEV_OPT_LEVEL", env)
@@ -419,14 +474,13 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         self.assertEqual(env["CARGO_PROFILE_DEV_INCREMENTAL"], "true")
 
     def test_project_identity_changes_for_build_configuration_changes(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            (root / "pyproject.toml").write_text("[tool.maturin]\nmodule-name='demo'\n")
-            (root / "Cargo.toml").write_text("[package]\nname='demo'\n")
-            with mock.patch.object(self.backend, "_project_root", return_value=root):
-                first = self.backend._project_build_identity()
-                (root / "Cargo.lock").write_text("version = 4\n")
-                second = self.backend._project_build_identity()
+        with _in_project(
+            pyproject="[tool.maturin]\nmodule-name='demo'\n",
+            cargo="[package]\nname='demo'\n",
+        ) as root:
+            first = self.backend._project_build_identity()
+            (root / "Cargo.lock").write_text("version = 4\n")
+            second = self.backend._project_build_identity()
         self.assertNotEqual(first, second)
 
     def test_stable_target_is_project_scoped_and_cargo_remains_authoritative(
@@ -608,21 +662,15 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         )
 
     def test_project_maturin_profile_is_not_overridden(self) -> None:
-        with mock.patch.object(
-            self.backend,
-            "_project_maturin_options",
-            return_value={"profile": "release", "editable-profile": "dev"},
+        with _in_project(
+            pyproject="[tool.maturin]\nprofile = 'release'\neditable-profile = 'dev'\n"
         ):
             self.assertEqual(self.backend._profile_args(None), [])
             self.assertEqual(self.backend._profile_args(None, editable=True), [])
 
     def test_explicit_soldr_profile_overrides_project_profile(self) -> None:
         with _env.patch({EnvKey.SOLDR_PEP517_PROFILE: "ci"}):
-            with mock.patch.object(
-                self.backend,
-                "_project_maturin_options",
-                return_value={"profile": "release"},
-            ):
+            with _in_project(pyproject="[tool.maturin]\nprofile = 'release'\n"):
                 self.assertEqual(self.backend._profile_args(None), ["--profile", "ci"])
 
     def test_explicit_target_config_has_stable_precedence(self) -> None:
@@ -718,7 +766,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 out = Path(args[args.index("--out") + 1])
                 (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
-            with mock.patch.object(self.backend, "_project_root", return_value=root):
+            with _working_in(root):
                 with _env.patch(
                     {
                         EnvKey.SOLDR_CACHE_DIR: str(cache),
@@ -788,7 +836,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 out = Path(args[args.index("--out") + 1])
                 (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
-            with mock.patch.object(self.backend, "_project_root", return_value=root):
+            with _working_in(root):
                 with _env.patch(
                     {
                         EnvKey.SOLDR_CACHE_DIR: str(cache),
@@ -823,7 +871,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 out = Path(args[args.index("--out") + 1])
                 (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
-            with mock.patch.object(self.backend, "_project_root", return_value=root):
+            with _working_in(root):
                 with _env.patch({EnvKey.SOLDR_PEP517_WHEEL_CACHE: "off"}):
                     with mock.patch.object(
                         self.backend, "_maturin_pep517", fake_pep517
@@ -858,7 +906,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 out = Path(args[args.index("--out") + 1])
                 (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
-            with mock.patch.object(self.backend, "_project_root", return_value=root):
+            with _working_in(root):
                 with _env.patch(
                     {
                         EnvKey.SOLDR_CACHE_DIR: str(cache),
@@ -908,23 +956,19 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 return "demo-0.1.0-py3-none-any.whl"
 
             delegate.build_wheel = build_wheel
+            (root / "pyproject.toml").write_text(
+                _delegate_pyproject("pep517_cache_delegate"), encoding="utf-8"
+            )
             with mock.patch.dict(sys.modules, {"pep517_cache_delegate": delegate}):
-                with mock.patch.object(
-                    self.backend, "_project_root", return_value=root
-                ):
-                    with mock.patch.object(
-                        self.backend,
-                        "_project_soldr_options",
-                        return_value={"delegate-backend": "pep517_cache_delegate"},
+                with _working_in(root):
+                    with _env.patch(
+                        {
+                            EnvKey.SOLDR_CACHE_DIR: str(cache),
+                            EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
+                        }
                     ):
-                        with _env.patch(
-                            {
-                                EnvKey.SOLDR_CACHE_DIR: str(cache),
-                                EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
-                            }
-                        ):
-                            self.backend.build_wheel(str(first))
-                            self.backend.build_wheel(str(second))
+                        self.backend.build_wheel(str(first))
+                        self.backend.build_wheel(str(second))
 
             self.assertEqual(len(calls), 1)
             self.assertTrue((second / "demo-0.1.0-py3-none-any.whl").is_file())
@@ -959,11 +1003,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         delegate.prepare_metadata_for_build_wheel = prepare_metadata
 
         with mock.patch.dict(sys.modules, {"pep517_delegate_test": delegate}):
-            with mock.patch.object(
-                self.backend,
-                "_project_soldr_options",
-                return_value={"delegate-backend": "pep517_delegate_test"},
-            ):
+            with _in_project(pyproject=_delegate_pyproject("pep517_delegate_test")):
                 with _env.patch({EnvKey.RUSTC_WRAPPER: "caller"}):
                     self.assertEqual(
                         self.backend.get_requires_for_build_wheel({"profile": "dev"}),
@@ -1031,11 +1071,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
 
         delegate.build_wheel = build_wheel
         with mock.patch.dict(sys.modules, {"pep517_leased_delegate": delegate}):
-            with mock.patch.object(
-                self.backend,
-                "_project_soldr_options",
-                return_value={"delegate-backend": "pep517_leased_delegate"},
-            ):
+            with _in_project(pyproject=_delegate_pyproject("pep517_leased_delegate")):
                 with mock.patch.object(
                     self.backend, "_hold_build_lease", recording_lease
                 ):
@@ -1091,10 +1127,8 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         delegate.build_wheel = build_wheel
         delegate.build_editable = build_editable
         with mock.patch.dict(sys.modules, {"pep517_profile_delegate_test": delegate}):
-            with mock.patch.object(
-                self.backend,
-                "_project_soldr_options",
-                return_value={"delegate-backend": "pep517_profile_delegate_test"},
+            with _in_project(
+                pyproject=_delegate_pyproject("pep517_profile_delegate_test")
             ):
                 with _env.patch({EnvKey.SOLDR_PEP517_PROFILE: "caller"}):
                     self.backend.build_wheel("wheel", {"profile": "release"}, None)
@@ -1109,11 +1143,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         self.assertEqual(observed["editable_profile"], "dev")
 
     def test_delegate_backend_rejects_recursive_soldr(self) -> None:
-        with mock.patch.object(
-            self.backend,
-            "_project_soldr_options",
-            return_value={"delegate-backend": "soldr"},
-        ):
+        with _in_project(pyproject=_delegate_pyproject("soldr")):
             with self.assertRaisesRegex(RuntimeError, "cannot delegate back to soldr"):
                 self.backend.get_requires_for_build_wheel()
 
@@ -1341,6 +1371,80 @@ class Pep517IdleWatchdogTest(unittest.TestCase):
                 self.assertEqual(emitted["CARGO_TERM_PROGRESS_WHEN"], "never")
                 self.assertEqual(emitted["CARGO_TERM_COLOR"], color)
                 self.assertEqual(emitted["NO_COLOR"], "1")
+
+
+class _Terminal:
+    """A UTF-8 terminal, as the stream a colour or tee wrapper forwards to."""
+
+    encoding = "utf-8"
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def isatty(self) -> bool:
+        return True
+
+
+class _ForwardingWrapper:
+    """A colour or tee wrapper: it writes itself and forwards the rest by __getattr__."""
+
+    def __init__(self, inner: _Terminal) -> None:
+        self._inner = inner
+
+    def write(self, text: str) -> int:
+        return self._inner.write(text)
+
+    def __getattr__(self, name: str) -> object:
+        if name == "encoding":
+            return self._inner.encoding
+        if name == "isatty":
+            return self._inner.isatty
+        raise AttributeError(name)
+
+
+class StreamReadingTest(unittest.TestCase):
+    """The encoding and terminal reads behind the PEP 517 relay (soldr#1999)."""
+
+    def setUp(self) -> None:
+        self.backend = _load_backend()
+
+    def test_forwarding_wrapper_keeps_the_inner_encoding_and_terminal(self) -> None:
+        # Regression: a runtime_checkable Protocol on 3.12+ ignores __getattr__,
+        # so this wrapper read as ascii and not a terminal.
+        wrapper = _ForwardingWrapper(_Terminal())
+        self.assertEqual(self.backend._declared_encoding(wrapper), "utf-8")
+        self.assertTrue(self.backend._stream_is_tty(wrapper))
+
+    def test_none_stream_is_not_a_terminal_and_names_no_encoding(self) -> None:
+        # pythonw.exe leaves sys.stdout and sys.stderr as None.
+        self.assertIsNone(self.backend._declared_encoding(None))
+        self.assertFalse(self.backend._stream_is_tty(None))
+
+    def test_stream_without_isatty_is_not_a_terminal(self) -> None:
+        class NoIsatty:
+            encoding = "utf-8"
+
+        self.assertFalse(self.backend._stream_is_tty(NoIsatty()))
+
+    def test_stream_without_encoding_names_none(self) -> None:
+        class NoEncoding:
+            def isatty(self) -> bool:
+                return False
+
+        self.assertIsNone(self.backend._declared_encoding(NoEncoding()))
+
+    def test_encoding_none_is_reported_as_none(self) -> None:
+        # io.StringIO has no encoding, and its encoding attribute is None.
+        self.assertIsNone(self.backend._declared_encoding(io.StringIO()))
+        self.assertFalse(self.backend._stream_is_tty(io.StringIO()))
+
+    def test_attribute_error_inside_a_real_isatty_still_propagates(self) -> None:
+        class Broken:
+            def isatty(self) -> bool:
+                raise AttributeError("raised inside isatty")
+
+        with self.assertRaisesRegex(AttributeError, "raised inside isatty"):
+            self.backend._stream_is_tty(Broken())
 
 
 if __name__ == "__main__":

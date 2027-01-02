@@ -428,23 +428,104 @@ class _TreeBlob:
     path: str
 
 
+class _EnumValueLike(Protocol):
+    """Read-only view of a `ci_lint.proof_v3` enum member (`.value` is its wire string)."""
+
+    @property
+    def value(self) -> str: ...
+
+
+class _BaseAnchorLike(Protocol):
+    """Mirror of `ci_lint.proof_v3.BaseAnchor` (fields: sha, kind, verified_at, detail, domains)."""
+
+    @property
+    def kind(self) -> _EnumValueLike: ...
+
+
+class _DomainResolutionLike(Protocol):
+    """Mirror of `ci_lint.proof_v3.DomainResolution`."""
+
+    @property
+    def domain(self) -> str: ...
+
+    @property
+    def satisfied(self) -> bool: ...
+
+    @property
+    def detail(self) -> str: ...
+
+
+class _ProofStatusLike(Protocol):
+    """Mirror of `ci_lint.proof_v3.ProofStatus`."""
+
+    @property
+    def surface(self) -> str: ...
+
+    @property
+    def state(self) -> _EnumValueLike: ...
+
+    @property
+    def detail(self) -> str: ...
+
+
+class _DagResolutionLike(Protocol):
+    """Mirror of `ci_lint.proof_v3.DagResolution` (including its `satisfied_domains` property)."""
+
+    @property
+    def rejected_reason(self) -> str | None: ...
+
+    @property
+    def rejected_detail(self) -> str: ...
+
+    @property
+    def malformed(self) -> tuple[str, ...]: ...
+
+    @property
+    def errors(self) -> tuple[_ProofStatusLike, ...]: ...
+
+    @property
+    def domains(self) -> tuple[_DomainResolutionLike, ...]: ...
+
+    @property
+    def satisfied_domains(self) -> tuple[str, ...]: ...
+
+    @property
+    def satisfied_jobs(self) -> tuple[str, ...]: ...
+
+
+class _ExternalReceiptCheckLike(Protocol):
+    """Mirror of `ci_lint.proof_v3.ExternalReceiptCheck`."""
+
+    @property
+    def ok(self) -> bool: ...
+
+    @property
+    def reason(self) -> str: ...
+
+    @property
+    def detail(self) -> str: ...
+
+    @property
+    def receipt(self) -> object | None: ...
+
+
 class _ProofV3Module(Protocol):
     AnchorKind: type[Enum]
-    BaseAnchor: Callable[..., object]
+    BaseAnchor: Callable[..., _BaseAnchorLike]
 
     def compute_domain_digest(
         self, repo: Path, rev: str, domain_def: object
     ) -> str: ...
 
-    def resolve_proofs(self, *args: object, **kwargs: object) -> object: ...
+    def resolve_proofs(self, *args: object, **kwargs: object) -> _DagResolutionLike: ...
 
     def verify_base_anchor_from_api(
         self, *args: object, **kwargs: object
-    ) -> object | None: ...
+    ) -> _BaseAnchorLike | None: ...
 
     def verify_external_pr_receipt_from_api(
         self, *args: object, **kwargs: object
-    ) -> object: ...
+    ) -> _ExternalReceiptCheckLike: ...
 
 
 def host_label() -> str:
@@ -454,7 +535,12 @@ def host_label() -> str:
 _git_transport: AsyncCommandTransport = default_async_transport
 
 
-def _attest_git(repo: Path, *, batch: bool = False) -> AsyncGitClient:
+def _attest_git(
+    repo: Path,
+    *,
+    batch: bool = False,
+    transport: AsyncCommandTransport | None = None,
+) -> AsyncGitClient:
     return AsyncGitClient(
         repo,
         AsyncGitOptions(
@@ -462,7 +548,7 @@ def _attest_git(repo: Path, *, batch: bool = False) -> AsyncGitClient:
             locks=OptionalLocks.DISABLED,
             deadline=ProbeDeadline.BATCH if batch else ProbeDeadline.REMOTE,
         ),
-        transport=_git_transport,
+        transport=transport if transport is not None else _git_transport,
     )
 
 
@@ -543,7 +629,11 @@ async def _ls_tree(repo: Path, rev: str) -> tuple[_TreeBlob, ...]:
 
 
 async def _grep_rust_include_entries(
-    repo: Path, rev: str, entries: tuple[_TreeBlob, ...]
+    repo: Path,
+    rev: str,
+    entries: tuple[_TreeBlob, ...],
+    *,
+    transport: AsyncCommandTransport | None = None,
 ) -> tuple[_TreeBlob, ...]:
     rust_by_path = {
         entry.path: entry for entry in entries if entry.path.endswith(".rs")
@@ -551,7 +641,9 @@ async def _grep_rust_include_entries(
     if not rust_by_path:
         return ()
     try:
-        matched_paths = await _attest_git(repo, batch=True).grep_matching_paths(
+        matched_paths = await _attest_git(
+            repo, batch=True, transport=transport
+        ).grep_matching_paths(
             "include_str!|include_bytes!",
             Revision(rev),
             PathGlob("*.rs"),
@@ -590,15 +682,19 @@ def _extract_embedded_from_batch(
 
 
 async def _embedded_rust_paths(
-    repo: Path, rev: str, entries: tuple[_TreeBlob, ...]
+    repo: Path,
+    rev: str,
+    entries: tuple[_TreeBlob, ...],
+    *,
+    transport: AsyncCommandTransport | None = None,
 ) -> frozenset[str]:
-    matched = await _grep_rust_include_entries(repo, rev, entries)
+    matched = await _grep_rust_include_entries(repo, rev, entries, transport=transport)
     if not matched:
         return frozenset()
     try:
-        raw_out = await _attest_git(repo, batch=True).cat_file_batch(
-            tuple(CommitId(item.blob_sha) for item in matched)
-        )
+        raw_out = await _attest_git(
+            repo, batch=True, transport=transport
+        ).cat_file_batch(tuple(CommitId(item.blob_sha) for item in matched))
     except (AsyncGitError, ValueError):
         return frozenset()
     tracked = frozenset(entry.path for entry in entries)
@@ -1006,7 +1102,7 @@ async def resolve_base_anchor(
     fetch: object | None = None,
     oidc_anchor: object | None = None,
     now: float | None = None,
-) -> object | None:
+) -> _BaseAnchorLike | None:
     """Resolve a `ci_lint.proof_v3.BaseAnchor` for `merge_base(base_sha, head_sha)`.
 
     Uses hosted OIDC / GitHub API decisive-run verification when provided;
@@ -1166,41 +1262,36 @@ def verify_external_pr_receipt(
         max_age_hours=max_age_hours,
         now=now,
     )
-    ok = bool(getattr(check, "ok", False))
-    detail = str(getattr(check, "detail", "") or getattr(check, "reason", ""))
-    receipt = getattr(check, "receipt", None)
+    ok = check.ok
+    detail = check.detail or check.reason
+    receipt = check.receipt
     return ExternalReceiptVerification(ok=ok, detail=detail, receipt=receipt)
 
 
-def _anchor_source_from_object(anchor: object | None) -> AnchorSourceKind:
+def _anchor_source_from_object(anchor: _BaseAnchorLike | None) -> AnchorSourceKind:
     if anchor is None:
         return AnchorSourceKind.NONE
-    kind_obj = getattr(anchor, "kind", None)
-    raw = getattr(kind_obj, "value", "") if kind_obj is not None else ""
-    return parse_anchor_source_kind(raw)
+    return parse_anchor_source_kind(anchor.kind.value)
 
 
-def _format_dag_failures(dag: object) -> tuple[str, ...]:
+def _format_dag_failures(dag: _DagResolutionLike) -> tuple[str, ...]:
     failures: list[str] = []
-    rejected_reason = getattr(dag, "rejected_reason", None)
-    rejected_detail = str(getattr(dag, "rejected_detail", "") or "")
+    rejected_reason = dag.rejected_reason
+    rejected_detail = dag.rejected_detail
     if rejected_reason is not None:
         failures.append(f"ci-proof-v3: {rejected_reason} ({rejected_detail})")
-    for item in cast(Sequence[object], getattr(dag, "malformed", ())):
-        failures.append(str(item))
-    for status in cast(Sequence[object], getattr(dag, "errors", ())):
-        surface = str(getattr(status, "surface", "ci-proof"))
-        state_obj = getattr(status, "state", None)
-        state = str(getattr(state_obj, "value", "error"))
-        detail = str(getattr(status, "detail", "") or "")
+    for item in dag.malformed:
+        failures.append(item)
+    for status in dag.errors:
+        surface = status.surface
+        state = status.state.value
+        detail = status.detail
         failures.append(
             f"{surface}: {state} ({detail})" if detail else f"{surface}: {state}"
         )
-    for dom in cast(Sequence[object], getattr(dag, "domains", ())):
-        if not getattr(dom, "satisfied", False):
-            name = str(getattr(dom, "domain", "domain"))
-            detail = str(getattr(dom, "detail", "missing"))
-            failures.append(f"domain/{name}: missing ({detail})")
+    for dom in dag.domains:
+        if not dom.satisfied:
+            failures.append(f"domain/{dom.domain}: missing ({dom.detail})")
     return tuple(failures)
 
 
@@ -1213,7 +1304,7 @@ async def verify_commit_dual(
     expected_scope: str | None = DEFAULT_REPO_SCOPE,
     max_age_hours: float = 24.0,
     now: float | None = None,
-    base_anchor: object | None = None,
+    base_anchor: _BaseAnchorLike | None = None,
     external_receipts: Sequence[object] = (),
     targets: Sequence[str] | None = None,
     trust_surfaces: tuple[str, ...] = (),
@@ -1264,16 +1355,10 @@ async def verify_commit_dual(
         trust_surfaces=trust_surfaces,
     )
     anchor_kind = _anchor_source_from_object(resolved_anchor)
-    satisfied_domains = tuple(
-        str(d) for d in cast(Sequence[object], getattr(dag, "satisfied_domains", ()))
-    )
-    satisfied_jobs = tuple(
-        str(j) for j in cast(Sequence[object], getattr(dag, "satisfied_jobs", ()))
-    )
-    rejected_reason = getattr(dag, "rejected_reason", None)
-    malformed = tuple(
-        str(m) for m in cast(Sequence[object], getattr(dag, "malformed", ()))
-    )
+    satisfied_domains = dag.satisfied_domains
+    satisfied_jobs = dag.satisfied_jobs
+    rejected_reason = dag.rejected_reason
+    malformed = dag.malformed
     if rejected_reason is not None or malformed:
         return DualVerifyResult(
             outcome=ProofVerificationOutcome.REJECTED,
@@ -1297,7 +1382,7 @@ async def verify_commit_dual(
             anchor_kind=anchor_kind,
         )
     failures = _format_dag_failures(dag)
-    has_errors = bool(cast(Sequence[object], getattr(dag, "errors", ())))
+    has_errors = bool(dag.errors)
     return DualVerifyResult(
         outcome=(
             ProofVerificationOutcome.REJECTED

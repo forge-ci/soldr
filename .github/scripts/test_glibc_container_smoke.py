@@ -64,7 +64,7 @@ def _outcome(
     )
 
 
-def test_missing_docker_fails(mod, monkeypatch, tmp_path):
+def test_missing_docker_fails(mod, tmp_path):
     async def missing_transport(_plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
         return _outcome(
             reason=TerminationReason.SPAWN_FAILED,
@@ -73,19 +73,22 @@ def test_missing_docker_fails(mod, monkeypatch, tmp_path):
             spawn_error="No such file or directory: 'docker'",
         )
 
-    monkeypatch.setattr(
-        mod, "_make_client", lambda: AsyncDockerClient(transport=missing_transport)
-    )
     binary = tmp_path / "soldr"
     binary.write_bytes(b"\x7fELF")
-    assert mod.main([str(binary)]) == 1
+    assert (
+        mod.main(
+            [str(binary)],
+            make_client=lambda: AsyncDockerClient(transport=missing_transport),
+        )
+        == 1
+    )
 
 
 def test_missing_binary_fails(mod):
     assert mod.main(["/nonexistent/soldr"]) == 1
 
 
-def test_successful_run_passes(mod, monkeypatch, tmp_path):
+def test_successful_run_passes(mod, tmp_path):
     binary = tmp_path / "soldr"
     binary.write_bytes(b"\x7fELF")
 
@@ -99,13 +102,16 @@ def test_successful_run_passes(mod, monkeypatch, tmp_path):
         assert "--version" in plan.argv
         return _outcome(returncode=0, stdout=b"soldr 0.9.21\n")
 
-    monkeypatch.setattr(
-        mod, "_make_client", lambda: AsyncDockerClient(transport=fake_transport)
+    assert (
+        mod.main(
+            [str(binary)],
+            make_client=lambda: AsyncDockerClient(transport=fake_transport),
+        )
+        == 0
     )
-    assert mod.main([str(binary)]) == 0
 
 
-def test_nonzero_exit_fails(mod, monkeypatch, tmp_path):
+def test_nonzero_exit_fails(mod, tmp_path):
     binary = tmp_path / "soldr"
     binary.write_bytes(b"\x7fELF")
 
@@ -114,13 +120,16 @@ def test_nonzero_exit_fails(mod, monkeypatch, tmp_path):
             return _outcome(stdout=b'[{"Id":"sha256:cached"}]')
         return _outcome(returncode=1, stderr=b"version `GLIBC_2.39' not found\n")
 
-    monkeypatch.setattr(
-        mod, "_make_client", lambda: AsyncDockerClient(transport=fake_transport)
+    assert (
+        mod.main(
+            [str(binary)],
+            make_client=lambda: AsyncDockerClient(transport=fake_transport),
+        )
+        == 1
     )
-    assert mod.main([str(binary)]) == 1
 
 
-def test_silent_success_is_treated_as_suspicious(mod, monkeypatch, tmp_path):
+def test_silent_success_is_treated_as_suspicious(mod, tmp_path):
     binary = tmp_path / "soldr"
     binary.write_bytes(b"\x7fELF")
 
@@ -129,17 +138,20 @@ def test_silent_success_is_treated_as_suspicious(mod, monkeypatch, tmp_path):
             return _outcome(stdout=b'[{"Id":"sha256:cached"}]')
         return _outcome(returncode=0, stdout=b"")
 
-    monkeypatch.setattr(
-        mod, "_make_client", lambda: AsyncDockerClient(transport=fake_transport)
+    assert (
+        mod.main(
+            [str(binary)],
+            make_client=lambda: AsyncDockerClient(transport=fake_transport),
+        )
+        == 1
     )
-    assert mod.main([str(binary)]) == 1
 
 
 def test_default_image_is_manylinux2014(mod):
     assert "manylinux2014" in mod.DEFAULT_IMAGE
 
 
-def test_custom_image_is_used(mod, monkeypatch, tmp_path):
+def test_custom_image_is_used(mod, tmp_path):
     binary = tmp_path / "soldr"
     binary.write_bytes(b"\x7fELF")
     seen: dict[str, tuple[str, ...]] = {}
@@ -150,16 +162,19 @@ def test_custom_image_is_used(mod, monkeypatch, tmp_path):
         seen["command"] = plan.argv
         return _outcome(returncode=0, stdout=b"soldr 0.9.21\n")
 
-    monkeypatch.setattr(
-        mod, "_make_client", lambda: AsyncDockerClient(transport=fake_transport)
+    assert (
+        mod.main(
+            ["--image", "centos:7", str(binary)],
+            make_client=lambda: AsyncDockerClient(transport=fake_transport),
+        )
+        == 0
     )
-    assert mod.main(["--image", "centos:7", str(binary)]) == 0
     assert "centos:7" in seen["command"]
 
 
 @pytest.mark.parametrize("pull_result", ["success", "failed", "timeout"])
 def test_cold_pull_has_separate_budget_and_fails_closed(
-    mod, tmp_path, monkeypatch, capsys, pull_result
+    mod, tmp_path, capsys, pull_result
 ):
     binary = tmp_path / "soldr"
     binary.write_bytes(b"\x7fELF")
@@ -192,10 +207,10 @@ def test_cold_pull_has_separate_budget_and_fails_closed(
         assert "--pull=never" in plan.argv
         return _outcome(stdout=b"soldr 0.9.21\n")
 
-    monkeypatch.setattr(
-        mod, "_make_client", lambda: AsyncDockerClient(transport=transport)
+    status = mod.main(
+        ["--image", "centos:7", str(binary)],
+        make_client=lambda: AsyncDockerClient(transport=transport),
     )
-    status = mod.main(["--image", "centos:7", str(binary)])
     if pull_result == "success":
         assert status == 0
         assert calls == ["image_inspect", "image_pull", "run"]

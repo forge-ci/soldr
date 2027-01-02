@@ -78,6 +78,7 @@ Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`
 | `PY-003` | No capture-then-wait `subprocess.run(..., capture_output=True)`; use `soldr._process` / `running-process` | `ci-lint py lint` (via `ci/local_gate.py`) |
 | `ENV-002` / Typed env | Read/write process env exclusively via `src/soldr/_env.py` + generated `EnvKey` (`src/soldr/_env_keys.py` from `docs/env.json`) | `.github/scripts/env_access_ratchet.py` |
 | `NET-001` / Network calls | Make HTTP and TCP client calls through `.github/scripts/network_client.py`, which retries reads, types failures and logs them | `.github/scripts/network_access_lint.py` (zero tolerance; see below) |
+| `ATTR-001` / Typed attributes | No attribute access through a string: `getattr`, `setattr`, `delattr`, `hasattr`, `operator.attrgetter`, `object.__setattr__`, `monkeypatch.setattr` / `delattr`, `mock.patch` | `.github/scripts/dynamic_attribute_lint.py` (shrink-only `baselines/dynamic_attribute_baseline.json`; see below) |
 | Canonical env flags | Parse boolean env flags via `soldr._env.flag` / `is_off_value` / `foreign_flag`, never hand-rolled truthy sets | `.github/scripts/env_flag_boundary.py` (zero tolerance) |
 | Static typing & style (`GEN-004` / `GATE-020` / `PY-004`) | `pyrighter` (default; strict on new planners/scripts), `ruff check` (`I`, `C901 <= 10`, `RUF100`), `ruff format` (auto-fixed locally with `--isort`/`--sort` + `--black`; verify-only under `--check` / `CI`) | `soldr lint` / `./lint` |
 
@@ -90,6 +91,17 @@ Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`
 - **Known gaps, not rules:** `socket.socket`, `asyncio.open_connection`, `aiohttp`, `urllib3`, lookups through `getattr` or `importlib`, a hand-built `OpenerDirector`, and `curl` or `wget` in a subprocess.
 
 See [`docs/knowledge/single-attempt-network-calls.md`](knowledge/single-attempt-network-calls.md).
+
+#### Attribute access through a string (`ATTR-001`, #6017, #6018)
+
+- **Illegal in production code and in tests.** No type checker sees the field, so a renamed field or a typo still runs, and a default turns it into a quiet fallback.
+- **Instead:** read or assign a declared field; declare a `Protocol` for an object loaded at run time; choose by name with an enum and `match`. In tests, give the production code a typed parameter with the real dependency as its default, and pass a typed fake.
+- **Scope:** every tracked Python file except `_vender/`. Naming a banned function counts, called or not, so an alias hides nothing. `patch.dict`, `setitem`, `setenv` and `Mock` are allowed.
+- **Frozen counts only go down.** Each file must match its count exactly. After removing a use, run `uv run --no-project python .github/scripts/dynamic_attribute_lint.py --shrink`. A file's count above the merge base's fails, so a count cannot be raised by hand or moved to another file. Only a file that Git reports as renamed takes its counts along: move them in the JSON file.
+- **A split file does not take counts along.** Replace the uses in the part that moves. Git reports a renamed file as new when most of it changed too, so rename first and edit in a later change.
+- **At zero,** delete the baseline. The rule then allows nothing.
+- **Known gaps, not rules:** `vars(obj)`, `obj.__dict__`, `super().__setattr__`, a `patch` re-exported by another module, and code inside strings.
+- **Samples** of good and bad code are in `tests/fixtures/dynamic_attribute_samples.json`. pyrighter is the rule's final home; this lint goes when soldr runs it there (`BR-3`).
 
 ### 3.3 Rust (`TargetTriple`, closed-set enums, `EnvKey`, `SoldrError` ratchet, Dylint)
 
@@ -237,6 +249,7 @@ uv run --no-project --python 3.13 python ci/local_gate.py --lane guards
 uv run --no-project python .github/scripts/lint_stringly.py
 uv run --no-project python .github/scripts/env_access_ratchet.py
 uv run --no-project python .github/scripts/network_access_lint.py
+uv run --no-project python .github/scripts/dynamic_attribute_lint.py
 uv run --no-project python .github/scripts/env_flag_boundary.py
 uv run --no-project python .github/scripts/check_proto_drift.py
 uv run --no-project python .github/scripts/platform_cfg_boundary_ratchet.py

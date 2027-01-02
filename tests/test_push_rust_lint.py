@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import subprocess
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
-from unittest.mock import AsyncMock
+from typing import IO, TYPE_CHECKING
 
 import pytest
 from conftest import fake_tool_transport, git, load_script_module
@@ -14,11 +15,74 @@ from soldr._env import EnvKey
 
 ROOT = Path(__file__).resolve().parents[1]
 
-
-def _load_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
-    monkeypatch.syspath_prepend(str(ROOT / "ci"))
-    return load_script_module(
+if TYPE_CHECKING:
+    import push_rust_lint as runner
+    import push_rust_lint_host as host_readings
+    from push_rust_lint_deps import (
+        ChangedPaths,
+        CombineChecks,
+        DeclaredTargets,
+        DylintConcurrency,
+        HostProbe,
+        ProcessRun,
+        RunChecks,
+        SelectChecks,
+        SourceSoldr,
+    )
+else:
+    runner = load_script_module(
         ROOT / "ci" / "push_rust_lint.py", "soldr_push_rust_lint_5022"
+    )
+    host_readings = load_script_module(
+        ROOT / "ci" / "push_rust_lint_host.py", "soldr_push_rust_lint_host_6019"
+    )
+
+
+def _deps(
+    *,
+    source_soldr: SourceSoldr | None = None,
+    changed_paths: ChangedPaths | None = None,
+    select_checks: SelectChecks | None = None,
+    combine_checks: CombineChecks | None = None,
+    run_checks: RunChecks | None = None,
+    declared_targets: DeclaredTargets | None = None,
+    cpu_count: HostProbe | None = None,
+    available_memory_bytes: HostProbe | None = None,
+    cgroup_cpu_quota_cpus: HostProbe | None = None,
+    resolve_dylint_concurrency: DylintConcurrency | None = None,
+    process_run: ProcessRun | None = None,
+) -> runner.RustLintDeps:
+    """The real collaborators, with each named one replaced by the given typed fake."""
+    base = runner.default_deps()
+    return runner.RustLintDeps(
+        source_soldr=base.source_soldr if source_soldr is None else source_soldr,
+        changed_paths=base.changed_paths if changed_paths is None else changed_paths,
+        select_checks=base.select_checks if select_checks is None else select_checks,
+        combine_checks=(
+            base.combine_checks if combine_checks is None else combine_checks
+        ),
+        run_checks=base.run_checks if run_checks is None else run_checks,
+        run_one=base.run_one,
+        declared_targets=(
+            base.declared_targets if declared_targets is None else declared_targets
+        ),
+        cpu_count=base.cpu_count if cpu_count is None else cpu_count,
+        available_memory_bytes=(
+            base.available_memory_bytes
+            if available_memory_bytes is None
+            else available_memory_bytes
+        ),
+        cgroup_cpu_quota_cpus=(
+            base.cgroup_cpu_quota_cpus
+            if cgroup_cpu_quota_cpus is None
+            else cgroup_cpu_quota_cpus
+        ),
+        resolve_dylint_concurrency=(
+            base.resolve_dylint_concurrency
+            if resolve_dylint_concurrency is None
+            else resolve_dylint_concurrency
+        ),
+        process_run=base.process_run if process_run is None else process_run,
     )
 
 
@@ -33,7 +97,6 @@ def test_run_rust_lint_reuses_installed_soldr_and_ambient_cache_when_capable(
 ) -> None:
     """When installed soldr supports batch prep and prep/dispatch code is untouched,
     skip _source_soldr() and do not override SOLDR_CACHE_DIR (soldr#5022)."""
-    runner = _load_runner(monkeypatch)
     host = "x86_64-unknown-linux-gnu"
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
     monkeypatch.delenv("SOLDR_CACHE_DIR", raising=False)
@@ -67,10 +130,29 @@ def test_run_rust_lint_reuses_installed_soldr_and_ambient_cache_when_capable(
     seen_commands: list[tuple[str, ...]] = []
     seen_cache_dir: list[str | None] = []
 
-    def fail_source_soldr(*_args: object) -> Path:
+    async def fail_source_soldr(_host: str, _target_dir: Path) -> Path:
         pytest.fail("_source_soldr() must not run when installed soldr is capable")
 
-    def fake_run_checks(checks: tuple[Any, ...], _host: str) -> int:
+    async def fake_changed_paths(
+        _root: Path, *, config: runner.BaseRefConfig | None = None
+    ) -> list[str] | None:
+        return ["crates/soldr-daemon/src/server.rs"]
+
+    def fake_select_checks(
+        _targets: list[str],
+        _host: str,
+        _root: Path,
+        _changed: list[str] | None,
+        *,
+        lint_scope: runner.RustLintScope | None = None,
+    ) -> runner.SelectedChecks:
+        return runner.SelectedChecks((batch,), None, 0)
+
+    def fake_run_checks(
+        checks: tuple[runner.RustLintCheck, ...],
+        _host: str,
+        _deps: runner.RustLintDeps,
+    ) -> int:
         seen_commands.extend(check.command for check in checks)
         seen_cache_dir.append(_env.get(EnvKey.SOLDR_CACHE_DIR))
         return 0
@@ -78,22 +160,14 @@ def test_run_rust_lint_reuses_installed_soldr_and_ambient_cache_when_capable(
     fake_tool_transport(
         monkeypatch, "soldr", lambda plan: (fake_run_captured)(list(plan.argv))
     )
-    monkeypatch.setattr(
-        runner, "_source_soldr", AsyncMock(side_effect=fail_source_soldr)
+    deps = _deps(
+        source_soldr=fail_source_soldr,
+        changed_paths=fake_changed_paths,
+        select_checks=fake_select_checks,
+        run_checks=fake_run_checks,
     )
-    monkeypatch.setattr(
-        runner,
-        "changed_paths",
-        AsyncMock(side_effect=lambda _r: ["crates/soldr-daemon/src/server.rs"]),
-    )
-    monkeypatch.setattr(
-        runner,
-        "select_checks",
-        lambda *_a: runner.SelectedChecks((batch,), None, 0),
-    )
-    monkeypatch.setattr(runner, "_run_checks", fake_run_checks)
 
-    assert runner.run_rust_lint() == 0
+    assert runner.run_rust_lint(deps=deps) == 0
     assert seen_cache_dir == [None]
     assert runner._PREPARE_SOLDR_BIN == "soldr"
     assert seen_commands and seen_commands[0][0] == "soldr"
@@ -104,7 +178,6 @@ def test_run_rust_lint_builds_source_soldr_when_installed_soldr_predates_batch_p
 ) -> None:
     """An older installed soldr (< 0.9.67) still falls back to _source_soldr()
     using the shared bootstrap cache root, never ~/.soldr."""
-    runner = _load_runner(monkeypatch)
     host = "x86_64-unknown-linux-gnu"
     xdg_cache = tmp_path / "xdg-cache"
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
@@ -125,15 +198,34 @@ def test_run_rust_lint_builds_source_soldr_when_installed_soldr_predates_batch_p
         batch_targets=("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"),
     )
     built_binary = tmp_path / "bootstrap-soldr"
-    source_calls: list[tuple[object, ...]] = []
+    source_calls: list[Path] = []
     seen_cache_dir: list[str | None] = []
     seen_commands: list[tuple[str, ...]] = []
 
-    def fake_source_soldr(*args: object) -> Path:
-        source_calls.append(args)
+    async def fake_source_soldr(_host: str, target_dir: Path) -> Path:
+        source_calls.append(target_dir)
         return built_binary
 
-    def fake_run_checks(checks: tuple[Any, ...], _host: str) -> int:
+    async def fake_changed_paths(
+        _root: Path, *, config: runner.BaseRefConfig | None = None
+    ) -> list[str] | None:
+        return ["crates/soldr-daemon/src/server.rs"]
+
+    def fake_select_checks(
+        _targets: list[str],
+        _host: str,
+        _root: Path,
+        _changed: list[str] | None,
+        *,
+        lint_scope: runner.RustLintScope | None = None,
+    ) -> runner.SelectedChecks:
+        return runner.SelectedChecks((batch,), None, 0)
+
+    def fake_run_checks(
+        checks: tuple[runner.RustLintCheck, ...],
+        _host: str,
+        _deps: runner.RustLintDeps,
+    ) -> int:
         seen_commands.extend(check.command for check in checks)
         seen_cache_dir.append(_env.get(EnvKey.SOLDR_CACHE_DIR))
         return 0
@@ -141,23 +233,15 @@ def test_run_rust_lint_builds_source_soldr_when_installed_soldr_predates_batch_p
     fake_tool_transport(
         monkeypatch, "soldr", lambda plan: (fake_run_captured)(list(plan.argv))
     )
-    monkeypatch.setattr(
-        runner, "_source_soldr", AsyncMock(side_effect=fake_source_soldr)
+    deps = _deps(
+        source_soldr=fake_source_soldr,
+        changed_paths=fake_changed_paths,
+        select_checks=fake_select_checks,
+        run_checks=fake_run_checks,
     )
-    monkeypatch.setattr(
-        runner,
-        "changed_paths",
-        AsyncMock(side_effect=lambda _r: ["crates/soldr-daemon/src/server.rs"]),
-    )
-    monkeypatch.setattr(
-        runner,
-        "select_checks",
-        lambda *_a: runner.SelectedChecks((batch,), None, 0),
-    )
-    monkeypatch.setattr(runner, "_run_checks", fake_run_checks)
 
     try:
-        assert runner.run_rust_lint() == 0
+        assert runner.run_rust_lint(deps=deps) == 0
     finally:
         _env.unset(EnvKey.SOLDR_CACHE_DIR)
 
@@ -188,7 +272,6 @@ def test_run_rust_lint_builds_source_soldr_when_prep_or_dispatch_changed(
 ) -> None:
     """When batch-prep / lint-dispatch code changed (or diff is unknown),
     source-built soldr is used with the shared bootstrap cache root."""
-    runner = _load_runner(monkeypatch)
     host = "x86_64-unknown-linux-gnu"
     xdg_cache = tmp_path / "xdg-cache"
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
@@ -208,35 +291,48 @@ def test_run_rust_lint_builds_source_soldr_when_prep_or_dispatch_changed(
         ("soldr", "cargo", "clippy"),
         batch_targets=("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"),
     )
-    source_calls: list[object] = []
+    source_calls: list[bool] = []
     seen_cache_dir: list[str | None] = []
+
+    async def fake_source_soldr(_host: str, _target_dir: Path) -> Path:
+        source_calls.append(True)
+        return tmp_path / "soldr"
+
+    async def fake_changed_paths(
+        _root: Path, *, config: runner.BaseRefConfig | None = None
+    ) -> list[str] | None:
+        return changed
+
+    def fake_select_checks(
+        _targets: list[str],
+        _host: str,
+        _root: Path,
+        _changed: list[str] | None,
+        *,
+        lint_scope: runner.RustLintScope | None = None,
+    ) -> runner.SelectedChecks:
+        return runner.SelectedChecks((batch,), None, 0)
+
+    def fake_run_checks(
+        _checks: tuple[runner.RustLintCheck, ...],
+        _host: str,
+        _deps: runner.RustLintDeps,
+    ) -> int:
+        seen_cache_dir.append(_env.get(EnvKey.SOLDR_CACHE_DIR))
+        return 0
 
     fake_tool_transport(
         monkeypatch, "soldr", lambda plan: (fake_run_captured)(list(plan.argv))
     )
-    monkeypatch.setattr(
-        runner,
-        "_source_soldr",
-        AsyncMock(
-            side_effect=lambda *_a: source_calls.append(True) or tmp_path / "soldr"
-        ),
-    )
-    monkeypatch.setattr(
-        runner, "changed_paths", AsyncMock(side_effect=lambda _r: changed)
-    )
-    monkeypatch.setattr(
-        runner,
-        "select_checks",
-        lambda *_a: runner.SelectedChecks((batch,), None, 0),
-    )
-    monkeypatch.setattr(
-        runner,
-        "_run_checks",
-        lambda *_a: seen_cache_dir.append(_env.get(EnvKey.SOLDR_CACHE_DIR)) or 0,
+    deps = _deps(
+        source_soldr=fake_source_soldr,
+        changed_paths=fake_changed_paths,
+        select_checks=fake_select_checks,
+        run_checks=fake_run_checks,
     )
 
     try:
-        assert runner.run_rust_lint() == 0
+        assert runner.run_rust_lint(deps=deps) == 0
     finally:
         _env.unset(EnvKey.SOLDR_CACHE_DIR)
 
@@ -251,7 +347,6 @@ def test_isolated_cache_root_shares_bootstrap_root_across_sibling_worktrees(
     """Two sibling linked git worktrees sharing a git common-dir resolve to
     the SAME bootstrap SOLDR_CACHE_DIR, never ~/.soldr and never disjoint
     per-worktree target roots (soldr#5022)."""
-    runner = _load_runner(monkeypatch)
     git(repo, "commit", "-q", "--allow-empty", "-m", "base")
 
     wt1 = tmp_path / "wt1"
@@ -274,6 +369,7 @@ def test_isolated_cache_root_shares_bootstrap_root_across_sibling_worktrees(
     assert root_main is not None
     assert root_wt1 == root_wt2 == root_main
     assert root_other is not None and root_other != root_main
+    assert root_wt1 is not None
     assert ".soldr" not in root_wt1.parts
     assert root_wt1 != Path.home() / ".soldr"
     assert not root_wt1.is_relative_to(wt1 / "target")
@@ -301,24 +397,12 @@ def test_isolated_cache_root_shares_bootstrap_root_across_sibling_worktrees(
     assert fallback == plain / "target" / "lint-targets" / "soldr-root"
 
 
-@pytest.mark.parametrize(
-    ("cpus", "workers"),
-    [
-        (128, 10),
-        (16, 4),
-        (8, 3),
-        (4, 2),
-        (4, 4),
-        (2, 4),
-    ],
-)
+@pytest.mark.parametrize("workers", [10, 4, 3, 2])
 def test_check_env_overrides_delegates_concurrency_to_daemon_admission(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cpus: int, workers: int
+    tmp_path: Path, workers: int
 ) -> None:
     """soldr#4778: push_rust_lint must not inject per-step CARGO_BUILD_JOBS
     slicing; soldr-daemon IPC admission governs compiler concurrency."""
-    runner = _load_runner(monkeypatch)
-    monkeypatch.setattr(runner.os, "cpu_count", lambda: cpus)
     host = "x86_64-unknown-linux-gnu"
     cross = "aarch64-unknown-linux-gnu"
     check = runner.RustLintCheck(
@@ -343,19 +427,16 @@ def test_resolve_parallelism_scales_past_six_when_memory_allows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """soldr#4778: drop the hard min(6, ...) cap when available memory allows."""
-    runner = _load_runner(monkeypatch)
     monkeypatch.delenv("SOLDR_LINT_PARALLELISM", raising=False)
-    monkeypatch.setattr(runner.os, "cpu_count", lambda: 64)
-    monkeypatch.setattr(runner, "_available_memory_bytes", lambda: 128 * 1024**3)
-    assert runner.resolve_parallelism(10) == 10
-    monkeypatch.setattr(runner, "_available_memory_bytes", lambda: 7 * 1024**3)
-    assert runner.resolve_parallelism(10) == 1
+    roomy = _deps(cpu_count=lambda: 64, available_memory_bytes=lambda: 128 * 1024**3)
+    assert runner.resolve_parallelism(10, roomy) == 10
+    tight = _deps(cpu_count=lambda: 64, available_memory_bytes=lambda: 7 * 1024**3)
+    assert runner.resolve_parallelism(10, tight) == 1
 
 
 def test_parse_soldr_version_and_prep_change_classification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runner = _load_runner(monkeypatch)
     assert runner.parse_soldr_version("soldr 0.9.68\n") == runner.SoldrVersion(0, 9, 68)
     assert runner.parse_soldr_version(
         "soldr 0.9.67+patch.16ff74832166"
@@ -392,7 +473,6 @@ def test_prune_lint_targets_defaults_on_in_ci_and_honors_override(
 ) -> None:
     """soldr#5122: ephemeral target/lint-targets/* pruning defaults ON when
     CI=true, OFF locally, and is always overridable via SOLDR_LINT_PRUNE_TARGETS."""
-    runner = _load_runner(monkeypatch)
     assert runner.prune_lint_targets_enabled({}) is False
     assert runner.prune_lint_targets_enabled({"CI": "true"}) is True
     assert runner.prune_lint_targets_enabled({"CI": "1"}) is True
@@ -423,7 +503,6 @@ def test_run_one_prunes_ephemeral_target_dir_on_pass_and_fail(
     import subprocess
     import threading
 
-    runner = _load_runner(monkeypatch)
     host = "x86_64-unknown-linux-gnu"
     cross = "aarch64-apple-darwin"
     base_target = tmp_path / "target"
@@ -434,13 +513,21 @@ def test_run_one_prunes_ephemeral_target_dir_on_pass_and_fail(
         ("soldr", "cargo", "clippy", "--target", cross),
     )
 
-    def fake_run(cmd: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess:
-        target_dir = Path(kwargs["env"]["CARGO_TARGET_DIR"])
+    def fake_run(
+        command: tuple[str, ...],
+        /,
+        *,
+        env: Mapping[str, str],
+        stdout: IO[bytes],
+        stderr: int,
+        check: bool,
+    ) -> subprocess.CompletedProcess[bytes]:
+        target_dir = Path(env["CARGO_TARGET_DIR"])
         (target_dir / "debug").mkdir(parents=True, exist_ok=True)
         (target_dir / "debug" / "artifact.rmeta").write_bytes(b"data")
-        return subprocess.CompletedProcess(cmd, exit_code)
+        return subprocess.CompletedProcess(command, exit_code)
 
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    deps = _deps(process_run=fake_run)
 
     # Pruning ON -> directory is deleted on both pass and fail.
     result = runner._run_one(
@@ -451,6 +538,7 @@ def test_run_one_prunes_ephemeral_target_dir_on_pass_and_fail(
         {"CI": "true"},
         threading.Event(),
         threading.Lock(),
+        deps=deps,
     )
     assert result.returncode == exit_code
     assert not expected_dir.exists()
@@ -464,6 +552,7 @@ def test_run_one_prunes_ephemeral_target_dir_on_pass_and_fail(
         {"CI": "true", "SOLDR_LINT_PRUNE_TARGETS": "0"},
         threading.Event(),
         threading.Lock(),
+        deps=deps,
     )
     assert result_kept.returncode == exit_code
     assert (expected_dir / "debug" / "artifact.rmeta").is_file()
@@ -475,7 +564,6 @@ def test_run_one_never_prunes_host_base_target_dir(
     import subprocess
     import threading
 
-    runner = _load_runner(monkeypatch)
     host = "x86_64-unknown-linux-gnu"
     base_target = tmp_path / "target"
     marker = base_target / "debug" / "keep.rmeta"
@@ -484,11 +572,18 @@ def test_run_one_never_prunes_host_base_target_dir(
     host_check = runner.RustLintCheck(
         runner.LintTool.CLIPPY, host, ("soldr", "cargo", "clippy")
     )
-    monkeypatch.setattr(
-        runner.subprocess,
-        "run",
-        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0),
-    )
+
+    def fake_run(
+        command: tuple[str, ...],
+        /,
+        *,
+        env: Mapping[str, str],
+        stdout: IO[bytes],
+        stderr: int,
+        check: bool,
+    ) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(command, 0)
+
     result = runner._run_one(
         host_check,
         host,
@@ -497,6 +592,7 @@ def test_run_one_never_prunes_host_base_target_dir(
         {"CI": "true", "SOLDR_LINT_PRUNE_TARGETS": "1"},
         threading.Event(),
         threading.Lock(),
+        deps=_deps(process_run=fake_run),
     )
     assert result.returncode == 0
     assert marker.is_file()
@@ -507,7 +603,6 @@ def test_resolve_cross_target_concurrency_bounds_by_ci_disk_and_override(
 ) -> None:
     """soldr#5122: simultaneous disjoint cross-target dirs stay bounded by
     policy (CI vs local), workspace free space, and explicit override."""
-    runner = _load_runner(monkeypatch)
     gib = 1024**3
     # In CI with ample disk, caps at 2 even when worker pool is 10.
     assert (
@@ -562,7 +657,6 @@ def test_run_checks_enforces_cross_target_cap_and_leaves_lint_targets_empty(
     import threading
     import time
 
-    runner = _load_runner(monkeypatch)
     host = "x86_64-unknown-linux-gnu"
     base_target = tmp_path / "target"
     monkeypatch.setenv("CARGO_TARGET_DIR", str(base_target))
@@ -590,9 +684,17 @@ def test_run_checks_enforces_cross_target_cap_and_leaves_lint_targets_empty(
     peak_cross = 0
     peak_live_dirs = 0
 
-    def fake_run(cmd: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess:
+    def fake_run(
+        command: tuple[str, ...],
+        /,
+        *,
+        env: Mapping[str, str],
+        stdout: IO[bytes],
+        stderr: int,
+        check: bool,
+    ) -> subprocess.CompletedProcess[bytes]:
         nonlocal active_cross, peak_cross, peak_live_dirs
-        target_dir = Path(kwargs["env"]["CARGO_TARGET_DIR"])
+        target_dir = Path(env["CARGO_TARGET_DIR"])
         target_dir.mkdir(parents=True, exist_ok=True)
         (target_dir / "stamp").write_text("ok", encoding="utf-8")
         with state_lock:
@@ -604,10 +706,9 @@ def test_run_checks_enforces_cross_target_cap_and_leaves_lint_targets_empty(
         time.sleep(0.05)
         with state_lock:
             active_cross -= 1
-        return subprocess.CompletedProcess(cmd, 0)
+        return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
-    assert runner._run_checks(checks, host) == 0
+    assert runner._run_checks(checks, host, _deps(process_run=fake_run)) == 0
     assert peak_cross <= 2
     assert peak_live_dirs <= 2
     lint_root = base_target / "lint-targets"
@@ -620,31 +721,32 @@ def test_cgroup_cpu_and_memory_parsers_and_bounded_parallelism(
     """forge-ci/soldr#5798 Item #13: container cgroup v2 cpu.max and memory.max
     govern worker and Dylint concurrency so a 16-vCPU CI container on a 64-core
     Dell does not launch 16 concurrent Cargo processes and thrash CFS quota."""
-    runner = _load_runner(monkeypatch)
     gib = 1024**3
 
-    assert runner._parse_cgroup_cpu_max("1600000 100000\n") == 16
-    assert runner._parse_cgroup_cpu_max("800000 100000\n") == 8
-    assert runner._parse_cgroup_cpu_max("50000 100000\n") == 1
-    assert runner._parse_cgroup_cpu_max("max 100000\n") is None
-    assert runner._parse_cgroup_cpu_max("") is None
+    assert host_readings.parse_cgroup_cpu_max("1600000 100000\n") == 16
+    assert host_readings.parse_cgroup_cpu_max("800000 100000\n") == 8
+    assert host_readings.parse_cgroup_cpu_max("50000 100000\n") == 1
+    assert host_readings.parse_cgroup_cpu_max("max 100000\n") is None
+    assert host_readings.parse_cgroup_cpu_max("") is None
 
     cg = tmp_path / "cgroup"
     cg.mkdir()
     (cg / "memory.max").write_text(str(32 * gib) + "\n", encoding="utf-8")
     (cg / "memory.current").write_text(str(4 * gib) + "\n", encoding="utf-8")
-    assert runner._cgroup_available_memory_bytes(cg) == 28 * gib
+    assert host_readings.cgroup_available_memory_bytes(cg) == 28 * gib
     (cg / "memory.max").write_text("max\n", encoding="utf-8")
-    assert runner._cgroup_available_memory_bytes(cg) is None
+    assert host_readings.cgroup_available_memory_bytes(cg) is None
 
     # 16-vCPU container on a 64-core Dell host with ample RAM:
     # cap workers at 16 // 4 = 4 instead of 16.
     monkeypatch.delenv("SOLDR_LINT_PARALLELISM", raising=False)
-    monkeypatch.setattr(runner.os, "cpu_count", lambda: 64)
-    monkeypatch.setattr(runner, "_cgroup_cpu_quota_cpus", lambda: 16)
-    monkeypatch.setattr(runner, "_available_memory_bytes", lambda: 64 * gib)
-    assert runner._effective_cpu_count() == 16
-    assert runner.resolve_parallelism(16) == 4
+    quota_16 = _deps(
+        cpu_count=lambda: 64,
+        cgroup_cpu_quota_cpus=lambda: 16,
+        available_memory_bytes=lambda: 64 * gib,
+    )
+    assert runner._effective_cpu_count(quota_16) == 16
+    assert runner.resolve_parallelism(16, quota_16) == 4
     assert (
         runner.resolve_dylint_concurrency(
             workers=4, cpus=16, available_memory_bytes=64 * gib
@@ -653,10 +755,13 @@ def test_cgroup_cpu_and_memory_parsers_and_bounded_parallelism(
     )
 
     # Bare 64-vCPU host (no cgroup quota) keeps full 10-worker parallelism.
-    monkeypatch.setattr(runner, "_cgroup_cpu_quota_cpus", lambda: None)
-    monkeypatch.setattr(runner, "_available_memory_bytes", lambda: 128 * gib)
-    assert runner._effective_cpu_count() == 64
-    assert runner.resolve_parallelism(10) == 10
+    bare_64 = _deps(
+        cpu_count=lambda: 64,
+        cgroup_cpu_quota_cpus=lambda: None,
+        available_memory_bytes=lambda: 128 * gib,
+    )
+    assert runner._effective_cpu_count(bare_64) == 64
+    assert runner.resolve_parallelism(10, bare_64) == 10
     assert (
         runner.resolve_dylint_concurrency(
             workers=10, cpus=64, available_memory_bytes=128 * gib
@@ -686,7 +791,6 @@ def test_run_checks_enforces_dylint_concurrency_cap(
     import threading
     import time
 
-    runner = _load_runner(monkeypatch)
     host = "x86_64-unknown-linux-gnu"
     base_target = tmp_path / "target"
     monkeypatch.setenv("CARGO_TARGET_DIR", str(base_target))
@@ -694,11 +798,6 @@ def test_run_checks_enforces_dylint_concurrency_cap(
     monkeypatch.setenv("CI", "true")
     monkeypatch.setenv("SOLDR_LINT_PARALLELISM", "6")
     monkeypatch.setenv("SOLDR_LINT_MAX_CROSS_TARGETS", "6")
-    monkeypatch.setattr(
-        runner,
-        "resolve_dylint_concurrency",
-        lambda **_kw: 2,
-    )
 
     checks = tuple(
         runner.RustLintCheck(
@@ -718,7 +817,15 @@ def test_run_checks_enforces_dylint_concurrency_cap(
     active_dylint = 0
     peak_dylint = 0
 
-    def fake_run(cmd: tuple[str, ...], **_kwargs: Any) -> subprocess.CompletedProcess:
+    def fake_run(
+        command: tuple[str, ...],
+        /,
+        *,
+        env: Mapping[str, str],
+        stdout: IO[bytes],
+        stderr: int,
+        check: bool,
+    ) -> subprocess.CompletedProcess[bytes]:
         nonlocal active_dylint, peak_dylint
         with lock:
             active_dylint += 1
@@ -726,10 +833,15 @@ def test_run_checks_enforces_dylint_concurrency_cap(
         time.sleep(0.05)
         with lock:
             active_dylint -= 1
-        return subprocess.CompletedProcess(cmd, 0)
+        return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
-    assert runner._run_checks(checks, host) == 0
+    def fake_dylint(
+        *, workers: int, cpus: int, available_memory_bytes: int | None
+    ) -> int:
+        return 2
+
+    deps = _deps(process_run=fake_run, resolve_dylint_concurrency=fake_dylint)
+    assert runner._run_checks(checks, host, deps) == 0
     assert peak_dylint <= 2
 
 
@@ -738,40 +850,45 @@ def test_run_rust_lint_accepts_base_ref_and_skips_cross_dylint_on_main_push(
 ) -> None:
     """forge-ci/soldr#5798 Item #13: passing --base-ref <HEAD^> lets
     push_rust_lint resolve the real main-push diff and skip cross-target Dylint."""
-    runner = _load_runner(monkeypatch)
     host = "x86_64-unknown-linux-gnu"
     cross = "aarch64-unknown-linux-musl"
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
     monkeypatch.setenv("SOLDR_SIGNED_MAIN_LINT", "true")
     monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", raising=False)
 
-    seen_configs: list[Any] = []
-    seen_checks: list[tuple[Any, ...]] = []
+    seen_configs: list[runner.BaseRefConfig | None] = []
+    seen_checks: list[tuple[runner.RustLintCheck, ...]] = []
 
     def fake_run_captured(argv: list[str]) -> _Captured:
         if argv == ["soldr", "rustc", "-vV"]:
             return _Captured(0, f"host: {host}\n")
         return _Captured(1, f"unexpected: {argv}")
 
-    def fake_changed_paths(_root: Path, *, config: Any = None) -> list[str]:
+    async def fake_changed_paths(
+        _root: Path, *, config: runner.BaseRefConfig | None = None
+    ) -> list[str] | None:
         seen_configs.append(config)
         return ["crates/soldr-cli/src/lib.rs"]
 
-    def fake_run_checks(checks: tuple[Any, ...], _host: str) -> int:
+    def fake_run_checks(
+        checks: tuple[runner.RustLintCheck, ...],
+        _host: str,
+        _deps: runner.RustLintDeps,
+    ) -> int:
         seen_checks.append(checks)
         return 0
 
-    monkeypatch.setattr(runner, "_declared_targets", lambda _p: [host, cross])
     fake_tool_transport(
         monkeypatch, "soldr", lambda plan: (fake_run_captured)(list(plan.argv))
     )
-    monkeypatch.setattr(
-        runner, "changed_paths", AsyncMock(side_effect=fake_changed_paths)
+    deps = _deps(
+        declared_targets=lambda _p: [host, cross],
+        changed_paths=fake_changed_paths,
+        run_checks=fake_run_checks,
     )
-    monkeypatch.setattr(runner, "_run_checks", fake_run_checks)
 
     parent_sha = "d" * 40
-    assert runner.run_rust_lint(["--base-ref", parent_sha]) == 0
+    assert runner.run_rust_lint(["--base-ref", parent_sha], deps) == 0
     assert len(seen_configs) == 1
     assert seen_configs[0] is not None
     assert seen_configs[0].explicit_base == parent_sha
@@ -786,7 +903,6 @@ def test_select_checks_honors_typed_rust_lint_scope_from_ci_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """GEN-043g: push_rust_lint honors SKIP_NO_RUST, HOST_ONLY, FULL_CROSS."""
-    runner = _load_runner(monkeypatch)
     monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", raising=False)
     host = "x86_64-unknown-linux-gnu"
     targets = [host, "x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
@@ -854,7 +970,6 @@ def test_vendored_zccache_dylint_check_triggers_and_self_retires(
     enforcement whenever `_vender/zccache/Cargo.toml` exists and either
     `_vender/zccache/**` or `dylints/soldr_dylints/**` changed (or diff is
     unknown), and self-retires when `_vender/zccache` is unvendored."""
-    runner = _load_runner(monkeypatch)
     host = "x86_64-unknown-linux-gnu"
 
     # Absent manifest -> self-retired (None even when forced).
@@ -893,3 +1008,72 @@ def test_vendored_zccache_dylint_check_triggers_and_self_retires(
         [host], host, tmp_path, ["_vender/zccache/crates/zccache-core/src/lib.rs"]
     )
     assert any(c.target == runner.VENDORED_ZCCACHE_TARGET for c in plan.checks)
+
+
+def test_run_rust_lint_reaches_injected_process_run_through_real_run_checks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Injected deps must reach the real `_run_checks`, not only the fakes.
+
+    Only `process_run` is faked; `run_checks` and `run_one` are the real functions.
+    The command is a name that does not exist, so a missed fake fails loudly and
+    never starts a real Cargo or soldr build.
+    """
+    host = "x86_64-unknown-linux-gnu"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
+    monkeypatch.delenv("SOLDR_CACHE_DIR", raising=False)
+    lint_check = runner.RustLintCheck(
+        runner.LintTool.CLIPPY, host, ("no-such-push-rust-lint-probe", "--check")
+    )
+    ran: list[tuple[str, ...]] = []
+
+    def fake_run_captured(argv: list[str]) -> _Captured:
+        if argv == ["soldr", "rustc", "-vV"]:
+            return _Captured(0, f"host: {host}\n")
+        if argv == ["soldr", "--version"]:
+            return _Captured(0, "soldr 0.9.68\n")
+        return _Captured(1, f"unexpected command: {argv}")
+
+    def fake_process_run(
+        command: tuple[str, ...],
+        /,
+        *,
+        env: Mapping[str, str],
+        stdout: IO[bytes],
+        stderr: int,
+        check: bool,
+    ) -> subprocess.CompletedProcess[bytes]:
+        ran.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    async def no_source_build(_host: str, _target_dir: Path) -> Path:
+        raise AssertionError("no source-built soldr is needed for this diff")
+
+    async def one_crate_changed(
+        _root: Path, *, config: runner.BaseRefConfig | None = None
+    ) -> list[str] | None:
+        return ["crates/soldr-cli/src/lib.rs"]
+
+    def one_check(
+        _targets: list[str],
+        _host: str,
+        _root: Path,
+        _changed: list[str] | None,
+        *,
+        lint_scope: runner.RustLintScope | None = None,
+    ) -> runner.SelectedChecks:
+        return runner.SelectedChecks((lint_check,), None, 0)
+
+    fake_tool_transport(
+        monkeypatch, "soldr", lambda plan: (fake_run_captured)(list(plan.argv))
+    )
+    deps = _deps(
+        source_soldr=no_source_build,
+        changed_paths=one_crate_changed,
+        select_checks=one_check,
+        declared_targets=lambda _p: [host],
+        process_run=fake_process_run,
+    )
+
+    assert runner.run_rust_lint(deps=deps) == 0
+    assert ran == [("no-such-push-rust-lint-probe", "--check")]

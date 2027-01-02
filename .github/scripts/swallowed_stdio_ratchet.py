@@ -319,8 +319,8 @@ def python_hits(source: str) -> list[Hit]:
                 continue
             if not _is_devnull_value(kw.value):
                 continue
-            start = getattr(node, "lineno", kw.lineno)
-            end = getattr(node, "end_lineno", kw.lineno)
+            start = node.lineno
+            end = node.end_lineno if node.end_lineno is not None else kw.lineno
             if _has_marker(lines, start, end):
                 continue
             segment = ast.get_source_segment(source, kw) or f"{kw.arg}=..."

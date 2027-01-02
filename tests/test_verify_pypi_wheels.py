@@ -172,12 +172,10 @@ def _pypi_payload(filenames: list[str]) -> bytes:
 
 
 def test_timeout_is_reported_as_unavailable_not_missing_wheels(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(
-        MODULE, "HTTP", canned_client(TimeoutError("timed out reading pypi.org"))
-    )
-    probe = MODULE.fetch_published("1.2.3")
+    http = canned_client(TimeoutError("timed out reading pypi.org"))
+    probe = MODULE.fetch_published("1.2.3", http=http)
     assert probe.status is MODULE.ProbeStatus.ERROR
     assert probe.error is not None
     assert probe.error.kind is MODULE.ProbeErrorKind.TIMEOUT
@@ -190,7 +188,8 @@ def test_timeout_is_reported_as_unavailable_not_missing_wheels(
             "2",
             "--poll-seconds",
             "0",
-        ]
+        ],
+        http=http,
     )
     assert rc == 1
     stderr = capsys.readouterr().err
@@ -203,26 +202,18 @@ def test_timeout_is_reported_as_unavailable_not_missing_wheels(
 
 
 def test_connection_error_and_wrapped_timeout_are_unavailable(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(
-        MODULE,
-        "HTTP",
-        canned_client(urllib.error.URLError(TimeoutError("connect timed out"))),
-    )
-    wrapped_timeout = MODULE.fetch_published("1.2.3")
+    http = canned_client(urllib.error.URLError(TimeoutError("connect timed out")))
+    wrapped_timeout = MODULE.fetch_published("1.2.3", http=http)
     assert wrapped_timeout.status is MODULE.ProbeStatus.ERROR
     assert wrapped_timeout.error is not None
     assert wrapped_timeout.error.kind is MODULE.ProbeErrorKind.TIMEOUT
 
-    monkeypatch.setattr(
-        MODULE,
-        "HTTP",
-        canned_client(
-            urllib.error.URLError(OSError("temporary failure in name resolution"))
-        ),
+    http = canned_client(
+        urllib.error.URLError(OSError("temporary failure in name resolution"))
     )
-    conn_probe = MODULE.fetch_published("1.2.3")
+    conn_probe = MODULE.fetch_published("1.2.3", http=http)
     assert conn_probe.status is MODULE.ProbeStatus.ERROR
     assert conn_probe.error is not None
     assert conn_probe.error.kind is MODULE.ProbeErrorKind.CONNECTION_ERROR
@@ -235,7 +226,8 @@ def test_connection_error_and_wrapped_timeout_are_unavailable(
             "2",
             "--poll-seconds",
             "0",
-        ]
+        ],
+        http=http,
     )
     assert rc == 1
     stderr = capsys.readouterr().err
@@ -248,10 +240,10 @@ def test_connection_error_and_wrapped_timeout_are_unavailable(
 
 
 def test_http_503_is_reported_as_unavailable_not_missing_wheels(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(http_status=503)))
-    probe = MODULE.fetch_published("1.2.3")
+    http = canned_client(Reply(http_status=503))
+    probe = MODULE.fetch_published("1.2.3", http=http)
     assert probe.status is MODULE.ProbeStatus.ERROR
     assert probe.error is not None
     assert probe.error.kind is MODULE.ProbeErrorKind.HTTP_ERROR
@@ -265,7 +257,8 @@ def test_http_503_is_reported_as_unavailable_not_missing_wheels(
             "2",
             "--poll-seconds",
             "0",
-        ]
+        ],
+        http=http,
     )
     assert rc == 1
     stderr = capsys.readouterr().err
@@ -278,10 +271,10 @@ def test_http_503_is_reported_as_unavailable_not_missing_wheels(
 
 
 def test_http_404_reports_not_found_and_wait_for_indexing(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(http_status=404)))
-    probe = MODULE.fetch_published("1.2.3")
+    http = canned_client(Reply(http_status=404))
+    probe = MODULE.fetch_published("1.2.3", http=http)
     assert probe.status is MODULE.ProbeStatus.ERROR
     assert probe.error is not None
     assert probe.error.kind is MODULE.ProbeErrorKind.NOT_FOUND
@@ -295,7 +288,8 @@ def test_http_404_reports_not_found_and_wait_for_indexing(
             "2",
             "--poll-seconds",
             "0",
-        ]
+        ],
+        http=http,
     )
     assert rc == 1
     stderr = capsys.readouterr().err
@@ -308,12 +302,10 @@ def test_http_404_reports_not_found_and_wait_for_indexing(
 
 
 def test_invalid_json_and_malformed_payload_are_reported_as_unavailable(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(
-        MODULE, "HTTP", canned_client(Reply(b"<html>502 Bad Gateway</html>"))
-    )
-    probe = MODULE.fetch_published("1.2.3")
+    http = canned_client(Reply(b"<html>502 Bad Gateway</html>"))
+    probe = MODULE.fetch_published("1.2.3", http=http)
     assert probe.status is MODULE.ProbeStatus.ERROR
     assert probe.error is not None
     assert probe.error.kind is MODULE.ProbeErrorKind.INVALID_JSON
@@ -326,7 +318,8 @@ def test_invalid_json_and_malformed_payload_are_reported_as_unavailable(
             "2",
             "--poll-seconds",
             "0",
-        ]
+        ],
+        http=http,
     )
     assert rc == 1
     stderr = capsys.readouterr().err
@@ -338,19 +331,19 @@ def test_invalid_json_and_malformed_payload_are_reported_as_unavailable(
     assert "missing:" not in stderr
 
     # Valid JSON syntax, but malformed PyPI payload (non-list urls).
-    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(b'{"urls": "not-a-list"}')))
-    malformed = MODULE.fetch_published("1.2.3")
+    http = canned_client(Reply(b'{"urls": "not-a-list"}'))
+    malformed = MODULE.fetch_published("1.2.3", http=http)
     assert malformed.status is MODULE.ProbeStatus.ERROR
     assert malformed.error is not None
     assert malformed.error.kind is MODULE.ProbeErrorKind.INVALID_PAYLOAD
 
 
 def test_successful_empty_inventory_reports_observed_empty_set_and_guidance(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     expected = MODULE.expected_wheels("v1.2.3")
-    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(_pypi_payload([]))))
-    probe = MODULE.fetch_published("1.2.3")
+    http = canned_client(Reply(_pypi_payload([])))
+    probe = MODULE.fetch_published("1.2.3", http=http)
     assert probe.status is MODULE.ProbeStatus.OBSERVED
     assert probe.filenames == ()
     assert probe.error is None
@@ -363,7 +356,8 @@ def test_successful_empty_inventory_reports_observed_empty_set_and_guidance(
             "2",
             "--poll-seconds",
             "0",
-        ]
+        ],
+        http=http,
     )
     assert rc == 1
     stderr = capsys.readouterr().err
@@ -377,11 +371,11 @@ def test_successful_empty_inventory_reports_observed_empty_set_and_guidance(
 
 
 def test_partial_availability_reports_only_missing_files(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     expected = MODULE.expected_wheels("v1.2.3")
     present = expected[2:]
-    monkeypatch.setattr(MODULE, "HTTP", canned_client(Reply(_pypi_payload(present))))
+    http = canned_client(Reply(_pypi_payload(present)))
     rc = MODULE.main(
         [
             "--version",
@@ -390,7 +384,8 @@ def test_partial_availability_reports_only_missing_files(
             "2",
             "--poll-seconds",
             "0",
-        ]
+        ],
+        http=http,
     )
     assert rc == 1
     stderr = capsys.readouterr().err

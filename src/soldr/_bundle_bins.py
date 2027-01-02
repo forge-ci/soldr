@@ -51,7 +51,16 @@ import zipfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, Optional, Protocol, Sequence, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    NamedTuple,
+    Optional,
+    Protocol,
+    Sequence,
+    cast,
+)
 
 # The native wheel verb extracts `_bundle_bins.py` beside a `soldr/` package
 # directory (`_env.py`, `_env_keys.py`, `_async_process.py`, `_soldr_manifest.py`,
@@ -68,6 +77,12 @@ import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 def _is_soldr_package() -> bool:
     return __package__ == "soldr"
 
+
+if TYPE_CHECKING:
+    # The runtime names below are variables in the standalone-script branch, so
+    # annotations name the classes through these imports.
+    from ._async_process import TerminationReason
+    from ._soldr_client import AsyncSoldrClient
 
 if _is_soldr_package():
     from ._async_process import TerminationReason as _TerminationReason
@@ -425,26 +440,46 @@ def cargo_build_command(
     return list(_SoldrManifest().render(request).argv)
 
 
-def _host_linux_triple() -> Optional[str]:
-    if not sys.platform.startswith("linux"):
+@dataclass(frozen=True)
+class HostPlatform:
+    """The machine a bin is built on: its ``sys.platform`` and machine name."""
+
+    platform: str
+    machine: str
+
+    @classmethod
+    def current(cls) -> "HostPlatform":
+        if not sys.platform.startswith("linux"):
+            return cls(platform=sys.platform, machine="")
+        return cls(platform=sys.platform, machine=os.uname().machine)
+
+
+def _host_linux_triple(host: HostPlatform) -> Optional[str]:
+    if not host.platform.startswith("linux"):
         return None
-    machine = os.uname().machine
-    machine = {"arm64": "aarch64", "amd64": "x86_64"}.get(machine, machine)
+    machine = {"arm64": "aarch64", "amd64": "x86_64"}.get(host.machine, host.machine)
     return f"{machine}-unknown-linux-gnu"
 
 
-def entry_target_args(entry: BundleBin, target_args: Sequence[str]) -> "list[str]":
+def entry_target_args(
+    entry: BundleBin,
+    target_args: Sequence[str],
+    host: "Optional[HostPlatform]" = None,
+) -> "list[str]":
     """The ``--target`` for one bin: the wheel's, retargeted to musl for a
-    ``linux-libc = "musl"`` entry on a Linux wheel."""
+    ``linux-libc = "musl"`` entry on a Linux wheel. ``host`` defaults to the
+    machine running this process."""
     if entry.linux_libc is not LinuxLibc.MUSL:
         return list(target_args)
-    wheel_target = (
-        target_args[1]
-        if len(target_args) == 2 and target_args[0] == "--target"
-        else _host_linux_triple()
-        if not target_args
-        else None
-    )
+    wheel_target: Optional[str]
+    if len(target_args) == 2 and target_args[0] == "--target":
+        wheel_target = target_args[1]
+    elif not target_args:
+        wheel_target = _host_linux_triple(
+            host if host is not None else HostPlatform.current()
+        )
+    else:
+        wheel_target = None
     if wheel_target is None:
         return list(target_args)
     for gnu in ("-linux-gnu", "-linux-musl"):
@@ -542,11 +577,18 @@ class _BundleBinExecResult:
     stdout: str
 
 
+# stringly: edge
+def _failure_detail(spawn_error: "str | None", reason: "TerminationReason") -> str:
+    """The human text for a bin build that the soldr client did not complete."""
+    return spawn_error or str(reason.value)
+
+
 def _execute_bundle_bin(
     entry: BundleBin,
     command: Sequence[str],
     env: "dict[str, str]",
     run: "Optional[Callable[..., Any]]",
+    client: "Optional[AsyncSoldrClient]",
 ) -> _BundleBinExecResult:
     child_env = _env.child_env(env)
     if run is not None:
@@ -564,14 +606,13 @@ def _execute_bundle_bin(
             stdout=str(result.stdout or ""),
         )
 
-    outcome = asyncio.run(
-        _make_soldr_client().run_bundle_bin_argv(command, env=child_env)
-    )
+    soldr_client = client if client is not None else _make_soldr_client()
+    outcome = asyncio.run(soldr_client.run_bundle_bin_argv(command, env=child_env))
     stderr_text = outcome.stderr.decode("utf-8", errors="replace")
     if stderr_text:
         print(stderr_text, end="", file=sys.stderr)
     if outcome.reason is not _TerminationReason.COMPLETED:
-        detail = outcome.spawn_error or str(outcome.reason.value)
+        detail = _failure_detail(outcome.spawn_error, outcome.reason)
         raise BundleBinsError(
             f"`{shlex.join(command)}` failed ({detail}) while building "
             f"bundled bin `{entry.bin}`"
@@ -588,9 +629,11 @@ def build_bundle_bin(
     command: Sequence[str],
     env: "dict[str, str]",
     run: "Optional[Callable[..., Any]]" = None,
+    *,
+    client: "Optional[AsyncSoldrClient]" = None,
 ) -> Path:
     """Run ``command`` and return the built executable for ``entry``."""
-    exec_result = _execute_bundle_bin(entry, command, env, run)
+    exec_result = _execute_bundle_bin(entry, command, env, run, client)
     returncode = exec_result.returncode
     stdout = exec_result.stdout
     # Cargo's rendered diagnostics and progress already go to stderr; relay
@@ -920,8 +963,13 @@ def _parse_stage_args(argv: "Sequence[str]") -> _CliArgs:
     return _parse_cli_args(parser, list(argv))
 
 
-def main(argv: "Optional[Sequence[str]]" = None) -> int:
-    """``soldr wheel``'s entry point (zackees/soldr#3468)."""
+def main(
+    argv: "Optional[Sequence[str]]" = None,
+    *,
+    client: "Optional[AsyncSoldrClient]" = None,
+) -> int:
+    """``soldr wheel``'s entry point (zackees/soldr#3468). ``client`` defaults to
+    the package's async soldr client."""
     args = _parse_stage_args(sys.argv[1:] if argv is None else argv)
     try:
         entries = read_bundle_bins(args.pyproject)
@@ -938,7 +986,7 @@ def main(argv: "Optional[Sequence[str]]" = None) -> int:
                 target_args=target_args,
                 soldr=args.soldr,
             )
-            return build_bundle_bin(entry, command, env)
+            return build_bundle_bin(entry, command, env, client=client)
 
         added = bundle_into_wheel(args.wheel, entries, build)
     except BundleBinsError as error:

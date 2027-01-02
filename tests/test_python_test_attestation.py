@@ -248,7 +248,7 @@ def test_python_tests_unchanged_fast_path_and_fail_closed_checks(
 
 
 def test_push_lint_red_to_green_blocks_on_failing_python_test_and_stamps_on_pass(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """RED -> GREEN: failing python-tests exits non-zero and NEVER stamps; passing
     python-tests stamps `python/all/pytest`."""
@@ -266,6 +266,7 @@ def test_push_lint_red_to_green_blocks_on_failing_python_test_and_stamps_on_pass
 
     class FakeRepo:
         git = FakeGit()
+        root = tmp_path  # no policy file here, so no v3 proof is emitted
 
         def commit(self) -> SimpleNamespace:
             return SimpleNamespace(sha="a" * 40)
@@ -291,7 +292,7 @@ def test_push_lint_red_to_green_blocks_on_failing_python_test_and_stamps_on_pass
         "ci_lint.python_attestation",
         SimpleNamespace(
             python_changed=lambda _cwd, _base, _sha: True,
-            PYTHON_LINT=py_lint_gates,
+            PYTHON_LINT_PYRIGHTER=py_lint_gates,
             PYTHON_UNCHANGED=SimpleNamespace(path="python/all/unchanged"),
         ),
     )

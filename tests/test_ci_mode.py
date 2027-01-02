@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -802,7 +803,7 @@ def test_selector_executes_trusted_base_source_with_read_only_token() -> None:
     assert "pull_request_target:" not in WORKFLOW.read_text()
 
 
-def test_live_lookup_is_bound_to_base_repo_and_requests_fresh_data(monkeypatch) -> None:
+def test_live_lookup_is_bound_to_base_repo_and_requests_fresh_data() -> None:
     event = {
         "pull_request": {
             "base": {"repo": {"full_name": "o/r"}},
@@ -811,10 +812,10 @@ def test_live_lookup_is_bound_to_base_repo_and_requests_fresh_data(monkeypatch) 
     }
     requests = []
     answer = _reply({"permission": "write", "user": {"login": "writer"}})
-    monkeypatch.setattr(MODE, "HTTP", canned_client(answer, sent=requests))
-    monkeypatch.setattr(MODE.time, "time", lambda: 1790874005)
-    assert MODE.lookup_author_permission(event, "o/r", "test-token") == "write"
-    assert MODE.lookup_author_permission(event, "o/r", "test-token") == "write"
+    http = canned_client(answer, sent=requests, now=lambda: 1790874005)
+    lookup = partial(MODE.lookup_author_permission, event, http=http)
+    assert lookup("o/r", "test-token") == "write"
+    assert lookup("o/r", "test-token") == "write"
     assert len(requests) == 2  # reruns never reuse a prior decision
     request, timeout = requests[0].request, requests[0].timeout
     assert (
@@ -823,11 +824,11 @@ def test_live_lookup_is_bound_to_base_repo_and_requests_fresh_data(monkeypatch) 
     )
     assert request.get_header("Cache-control") == "no-cache"
     assert timeout == 20
-    assert MODE.lookup_author_permission(event, "different/repo", "test-token") is None
+    assert lookup("different/repo", "test-token") is None
     assert len(requests) == 2
 
 
-def test_permission_api_failure_is_unknown_and_selects_full(monkeypatch) -> None:
+def test_permission_api_failure_is_unknown_and_selects_full() -> None:
     event = {
         "pull_request": {
             "head": {"sha": SHA},
@@ -837,8 +838,8 @@ def test_permission_api_failure_is_unknown_and_selects_full(monkeypatch) -> None
         }
     }
 
-    monkeypatch.setattr(MODE, "HTTP", canned_client(ConnectionResetError()))
-    permission = MODE.lookup_author_permission(event, "o/r", "test-token")
+    http = canned_client(ConnectionResetError())
+    permission = MODE.lookup_author_permission(event, "o/r", "test-token", http=http)
     assert permission is None
     assert MODE.select_mode(
         "pull_request", event, "", author_permission=permission
@@ -859,9 +860,7 @@ def test_permission_api_failure_is_unknown_and_selects_full(monkeypatch) -> None
         "FastLED/FastLED",
     ],
 )
-def test_one_selector_is_portable_to_every_fleet_identity(
-    repository, monkeypatch
-) -> None:
+def test_one_selector_is_portable_to_every_fleet_identity(repository) -> None:
     event = {
         "pull_request": {
             "head": {"sha": SHA},
@@ -872,9 +871,10 @@ def test_one_selector_is_portable_to_every_fleet_identity(
     }
     requested = []
     answer = _reply({"permission": "read", "user": {"login": "contributor"}})
-    monkeypatch.setattr(MODE, "HTTP", canned_client(answer, sent=requested))
-    monkeypatch.setattr(MODE.time, "time", lambda: 1790874005)
-    permission = MODE.lookup_author_permission(event, repository, "test-token")
+    http = canned_client(answer, sent=requested, now=lambda: 1790874005)
+    permission = MODE.lookup_author_permission(
+        event, repository, "test-token", http=http
+    )
     assert [sent.request.full_url for sent in requested] == [
         f"https://api.github.com/repos/{repository}/collaborators/contributor/permission"
     ]
@@ -957,9 +957,7 @@ def test_invalid_selector_adapter_cannot_override_literal_contract(adapter):
         "closed",
     ],
 )
-def test_current_pr_lookup_binds_fresh_metadata_to_original_scope(
-    monkeypatch, mutation
-):
+def test_current_pr_lookup_binds_fresh_metadata_to_original_scope(mutation):
     original = {"number": 12, "pull_request": {"base": {"repo": {"full_name": "o/r"}}}}
     data = {
         "number": 12,
@@ -980,11 +978,9 @@ def test_current_pr_lookup_binds_fresh_metadata_to_original_scope(
         data["state"] = "closed"
     requests = []
 
-    monkeypatch.setattr(MODE, "HTTP", canned_client(_reply(data), sent=requests))
-    monkeypatch.setattr(
-        MODE.time, "time", lambda: 1790874000 + (61 if mutation == "stale" else 5)
-    )
-    result = MODE.lookup_current_pull_request(original, "o/r", "test-token")
+    now = 1790874000 + (61 if mutation == "stale" else 5)
+    http = canned_client(_reply(data), sent=requests, now=lambda: now)
+    result = MODE.lookup_current_pull_request(original, "o/r", "test-token", http=http)
     assert [sent.request.full_url for sent in requests] == [
         "https://api.github.com/repos/o/r/pulls/12"
     ]

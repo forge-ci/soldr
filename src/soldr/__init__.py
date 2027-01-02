@@ -34,8 +34,9 @@ import sys
 import sysconfig
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from types import FrameType
@@ -78,7 +79,7 @@ class _Hasher(Protocol):
 
 
 class _ConfigSettingsMap(Protocol):
-    def get(self, key: str, default: object = None, /) -> object: ...
+    def get(self, key: str, /) -> object: ...
 
 
 _ConfigSettings = Optional[_ConfigSettingsMap]
@@ -797,6 +798,7 @@ def _pep517_exit_was_termination(returncode: int) -> bool:
     return returncode < 0 or returncode >= 0xC0000000 or returncode == 0xFFFFFFFF
 
 
+# stringly: edge
 def _backend_termination_signals() -> "list[int]":
     """Signals a harness sends before resorting to an uncatchable kill.
 
@@ -804,11 +806,10 @@ def _backend_termination_signals() -> "list[int]":
     Ctrl-Break, which is what a Windows harness typically sends first.
     SIGINT covers a Ctrl-C delivered to us rather than to the child.
     """
-    found: list[int] = []
-    for name in ("SIGTERM", "SIGBREAK", "SIGINT"):
-        number = getattr(signal, name, None)
-        if isinstance(number, int):
-            found.append(number)
+    found: list[int] = [signal.SIGTERM]
+    if sys.platform == "win32":
+        found.append(signal.SIGBREAK)
+    found.append(signal.SIGINT)
     return found
 
 
@@ -894,6 +895,49 @@ def _explain_backend_termination(
                 pass
 
 
+class _EncodingStream(Protocol):
+    """Static shape of a stream that names its text encoding (``None``: none)."""
+
+    @property
+    def encoding(self) -> "str | None": ...
+
+
+class _TerminalStream(Protocol):
+    """Static shape of a stream that can say whether it is a terminal."""
+
+    def isatty(self) -> bool: ...
+
+
+def _declared_encoding(stream: "_EncodingStream | None") -> "str | None":
+    """The stream's encoding; None when it names none, or has no such attribute.
+
+    A wrapper that forwards attributes reaches ``encoding`` through
+    ``__getattr__``, so the attribute is read, not looked up by type.
+    """
+    if stream is None:
+        return None
+    try:
+        return stream.encoding
+    except AttributeError:
+        return None
+
+
+def _stream_is_tty(stream: "_TerminalStream | None") -> bool:
+    """Whether ``stream`` is a terminal.
+
+    ``sys.stdout`` and ``sys.stderr`` are None under pythonw.exe, and a host may
+    replace them with a stream that has no ``isatty``; neither is a terminal.
+    An AttributeError raised inside a real ``isatty()`` still propagates.
+    """
+    if stream is None:
+        return False
+    try:
+        isatty = stream.isatty
+    except AttributeError:
+        return False
+    return isatty()
+
+
 def _write_pep517_text(sink: TextIO, text: str) -> None:
     """Write decoded child text using the parent stream's encoding."""
     if not text:
@@ -901,7 +945,7 @@ def _write_pep517_text(sink: TextIO, text: str) -> None:
     try:
         sink.write(text)
     except UnicodeEncodeError:
-        encoding = getattr(sink, "encoding", None) or "ascii"
+        encoding = _declared_encoding(sink) or "ascii"
         safe = text.encode(encoding, errors="backslashreplace").decode(encoding)
         sink.write(safe)
     sink.flush()
@@ -1220,7 +1264,7 @@ def _run_pep517_streaming(cmd: "list[str]", env: "dict[str, str]") -> None:  # n
     ts_override = env.get(_TIMESTAMP_LINES_ENV_VAR)
 
     def _stamper_for(sink: TextIO) -> "_LineStamper | None":
-        is_tty = bool(getattr(sink, "isatty", lambda: False)())
+        is_tty = _stream_is_tty(sink)
         if not _should_timestamp_pep517(ts_override, is_tty):
             return None
         return _LineStamper(stamp_t0)
@@ -1345,15 +1389,48 @@ def _run_pep517_streaming(cmd: "list[str]", env: "dict[str, str]") -> None:  # n
     _discard_pep517_log(log_path)
 
 
+class _PrepEnv(Protocol):
+    def __call__(
+        self,
+        config_settings: _ConfigSettings = None,
+        *,
+        editable: bool = False,
+    ) -> "dict[str, str]": ...
+
+
+class _RunStreaming(Protocol):
+    def __call__(self, cmd: "list[str]", *, env: "dict[str, str]") -> None: ...
+
+
+@dataclass(frozen=True)
+class _Pep517Steps:
+    """The collaborators `_maturin_pep517` calls; the real functions by default.
+
+    The PEP 517 hooks reach these only through `_maturin_pep517`, so a test
+    passes typed fakes here instead of patching the module.
+    """
+
+    prep_env: _PrepEnv
+    stats_mode: Callable[["dict[str, str]"], "_StatsMode"]
+    run_streaming: _RunStreaming
+
+
 def _maturin_pep517(
     subcommand: str,
     *args: str,
     build_label: "str | None" = None,
     config_settings: _ConfigSettings = None,
     editable: bool = False,
+    steps: "_Pep517Steps | None" = None,
 ) -> None:
-    env = _prep_env(config_settings, editable=editable)
-    mode = _stats_mode(env)
+    if steps is None:
+        steps = _Pep517Steps(
+            prep_env=_prep_env,
+            stats_mode=_stats_mode,
+            run_streaming=_run_pep517_streaming,
+        )
+    env = steps.prep_env(config_settings, editable=editable)
+    mode = steps.stats_mode(env)
     started_at = time.perf_counter()
     session_id = (
         _session_start(env) if build_label and mode is not _StatsMode.OFF else None
@@ -1367,7 +1444,7 @@ def _maturin_pep517(
         # soldr#2742: names a terminated *backend* (uv's bare 0xffffffff).
         with _explain_backend_termination(cmd, env, started_at):
             with _sibling_module("_tty_quiet").quiet_tty_echo():
-                _run_pep517_streaming(cmd, env=_env.child_env(env))
+                steps.run_streaming(cmd, env=_env.child_env(env))
     except subprocess.TimeoutExpired as exc:
         if session_id is not None:
             _session_end_stats(env, session_id)

@@ -29,12 +29,12 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import TextIO, cast
+from typing import Protocol, TextIO, cast
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
@@ -383,8 +383,8 @@ def resolve_wheel(patterns: Sequence[str]) -> Path:
     return wheels[0]
 
 
-def venv_bin(venv: Path) -> Path:
-    return venv / ("Scripts" if _is_windows_host() else "bin")
+def venv_bin(venv: Path, deps: SmokeDeps | None = None) -> Path:
+    return venv / ("Scripts" if _resolve(deps).is_windows() else "bin")
 
 
 def run(
@@ -425,6 +425,73 @@ def same_path(left: Path, right: Path) -> bool:
 def default_broker_spawn_log() -> Path:
     """Locate the detached broker spawn log in the user home directory."""
     return Path.home() / ".soldr" / "broker" / "broker-spawn.log"
+
+
+def _which_on_path(name: str, search_path: str) -> str | None:
+    return shutil.which(name, path=search_path)
+
+
+class RunCommand(Protocol):
+    def __call__(
+        self,
+        args: list[str],
+        *,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+        timeout: int | None = None,
+    ) -> None: ...
+
+
+class ShimsPathResolver(Protocol):
+    def __call__(self, soldr: Path, env: dict[str, str]) -> Path: ...
+
+
+class SoldrStopClient(Protocol):
+    """The two soldr calls that best-effort cleanup makes."""
+
+    async def daemon(
+        self,
+        action: SoldrDaemonAction,
+        *,
+        env: Mapping[str, str] | None = None,
+        stdio_mode: StdioMode = StdioMode.CAPTURE,
+        deadline_secs: float = 60.0,
+    ) -> object: ...
+
+    async def broker(
+        self,
+        action: SoldrBrokerAction,
+        *,
+        env: Mapping[str, str] | None = None,
+        stdio_mode: StdioMode = StdioMode.CAPTURE,
+        deadline_secs: float = 60.0,
+    ) -> object: ...
+
+
+def _make_soldr_client(soldr: Path) -> AsyncSoldrClient:
+    return AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+
+
+@dataclass(frozen=True)
+class SmokeDeps:
+    """What the smoke reads from the host or runs as a subprocess.
+
+    Every field defaults to the real thing, so production callers pass nothing.
+    A test passes a typed fake for the field it needs instead of patching this
+    module's globals.
+    """
+
+    is_windows: Callable[[], bool] = _is_windows_host
+    config_var: Callable[[str], object] = sysconfig.get_config_var
+    run_command: RunCommand = run
+    shims_path: ShimsPathResolver = shims_path
+    find_on_path: Callable[[str, str], str | None] = _which_on_path
+    default_broker_log: Callable[[], Path] = default_broker_spawn_log
+    make_soldr_client: Callable[[Path], SoldrStopClient] = _make_soldr_client
+
+
+def _resolve(deps: SmokeDeps | None) -> SmokeDeps:
+    return SmokeDeps() if deps is None else deps
 
 
 def live_secret_values() -> tuple[str, ...]:
@@ -577,7 +644,7 @@ def _write_rescue_manifest(log_dir: Path, report: RescueReport) -> None:
 
 
 def _collect_rescue_candidates(
-    cache_dir: Path, broker_log: Path | None
+    cache_dir: Path, broker_log: Path | None, deps: SmokeDeps | None = None
 ) -> list[RescueCandidate]:
     candidates: list[RescueCandidate] = []
     for path in soldr_log_paths(cache_dir):
@@ -592,7 +659,9 @@ def _collect_rescue_candidates(
                 relative_dest=Path("cache") / rel,
             )
         )
-    resolved_broker = default_broker_spawn_log() if broker_log is None else broker_log
+    resolved_broker = (
+        _resolve(deps).default_broker_log() if broker_log is None else broker_log
+    )
     try:
         if resolved_broker.is_file():
             candidates.append(
@@ -650,6 +719,7 @@ def rescue_soldr_logs(
     max_file_bytes: int = RESCUE.max_file_bytes,
     max_total_bytes: int = RESCUE.max_total_bytes,
     secrets: Sequence[str] = (),
+    deps: SmokeDeps | None = None,
 ) -> RescueReport:
     """Rescue bounded, redacted daemon/broker logs before temp-dir teardown.
 
@@ -687,7 +757,7 @@ def rescue_soldr_logs(
     skipped: list[SkippedLogFile] = []
     total_bytes = 0
 
-    for candidate in _collect_rescue_candidates(cache_dir, broker_log):
+    for candidate in _collect_rescue_candidates(cache_dir, broker_log, deps):
         if total_bytes >= max_total_bytes:
             skipped.append(
                 SkippedLogFile(
@@ -729,9 +799,11 @@ def rescue_soldr_logs(
     return report
 
 
-def stop_soldr_daemon(soldr: Path, env: dict[str, str]) -> None:
+def stop_soldr_daemon(
+    soldr: Path, env: dict[str, str], deps: SmokeDeps | None = None
+) -> None:
     try:
-        client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+        client = _resolve(deps).make_soldr_client(soldr)
         asyncio.run(
             client.daemon(
                 SoldrDaemonAction.STOP,
@@ -748,9 +820,11 @@ def stop_soldr_daemon(soldr: Path, env: dict[str, str]) -> None:
         )
 
 
-def stop_soldr_broker(soldr: Path, env: dict[str, str]) -> None:
+def stop_soldr_broker(
+    soldr: Path, env: dict[str, str], deps: SmokeDeps | None = None
+) -> None:
     try:
-        client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr)))
+        client = _resolve(deps).make_soldr_client(soldr)
         asyncio.run(
             client.broker(
                 SoldrBrokerAction.STOP,
@@ -975,12 +1049,13 @@ def isolated_cache_env(
     )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, deps: SmokeDeps | None = None) -> int:
+    host = _resolve(deps)
     config = parse_args(argv)
-    if not _is_windows_host():
+    if not host.is_windows():
         raise SystemExit("source-wheel shim smoke is a Windows-only acceptance gate")
 
-    gil_disabled = sysconfig.get_config_var("Py_GIL_DISABLED")
+    gil_disabled = host.config_var("Py_GIL_DISABLED")
     print(f"interpreter: {sys.executable}", flush=True)
     print(f"version: {sys.version}", flush=True)
     print(f"Py_GIL_DISABLED={gil_disabled!r}", flush=True)
@@ -1003,22 +1078,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         cache_dir = tmp / "soldr-cache"
         wheelhouse.mkdir()
 
-        run([sys.executable, "-m", "venv", str(venv)])
-        python = venv_bin(venv) / "python.exe"
-        run([str(python), "-m", "pip", "install", "--upgrade", "pip"])
-        run([str(python), "-m", "pip", "install", "--no-deps", str(wheel)])
+        host.run_command([sys.executable, "-m", "venv", str(venv)])
+        python = venv_bin(venv, host) / "python.exe"
+        host.run_command([str(python), "-m", "pip", "install", "--upgrade", "pip"])
+        host.run_command([str(python), "-m", "pip", "install", "--no-deps", str(wheel)])
 
-        soldr = venv_bin(venv) / "soldr.exe"
+        soldr = venv_bin(venv, host) / "soldr.exe"
         env = _env.child_env(isolated_cache_env(cache_dir))
         rescued = False
         try:
-            path_entry = shims_path(soldr, env)
+            path_entry = host.shims_path(soldr, env)
             cargo_shim = path_entry / "cargo.exe"
             if not cargo_shim.is_file():
                 raise SystemExit(f"soldr shims did not materialize {cargo_shim}")
 
             env["PATH"] = os.pathsep.join(
-                [str(path_entry), str(venv_bin(venv)), env.get("PATH", "")]
+                [str(path_entry), str(venv_bin(venv, host)), env.get("PATH", "")]
             )
             env.pop("CARGO", None)
             # soldr#3123: the wheel under test was just built with
@@ -1030,7 +1105,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             # A caller-provided CARGO_TARGET_DIR always wins in src/soldr/__init__.py.
             env["CARGO_TARGET_DIR"] = str(source.resolve() / "target")
             env["SOLDR_PEP517_PROFILE"] = "ci-release"
-            resolved_cargo = shutil.which("cargo", path=env["PATH"])
+            resolved_cargo = host.find_on_path("cargo", env["PATH"])
             if resolved_cargo is None or not same_path(
                 Path(resolved_cargo), cargo_shim
             ):
@@ -1041,7 +1116,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"cargo resolves to: {resolved_cargo}", flush=True)
             print("CARGO is unset", flush=True)
 
-            run(
+            host.run_command(
                 [
                     str(python),
                     "-m",
@@ -1074,14 +1149,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             OSError,
             SystemExit,
         ) as exc:
-            stop_soldr_daemon(soldr, env)
-            stop_soldr_broker(soldr, env)
+            stop_soldr_daemon(soldr, env, host)
+            stop_soldr_broker(soldr, env, host)
             rescue_report = rescue_soldr_logs(
                 cache_dir,
                 config.log_dir,
                 max_file_bytes=config.max_file_bytes,
                 max_total_bytes=config.max_total_bytes,
                 secrets=secrets,
+                deps=host,
             )
             rescued = True
             primary_info = _primary_error_detail(exc, secrets)
@@ -1098,8 +1174,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             raise
         else:
-            stop_soldr_daemon(soldr, env)
-            stop_soldr_broker(soldr, env)
+            stop_soldr_daemon(soldr, env, host)
+            stop_soldr_broker(soldr, env, host)
             print(f"source-wheel shim smoke built {built[0].name}", flush=True)
         finally:
             if not rescued:
@@ -1109,6 +1185,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     max_file_bytes=config.max_file_bytes,
                     max_total_bytes=config.max_total_bytes,
                     secrets=secrets,
+                    deps=host,
                 )
     return 0
 

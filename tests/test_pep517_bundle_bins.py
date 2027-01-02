@@ -19,12 +19,12 @@ import unittest
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional, Protocol
 from unittest import mock
 
 from conftest import load_script_module
 
-from soldr import _env
+from soldr import _ConfigSettings, _env
 from soldr._env import EnvKey
 
 SRC = Path(__file__).parents[1] / "src" / "soldr"
@@ -358,17 +358,17 @@ class SoldrWheelCliTest(unittest.TestCase):
             )
 
         client = AsyncSoldrClient(transport=fake_transport)
-        with mock.patch.object(self.helper, "_make_soldr_client", return_value=client):
-            code = self.helper.main(
-                [
-                    "stage",
-                    "--wheel",
-                    str(wheel),
-                    "--pyproject",
-                    str(root / "pyproject.toml"),
-                    *argv,
-                ]
-            )
+        code = self.helper.main(
+            [
+                "stage",
+                "--wheel",
+                str(wheel),
+                "--pyproject",
+                str(root / "pyproject.toml"),
+                *argv,
+            ],
+            client=client,
+        )
         return code, calls, wheel
 
     def test_stage_builds_every_bin_with_the_given_soldr_target_and_profile(
@@ -453,17 +453,17 @@ class SoldrWheelCliTest(unittest.TestCase):
 
         client = AsyncSoldrClient(transport=fake_transport)
         stderr = io.StringIO()
-        with mock.patch.object(self.helper, "_make_soldr_client", return_value=client):
-            with contextlib.redirect_stderr(stderr):
-                code = self.helper.main(
-                    [
-                        "stage",
-                        "--wheel",
-                        str(wheel),
-                        "--pyproject",
-                        str(root / "pyproject.toml"),
-                    ]
-                )
+        with contextlib.redirect_stderr(stderr):
+            code = self.helper.main(
+                [
+                    "stage",
+                    "--wheel",
+                    str(wheel),
+                    "--pyproject",
+                    str(root / "pyproject.toml"),
+                ],
+                client=client,
+            )
         self.assertEqual(code, 1)
         self.assertIn("demo-cli", stderr.getvalue())
         self.assertEqual(wheel.read_bytes(), before)
@@ -477,6 +477,15 @@ class BinBuildCall:
     command: list[str]
     rustc_wrapper: str | None
     pyo3_python: str | None
+
+
+class _BuildHook(Protocol):
+    def __call__(
+        self,
+        wheel_directory: str,
+        config_settings: _ConfigSettings = None,
+        metadata_directory: Optional[str] = None,
+    ) -> str: ...
 
 
 class _BackendHarness(unittest.TestCase):
@@ -502,8 +511,11 @@ class _BackendHarness(unittest.TestCase):
         def no_op_build_lease(_environment: Any) -> Any:
             yield
 
+        # The backend finds its project by walking up from the working directory.
+        previous_cwd = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, previous_cwd)
         for patcher in (
-            mock.patch.object(self.backend, "_project_root", return_value=self.root),
             mock.patch.object(self.backend, "_hold_build_lease", no_op_build_lease),
             _env.patch(
                 {
@@ -518,7 +530,9 @@ class _BackendHarness(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _build(self, hook: str, config_settings: Any = None) -> list[BinBuildCall]:
+    def _build(
+        self, hook: _BuildHook, config_settings: _ConfigSettings = None
+    ) -> list[BinBuildCall]:
         calls: list[BinBuildCall] = []
 
         def maturin(subcommand: str, *args: str, **_kwargs: Any) -> None:
@@ -537,7 +551,7 @@ class _BackendHarness(unittest.TestCase):
 
         with mock.patch.object(self.backend, "_maturin_pep517", maturin):
             with mock.patch.object(self.helper, "build_bundle_bin", build_bin):
-                result = getattr(self.backend, hook)(str(self.out), config_settings)
+                result = hook(str(self.out), config_settings)
         self.assertEqual(result, WHEEL_NAME)
         return calls
 
@@ -546,7 +560,9 @@ class BackendIntegrationTest(_BackendHarness):
     """The native maturin hooks build and stage configured bins."""
 
     def test_wheel_bundles_each_bin_with_maturins_profile_and_interpreter(self) -> None:
-        calls = self._build("build_wheel", {"--target": "x86_64-unknown-linux-gnu"})
+        calls = self._build(
+            self.backend.build_wheel, {"--target": "x86_64-unknown-linux-gnu"}
+        )
         self.assertEqual([call.entry.bin for call in calls], ["demo-cli", "helper"])
         command = calls[0].command
         self.assertEqual(command[:4], ["soldr", "build", "--bin", "demo-cli"])
@@ -571,10 +587,10 @@ class BackendIntegrationTest(_BackendHarness):
         self,
     ) -> None:
         _env.set_value(EnvKey.SOLDR_PEP517_PROFILE, "none")
-        wheel_call = self._build("build_wheel")[0]
+        wheel_call = self._build(self.backend.build_wheel)[0]
         self.assertEqual(wheel_call.command[-1], "--release")
         self.assertEqual(wheel_call.pyo3_python, sys.executable)
-        editable_command = self._build("build_editable")[0].command
+        editable_command = self._build(self.backend.build_editable)[0].command
         self.assertNotIn("--release", editable_command)
         self.assertNotIn("--profile", editable_command)
 
@@ -586,9 +602,13 @@ class BackendIntegrationTest(_BackendHarness):
             ),
             encoding="utf-8",
         )
-        command = self._build("build_wheel", {"profile": "release"})[0].command
+        command = self._build(self.backend.build_wheel, {"profile": "release"})[
+            0
+        ].command
         manifest = command[command.index("--manifest-path") + 1]
-        self.assertEqual(Path(manifest), self.root / "crates" / "demo" / "Cargo.toml")
+        self.assertEqual(
+            Path(manifest), self.root.resolve() / "crates" / "demo" / "Cargo.toml"
+        )
         self.assertEqual(command[-2:], ["--profile", "release"])
 
     def test_build_sdist_patches_the_trimmed_workspace(self) -> None:
@@ -649,21 +669,23 @@ class BackendIntegrationTest(_BackendHarness):
     def test_delegate_backend_and_bundle_bins_are_mutually_exclusive(self) -> None:
         delegate: Any = types.ModuleType("pep517_bundle_delegate")
         delegate.build_wheel = lambda *_args, **_kwargs: WHEEL_NAME
+        (self.root / "pyproject.toml").write_text(
+            PYPROJECT.replace(
+                "[tool.soldr.pep517]\n",
+                '[tool.soldr.pep517]\ndelegate-backend = "pep517_bundle_delegate"\n',
+            ),
+            encoding="utf-8",
+        )
         with mock.patch.dict(sys.modules, {"pep517_bundle_delegate": delegate}):
-            with mock.patch.object(
-                self.backend,
-                "_project_soldr_options",
-                return_value={"delegate-backend": "pep517_bundle_delegate"},
-            ):
-                with self.assertRaises(RuntimeError) as raised:
-                    self.backend.build_wheel(str(self.out))
+            with self.assertRaises(RuntimeError) as raised:
+                self.backend.build_wheel(str(self.out))
         self.assertIn("bundle-bins", str(raised.exception))
 
     def test_projects_without_bundle_bins_are_untouched(self) -> None:
         (self.root / "pyproject.toml").write_text(
             "[project]\nname = 'demo'\n", encoding="utf-8"
         )
-        self.assertEqual(self._build("build_wheel"), [])
+        self.assertEqual(self._build(self.backend.build_wheel), [])
         with zipfile.ZipFile(self.out / WHEEL_NAME) as archive:
             self.assertFalse(any(".data/" in name for name in archive.namelist()))
 
@@ -879,19 +901,12 @@ class MuslBundleBinTest(unittest.TestCase):
             ["--target", "x86_64-unknown-linux-gnu"],
         )
         self.assertEqual(retarget(plain, []), [])
-        with (
-            mock.patch.object(self.helper.sys, "platform", "linux"),
-            mock.patch.object(
-                self.helper.os,
-                "uname",
-                return_value=os.uname_result(("Linux", "h", "6", "#1", "x86_64")),
-            ),
-        ):
-            self.assertEqual(
-                retarget(musl, []), ["--target", "x86_64-unknown-linux-musl"]
-            )
-        with mock.patch.object(self.helper.sys, "platform", "darwin"):
-            self.assertEqual(retarget(musl, []), [])
+        linux_host = self.helper.HostPlatform(platform="linux", machine="x86_64")
+        self.assertEqual(
+            retarget(musl, [], linux_host), ["--target", "x86_64-unknown-linux-musl"]
+        )
+        darwin_host = self.helper.HostPlatform(platform="darwin", machine="arm64")
+        self.assertEqual(retarget(musl, [], darwin_host), [])
         command = self.helper.cargo_build_command(
             musl,
             manifest_path=None,
@@ -1009,7 +1024,7 @@ class MuslBackendTest(_BackendHarness):
                 return_value=os.uname_result(("Linux", "h", "6", "#1", "x86_64")),
             ),
         ):
-            calls = self._build("build_wheel")
+            calls = self._build(self.backend.build_wheel)
         musl, helper = calls[0], calls[1]
         self.assertEqual(musl.command[-2:], ["--target", "x86_64-unknown-linux-musl"])
         self.assertIn("--features", musl.command)

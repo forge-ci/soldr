@@ -520,9 +520,11 @@ def _fetch_http_page(
     path: str,
     headers: HttpHeaders,
     secrets: Sequence[str],
+    *,
+    http: HttpClient = HTTP,
 ) -> _HttpJsonPage:
     try:
-        response = HTTP.fetch(HttpRequest(url, headers=headers), policy=API_POLICY)
+        response = http.fetch(HttpRequest(url, headers=headers), policy=API_POLICY)
         return parse_http_json_page(
             response.body.decode("utf-8"), _next_link_url(response.headers)
         )
@@ -536,7 +538,7 @@ def _fetch_http_page(
         raise _classify_fetch_error(path, error, secrets) from error
 
 
-def http_fetch(token: str) -> Fetch:
+def http_fetch(token: str, *, http: HttpClient = HTTP) -> Fetch:
     """Create a read-only GitHub REST API fetcher with typed error mapping."""
     secrets = (token,) if token else ()
     headers = HttpHeaders({"Accept": "application/vnd.github+json"})
@@ -549,7 +551,7 @@ def http_fetch(token: str) -> Fetch:
         pages = 0
         while next_url is not None and pages < _MAX_PAGINATED_PAGES:
             pages += 1
-            page = _fetch_http_page(next_url, path, headers, secrets)
+            page = _fetch_http_page(next_url, path, headers, secrets, http=http)
             if isinstance(page.payload, list):
                 page_list = cast(list[object], page.payload)
                 if aggregated is None:

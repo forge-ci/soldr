@@ -45,7 +45,7 @@ import dataclasses
 import json
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -461,32 +461,25 @@ class TargetScopePlan:
     selector_domains: tuple[str, ...] = ()
 
 
-def normalize_target_scope(raw: object) -> TargetScopePlan:
+def normalize_target_scope(raw: TargetScopeLike | None) -> TargetScopePlan:
     """Normalize `None`, `TargetScopePlan`, or `ci_path_policy.TargetScope` safely."""
     if raw is None:
         return TargetScopePlan()
     if isinstance(raw, TargetScopePlan):
         return raw
-    raw_domains: object = getattr(raw, "selector_domains", ())
-    domains: tuple[str, ...]
-    if isinstance(raw_domains, (tuple, list)):
-        domains = tuple(
-            item.strip()
-            for item in cast(Sequence[object], raw_domains)
-            if isinstance(item, str) and item.strip()
-        )
-    else:
-        domains = ()
+    # `ci_path_policy` always builds selector_domains as a tuple of str
+    # (`_serialize_domains`), so the typed field needs no runtime shape check.
+    domains = tuple(item.strip() for item in raw.selector_domains if item.strip())
     return TargetScopePlan(
-        linux_gnu=bool(getattr(raw, "linux_gnu", False)),
-        linux_musl=bool(getattr(raw, "linux_musl", False)),
-        windows_msvc=bool(getattr(raw, "windows_msvc", False)),
-        windows_gnu=bool(getattr(raw, "windows_gnu", False)),
-        macos=bool(getattr(raw, "macos", False)),
-        packaging_wheels=bool(getattr(raw, "packaging_wheels", False)),
-        pep517=bool(getattr(raw, "pep517", False)),
-        smoke_gates=bool(getattr(raw, "smoke_gates", False)),
-        cross_shared=bool(getattr(raw, "cross_shared", False)),
+        linux_gnu=bool(raw.linux_gnu),
+        linux_musl=bool(raw.linux_musl),
+        windows_msvc=bool(raw.windows_msvc),
+        windows_gnu=bool(raw.windows_gnu),
+        macos=bool(raw.macos),
+        packaging_wheels=bool(raw.packaging_wheels),
+        pep517=bool(raw.pep517),
+        smoke_gates=bool(raw.smoke_gates),
+        cross_shared=bool(raw.cross_shared),
         selector_domains=domains,
     )
 
@@ -1630,8 +1623,37 @@ def _event_action_and_label(event_text: str) -> EventMeta:
     )
 
 
+PathsForEvent: TypeAlias = Callable[[str, str], Awaitable[list[str] | None]]
+
+
+class PathsForPush(Protocol):
+    """Signature of `ci_path_policy.changed_paths_for_push`."""
+
+    async def __call__(
+        self, event_text: str, *, diff_base_sha: str = ""
+    ) -> list[str] | None: ...
+
+
+SelectPaths: TypeAlias = Callable[[str, list[str] | None], PathSelection]
+ClassifyTargetScope: TypeAlias = Callable[[list[str]], TargetScopeLike]
+
+
+@dataclass(frozen=True)
+class CiPlanDeps:
+    """External lookups `main` consults. Tests pass typed fakes instead of patching names."""
+
+    event_paths: PathsForEvent = changed_paths_for_event
+    push_paths: PathsForPush = changed_paths_for_push
+    select: SelectPaths = select_paths
+    # `None` models an absent classifier (no target-scope narrowing).
+    classify_scope: ClassifyTargetScope | None = ci_path_policy.classify_target_scope
+
+
+DEFAULT_CI_PLAN_DEPS = CiPlanDeps()
+
+
 def _detect_path_selection(
-    event_name: str, changed_paths: list[str] | None
+    event_name: str, changed_paths: list[str] | None, deps: CiPlanDeps
 ) -> PathSelection:
     if parse_ci_event(event_name) not in (
         CiEventKind.PULL_REQUEST,
@@ -1644,16 +1666,16 @@ def _detect_path_selection(
             ui_changed=True,
             cache_invalidation_expected=False,
         )
-    return select_paths(event_name, changed_paths)
+    return deps.select(event_name, changed_paths)
 
 
 def _detect_target_scope(
-    event_name: str, changed_paths: list[str] | None
+    event_name: str, changed_paths: list[str] | None, deps: CiPlanDeps
 ) -> TargetScopePlan:
     if parse_ci_event(event_name) is not CiEventKind.PULL_REQUEST or not changed_paths:
         return TargetScopePlan()
-    classifier: object = getattr(ci_path_policy, "classify_target_scope", None)
-    if not callable(classifier):
+    classifier = deps.classify_scope
+    if classifier is None:
         return TargetScopePlan()
     return normalize_target_scope(classifier(changed_paths))
 
@@ -1681,6 +1703,7 @@ async def _resolve_ci_plan_paths(
     event_kind: CiEventKind,
     explicit_diff_base_sha: str,
     need_paths: bool,
+    deps: CiPlanDeps,
 ) -> _ResolvedCiPlanPaths:
     diff_base_sha = explicit_diff_base_sha or await resolve_diff_base_sha(
         event_name, event_text
@@ -1688,11 +1711,9 @@ async def _resolve_ci_plan_paths(
     changed: list[str] | None = None
     if need_paths:
         if event_kind in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP):
-            changed = await changed_paths_for_event(event_name, event_text)
+            changed = await deps.event_paths(event_name, event_text)
         elif event_kind is CiEventKind.PUSH:
-            changed = await changed_paths_for_push(
-                event_text, diff_base_sha=diff_base_sha
-            )
+            changed = await deps.push_paths(event_text, diff_base_sha=diff_base_sha)
     return _ResolvedCiPlanPaths(diff_base_sha=diff_base_sha, changed=changed)
 
 
@@ -1710,7 +1731,9 @@ class PlanInvocation:
     output: Path | None
 
 
-def parse_cli(argv: list[str] | None) -> GateInvocation | PlanInvocation:
+def parse_cli(
+    argv: list[str] | None, deps: CiPlanDeps = DEFAULT_CI_PLAN_DEPS
+) -> GateInvocation | PlanInvocation:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gate", default="", choices=("", "build-linux-x64"))
     parser.add_argument("--mode", default="")
@@ -1783,14 +1806,15 @@ def parse_cli(argv: list[str] | None) -> GateInvocation | PlanInvocation:
             event_kind,
             args.diff_base_sha.strip(),
             need_paths,
+            deps,
         )
     )
     diff_base_sha = resolved_paths.diff_base_sha
     changed = resolved_paths.changed
     detected: PathSelection | None = None
     if need_selection:
-        detected = _detect_path_selection(event_name, changed)
-    target_scope = _detect_target_scope(event_name, changed)
+        detected = _detect_path_selection(event_name, changed, deps)
+    target_scope = _detect_target_scope(event_name, changed, deps)
     meta = _event_action_and_label(event_text)
     docs_only = (
         parse_bool(args.docs_only)
@@ -1870,8 +1894,8 @@ def parse_cli(argv: list[str] | None) -> GateInvocation | PlanInvocation:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
-    request = parse_cli(argv)
+def main(argv: list[str] | None = None, deps: CiPlanDeps = DEFAULT_CI_PLAN_DEPS) -> int:
+    request = parse_cli(argv, deps)
     if isinstance(request, GateInvocation):
         if request.target is GateTarget.BUILD_LINUX_X64:
             entries = evaluate_build_linux_gate(

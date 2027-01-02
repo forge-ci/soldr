@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from email.message import Message
 from enum import Enum
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import Protocol, TypeVar, cast
 from urllib.parse import urlsplit
 
 ATTEMPTS = 3
@@ -101,7 +101,31 @@ class NetworkError(urllib.error.URLError):
         self.cause = cause
 
 
-def read(url: str, attempt_once: Callable[[], T], *, window_secs: float) -> T:
+class UrlOpen(Protocol):
+    def __call__(
+        self, url: str | urllib.request.Request, /, *, timeout: float
+    ) -> http.client.HTTPResponse: ...
+
+
+@dataclass(frozen=True)
+class Network:
+    """What a read depends on. Tests pass their own."""
+
+    urlopen: UrlOpen = urllib.request.urlopen
+    sleep: Callable[[float], None] = time.sleep
+    monotonic: Callable[[], float] = time.monotonic
+
+
+NETWORK = Network()
+
+
+def read(
+    url: str,
+    attempt_once: Callable[[], T],
+    *,
+    window_secs: float,
+    network: Network = NETWORK,
+) -> T:
     """Run a read again after a network failure.
 
     A new attempt starts only within `window_secs`, the timeout of one attempt.
@@ -109,7 +133,7 @@ def read(url: str, attempt_once: Callable[[], T], *, window_secs: float) -> T:
     keeps moving is never cut short.
     """
     parsed = urlsplit(url)
-    started = time.monotonic()
+    started = network.monotonic()
     attempt = 1
     while True:
         try:
@@ -128,7 +152,7 @@ def read(url: str, attempt_once: Callable[[], T], *, window_secs: float) -> T:
             again = (
                 is_repeatable(error)
                 and attempt < ATTEMPTS
-                and time.monotonic() - started + delay < window_secs
+                and network.monotonic() - started + delay < window_secs
             )
             print(
                 f"setup-soldr: network: {summary}; "
@@ -137,7 +161,7 @@ def read(url: str, attempt_once: Callable[[], T], *, window_secs: float) -> T:
             )
             if not again:
                 raise NetworkError(summary, error) from error
-        time.sleep(delay)
+        network.sleep(delay)
         attempt += 1
 
 
@@ -152,22 +176,26 @@ def parse_json_body(raw: bytes) -> JsonBody:
     return JsonBody(cast(object, json.loads(raw)))
 
 
-def fetch(request: urllib.request.Request, *, timeout: float) -> bytes:
+def fetch(
+    request: urllib.request.Request, *, timeout: float, network: Network = NETWORK
+) -> bytes:
     """GET a small body."""
 
     def attempt_once() -> bytes:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with network.urlopen(request, timeout=timeout) as response:
             return bytes(response.read())
 
-    return read(request.full_url, attempt_once, window_secs=timeout)
+    return read(request.full_url, attempt_once, window_secs=timeout, network=network)
 
 
-def download(url: str, destination: Path, *, timeout: float) -> None:
+def download(
+    url: str, destination: Path, *, timeout: float, network: Network = NETWORK
+) -> None:
     """GET a file. A body shorter than the server declared is a failure."""
 
     def attempt_once() -> None:
         with (
-            urllib.request.urlopen(url, timeout=timeout) as response,
+            network.urlopen(url, timeout=timeout) as response,
             destination.open("wb") as handle,
         ):
             shutil.copyfileobj(response, handle)
@@ -176,4 +204,4 @@ def download(url: str, destination: Path, *, timeout: float) -> None:
             if declared.isdigit() and handle.tell() < int(declared):
                 raise http.client.IncompleteRead(b"", int(declared) - handle.tell())
 
-    read(url, attempt_once, window_secs=timeout)
+    read(url, attempt_once, window_secs=timeout, network=network)

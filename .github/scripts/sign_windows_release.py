@@ -254,25 +254,27 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def fetch_jsign(dest_dir: Path) -> Path:
+def fetch_jsign(
+    dest_dir: Path, *, expected_sha256: str = JSIGN_SHA256, http: HttpClient = HTTP
+) -> Path:
     """Download the pinned jsign jar once and verify its SHA-256."""
     jar = dest_dir / f"jsign-{JSIGN_VERSION}.jar"
-    if jar.is_file() and sha256_file(jar) == JSIGN_SHA256:
+    if jar.is_file() and sha256_file(jar) == expected_sha256:
         return jar
     dest_dir.mkdir(parents=True, exist_ok=True)
     try:
-        content = HTTP.fetch(JSIGN_URL, policy=JSIGN_POLICY).body
+        content = http.fetch(JSIGN_URL, policy=JSIGN_POLICY).body
     except NetworkFailure as exc:
         raise SigningError(f"cannot download jsign {JSIGN_VERSION}: {exc}") from exc
     actual = hashlib.sha256(content).hexdigest()
-    if actual != JSIGN_SHA256:
+    if actual != expected_sha256:
         raise SigningError(
-            f"jsign {JSIGN_VERSION} sha256 mismatch: got {actual}, pinned {JSIGN_SHA256}"
+            f"jsign {JSIGN_VERSION} sha256 mismatch: got {actual}, pinned {expected_sha256}"
         )
     partial = jar.with_suffix(".partial")
     partial.write_bytes(content)
     partial.replace(jar)
-    print(f"jsign {JSIGN_VERSION}: sha256 verified ({JSIGN_SHA256})")
+    print(f"jsign {JSIGN_VERSION}: sha256 verified ({expected_sha256})")
     return jar
 
 

@@ -268,8 +268,8 @@ class _Scanner(ast.NodeVisitor):
         self.found: list[Finding] = []
         self._edge_depth = 0
 
-    def _add(self, node: ast.AST, rule: str) -> None:
-        line = int(getattr(node, "lineno", 0))
+    def _add(self, node: ast.stmt | ast.expr | ast.pattern, rule: str) -> None:
+        line = node.lineno
         text = self.lines[line - 1] if 0 < line <= len(self.lines) else ""
         if OK_MARKER_RE.search(text):
             self.found.append(Finding(line, "OK"))

@@ -292,7 +292,9 @@ HTTP = HttpClient()
 NO_ANSWER_STATUS = 0
 
 
-def github_api_fetch(url: str, token: str, *, timeout: float = 20.0) -> ApiResponse:
+def github_api_fetch(
+    url: str, token: str, *, timeout: float = 20.0, http: HttpClient = HTTP
+) -> ApiResponse:
     """GET from the GitHub REST API.
 
     `NO_ANSWER_STATUS` means the server gave no usable answer. Callers accept
@@ -309,7 +311,7 @@ def github_api_fetch(url: str, token: str, *, timeout: float = 20.0) -> ApiRespo
         headers["Authorization"] = f"Bearer {token}"
     request = HttpRequest(url, headers=headers)
     try:
-        response = HTTP.fetch(request, policy=RetryPolicy.within(timeout))
+        response = http.fetch(request, policy=RetryPolicy.within(timeout))
         return ApiResponse(response.http_status, parse_json_body(response.body).value)
     except NetworkFailure as failure:
         if failure.http_status is None:

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 from conftest import load_script_module
@@ -59,17 +59,11 @@ def test_queue_52683754791_decisions(
         "FORGE_PR_IS_FORK": "false",
     }.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr(
-        PLAN,
-        "changed_paths_for_event",
-        AsyncMock(
-            return_value=[
-                ".github/workflows/ci.yml",
-                "Cargo.lock",
-                "tests/test_ci_plan.py",
-            ]
-        ),
-    )
+
+    async def event_paths(_event_name: str, _event_text: str) -> list[str]:
+        return [".github/workflows/ci.yml", "Cargo.lock", "tests/test_ci_plan.py"]
+
+    deps = dataclasses.replace(PLAN.DEFAULT_CI_PLAN_DEPS, event_paths=event_paths)
     assert (
         PLAN.main(
             [
@@ -83,7 +77,8 @@ def test_queue_52683754791_decisions(
                 str(writer_proof).lower(),
                 "--tests-verified",
                 str(tests_proof).lower(),
-            ]
+            ],
+            deps,
         )
         == 0
     )

@@ -13,11 +13,11 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, NamedTuple, cast
+from typing import Any, NamedTuple, Protocol, cast
 
 _ROOT = Path(__file__).resolve().parents[1]
 for _p in (_ROOT / "src", _ROOT / "ci"):
@@ -28,6 +28,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncGitError,
     AsyncProoftClient,
     AsyncProoftError,
+    ProoftCommandResult,
     ProoftCommitSha,
     ProoftGateName,
     ProoftLaneCommand,
@@ -207,38 +208,94 @@ def prune_stale_attestation_trailers(
     return PrunedTrailersResult(message="\n".join(kept).rstrip() + "\n", pruned=pruned)
 
 
-def _prune_stale_trailers_on_head(repo: Any, policy: Any) -> int:
+class _CommitRecord(Protocol):
+    """The prooft `Commit` fields the trailer prune reads."""
+
+    @property
+    def sha(self) -> str: ...
+
+    @property
+    def tree(self) -> str: ...
+
+    @property
+    def parents(self) -> tuple[str, ...]: ...
+
+    @property
+    def message(self) -> str: ...
+
+
+class _AmendGit(Protocol):
+    def amend_message(self, message: str) -> str: ...
+
+
+class _PruneRepo(Protocol):
+    """The prooft `Repo` members the trailer prune uses."""
+
+    @property
+    def git(self) -> _AmendGit: ...
+
+    def commit(self, rev: str = "HEAD") -> _CommitRecord: ...
+
+    def emit(self, rev: str = "HEAD") -> object: ...
+
+
+class _PrunePolicy(Protocol):
+    @property
+    def gates(self) -> Collection[str]:
+        """The declared gate paths, the keys of `Policy.gates`."""
+        ...
+
+
+class GatePathLike(Protocol):
+    @property
+    def path(self) -> str: ...
+
+
+class PythonAttestationRule(Protocol):
+    """The members of the pinned `ci_lint.python_attestation` rule the push lanes read."""
+
+    @property
+    def PYTHON_LINT_PYRIGHTER(self) -> tuple[GatePathLike, ...]: ...
+
+    @property
+    def PYTHON_UNCHANGED(self) -> GatePathLike: ...
+
+    def python_changed(self, repo: Path, base: str, head: str, /) -> bool: ...
+
+
+@dataclass(frozen=True)
+class _LoadedPythonRule:
+    PYTHON_LINT_PYRIGHTER: tuple[GatePathLike, ...]
+    PYTHON_UNCHANGED: GatePathLike
+    python_changed: Callable[[Path, str, str], bool]
+
+
+def load_python_attestation_rule() -> PythonAttestationRule:
+    """Load the pinned `ci_lint.python_attestation` rule module.
+
+    The module arrives as a runtime import, so its members are read once here into a
+    typed object. A member that is missing fails here, and is never skipped.
+    """
+    rule = importlib.import_module("ci_lint.python_attestation")
+    return _LoadedPythonRule(
+        PYTHON_LINT_PYRIGHTER=rule.PYTHON_LINT_PYRIGHTER,
+        PYTHON_UNCHANGED=rule.PYTHON_UNCHANGED,
+        python_changed=rule.python_changed,
+    )
+
+
+def _prune_stale_trailers_on_head(repo: _PruneRepo, policy: _PrunePolicy) -> int:
     head = repo.commit()
-    message = getattr(head, "message", None)
-    tree = getattr(head, "tree", None)
-    parents = getattr(head, "parents", None)
-    amend_message = getattr(getattr(repo, "git", None), "amend_message", None)
-    if (
-        not isinstance(message, str)
-        or not isinstance(tree, str)
-        or not isinstance(parents, (list, tuple))
-        or not callable(amend_message)
-    ):
-        return 0
-    parent_shas = tuple(
-        item for item in cast(Sequence[object], parents) if isinstance(item, str)
-    )
     valid = emitted_gates(repo.emit(head.sha))
-    raw_gates: object = getattr(policy, "gates", None)
-    declared = (
-        {k for k in cast(Mapping[object, object], raw_gates) if isinstance(k, str)}
-        if isinstance(raw_gates, Mapping)
-        else None
-    )
     result = prune_stale_attestation_trailers(
-        message,
-        tree=tree,
-        parents=parent_shas,
+        head.message,
+        tree=head.tree,
+        parents=head.parents,
         valid_gates=valid,
-        declared_gates=declared,
+        declared_gates=set(policy.gates),
     )
     if result.pruned > 0:
-        amend_message(result.message)
+        repo.git.amend_message(result.message)
         print(
             f"prooft: pruned {result.pruned} stale Ci-Attestation trailer(s) "
             "from amended commit",
@@ -414,14 +471,13 @@ def _safe_diagnostic_command(sha: str) -> str:
     return f"prooft verify {sha}"
 
 
-def diagnose_emit_failure(sha: str, emitted: Any) -> EmitFailureDiagnostic:
+def diagnose_emit_failure(
+    sha: str, emitted: ProoftCommandResult
+) -> EmitFailureDiagnostic:
     """Preserve bounded sanitized stderr/stdout or empty-stream details (soldr#5453)."""
-    raw_stderr = str(getattr(emitted, "stderr", "") or "").strip()
-    raw_stdout = str(getattr(emitted, "stdout", "") or "").strip()
-    raw_rc = getattr(emitted, "returncode", None)
-    returncode = (
-        raw_rc if isinstance(raw_rc, int) and not isinstance(raw_rc, bool) else None
-    )
+    raw_stderr = emitted.stderr.strip()
+    raw_stdout = emitted.stdout.strip()
+    returncode = emitted.returncode
     command = _safe_diagnostic_command(sha)
     if raw_stderr:
         cause = sanitize_emit_output(raw_stderr)
@@ -441,7 +497,7 @@ def diagnose_emit_failure(sha: str, emitted: Any) -> EmitFailureDiagnostic:
             cause=f"stdout: {cause}",
             command=command,
         )
-    exit_part = f"exit {returncode}, " if returncode is not None else ""
+    exit_part = f"exit {returncode}, "
     return EmitFailureDiagnostic(
         sha=sha,
         source=EmitFailureSource.EMPTY,
@@ -705,7 +761,7 @@ async def _main_async(argv: list[str]) -> int:
     prooft = importlib.import_module("prooft")
     repo_api = importlib.import_module("prooft.repo")
     runner = importlib.import_module("prooft.runner")
-    python = importlib.import_module("ci_lint.python_attestation")
+    python = load_python_attestation_rule()
     parser = argparse.ArgumentParser(prog="./push", allow_abbrev=False)
     parser.add_argument(
         "--prove-only", action="store_true", help="attest without pushing"
@@ -737,9 +793,7 @@ async def _main_async(argv: list[str]) -> int:
     fetch_secs = time.monotonic() - started_fetch
     python_changed = bool(python.python_changed(repo.root, base, before.sha))
     python_gates = (
-        getattr(python, "PYTHON_LINT_PYRIGHTER", python.PYTHON_LINT)
-        if python_changed
-        else (python.PYTHON_UNCHANGED,)
+        python.PYTHON_LINT_PYRIGHTER if python_changed else (python.PYTHON_UNCHANGED,)
     )
     rust_unchanged = await can_use_rust_unchanged(
         repo.root, base, before.sha, check_clean=True

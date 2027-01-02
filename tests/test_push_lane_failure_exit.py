@@ -6,8 +6,10 @@ non-strict read-back that only warned, then pushed and exited 0.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,6 +18,86 @@ import pytest
 from conftest import fake_tool_transport, load_script_module
 
 SHA = "a" * 40
+TREE = "t" * 40
+PARENT = "3" * 40
+STALE_TREE = "2" * 40
+RUST_GATE = "rust/x86_64-unknown-linux-gnu/dylint"
+CLEAN_MESSAGE = "fix(push): clean commit\n\nSigned-off-by: Dev <dev@example.com>\n"
+
+
+@dataclass(frozen=True)
+class _Gate:
+    path: str
+    lane: str
+
+
+@dataclass(frozen=True)
+class _Policy:
+    gates: dict[str, _Gate]
+
+    def lane_gates(self, lane: str) -> list[_Gate]:
+        return [gate for gate in self.gates.values() if gate.lane == lane]
+
+
+@dataclass(frozen=True)
+class _Commit:
+    sha: str
+    tree: str
+    parents: tuple[str, ...]
+    message: str
+
+
+@dataclass
+class _Git:
+    """`amend_message` is only allowed in tests that expect a trailer prune."""
+
+    allow_amend: bool
+    amended: list[str] = field(default_factory=list)
+
+    def is_clean(self) -> bool:
+        return True
+
+    def branch(self) -> str:
+        return "topic"
+
+    def amend_message(self, message: str) -> str:
+        if not self.allow_amend:
+            raise AssertionError(
+                "amend_message must not run: there is no stale trailer"
+            )
+        self.amended.append(message)
+        return "c" * 40
+
+
+@dataclass(frozen=True)
+class _PythonRule:
+    PYTHON_LINT_PYRIGHTER: tuple[_Gate, ...] = ()
+    PYTHON_UNCHANGED: _Gate = _Gate("python/all/unchanged", "python")
+
+    def python_changed(self, _repo: Path, _base: str, _head: str, /) -> bool:
+        return False
+
+
+class _Bundle(dict[str, object]):
+    """The JSON document that `prooft emit` prints."""
+
+
+@dataclass
+class _Repo:
+    root: Path
+    git: _Git
+    policy_value: _Policy
+    head: _Commit
+    bundle: _Bundle
+
+    def policy(self) -> _Policy:
+        return self.policy_value
+
+    def commit(self) -> _Commit:
+        return self.head
+
+    def emit(self, _sha: str) -> _Bundle:
+        return self.bundle
 
 
 def _install_fakes(
@@ -26,17 +108,13 @@ def _install_fakes(
     emitted: set[str],
 ) -> list[list[str]]:
     calls: list[list[str]] = []
-    commit = SimpleNamespace(sha=SHA, tree="t" * 40)
-    gates = [SimpleNamespace(path="rust/x86_64-unknown-linux-gnu/dylint")]
-    policy = SimpleNamespace(lane_gates=lambda lane: gates)
-    git = SimpleNamespace(is_clean=lambda: True, branch=lambda: "topic")
-    bundle = {"v": 1, "attestations": [{"gate": g} for g in sorted(emitted)]}
-    repo = SimpleNamespace(
-        git=git,
+    bundle = _Bundle(v=1, attestations=[{"gate": g} for g in sorted(emitted)])
+    repo = _Repo(
         root=tmp_path,
-        policy=lambda: policy,
-        commit=lambda: commit,
-        emit=lambda sha: bundle,
+        git=_Git(allow_amend=False),
+        policy_value=_Policy(gates={RUST_GATE: _Gate(RUST_GATE, "rust")}),
+        head=_Commit(sha=SHA, tree=TREE, parents=(PARENT,), message=CLEAN_MESSAGE),
+        bundle=bundle,
     )
     lane = SimpleNamespace(lane="rust", argv=["soldr", "lint"], stage="lint")
     push = SimpleNamespace(lane="push", argv=["git", "push"], stage="push")
@@ -62,13 +140,11 @@ def _install_fakes(
         "prooft": SimpleNamespace(open=lambda path: repo),
         "prooft.repo": SimpleNamespace(same_content=lambda a, b: True),
         "prooft.runner": runner,
-        "ci_lint.python_attestation": SimpleNamespace(
-            python_changed=lambda *a: False, PYTHON_UNCHANGED=None, PYTHON_LINT=()
-        ),
+        "ci_lint.python_attestation": _PythonRule(),
         "push_lint": SimpleNamespace(fetch_base_async=AsyncMock(return_value="b" * 40)),
         "ci_lint.proc": SimpleNamespace(
             run_captured=lambda argv, **kw: SimpleNamespace(
-                ok=True, stdout=__import__("json").dumps(bundle), stderr=""
+                ok=True, stdout=json.dumps(bundle), stderr=""
             )
         ),
     }
@@ -89,15 +165,7 @@ def _load(monkeypatch: pytest.MonkeyPatch):
 
 
 def _patch_python_gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(
-        sys.modules,
-        "ci_lint.python_attestation",
-        SimpleNamespace(
-            python_changed=lambda *a: False,
-            PYTHON_UNCHANGED=SimpleNamespace(path="python/all/unchanged"),
-            PYTHON_LINT=(),
-        ),
-    )
+    monkeypatch.setitem(sys.modules, "ci_lint.python_attestation", _PythonRule())
 
 
 def test_lane_that_attests_nothing_fails_push(
@@ -183,6 +251,40 @@ def test_failed_emit_refuses_to_push_and_prints_truthful_summary(
     assert f"prooft verify {SHA}" in err
     assert "ghp_superSecretToken1234567890" not in err
     assert "nothing was pushed" in err
+
+
+def test_prune_amends_head_once_when_it_carries_a_stale_trailer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The trailer prune that the tests above never reach with a stale trailer:
+    the stale trailer is removed and `amend_message` runs exactly once."""
+    _install_fakes(monkeypatch, tmp_path, lane_code=0, emitted=set())
+    _patch_python_gate(monkeypatch)
+    mod = _load(monkeypatch)
+    stale = (
+        'Ci-Attestation: {"gate":"rust/x86_64-unknown-linux-gnu/dylint",'
+        f'"tree":"{STALE_TREE}","parents":["{PARENT}"]}}'
+    )
+    message = (
+        "fix(push): stale trailer\n\nSigned-off-by: Dev <dev@example.com>\n"
+        + stale
+        + "\n"
+    )
+    git = _Git(allow_amend=True)
+    repo = _Repo(
+        root=tmp_path,
+        git=git,
+        policy_value=_Policy(gates={RUST_GATE: _Gate(RUST_GATE, "rust")}),
+        head=_Commit(sha=SHA, tree=TREE, parents=(PARENT,), message=message),
+        bundle=_Bundle(v=1, attestations=[]),
+    )
+
+    pruned = mod._prune_stale_trailers_on_head(repo, repo.policy())
+
+    assert pruned == 1
+    assert len(git.amended) == 1
+    assert "Ci-Attestation" not in git.amended[0]
+    assert "Signed-off-by: Dev <dev@example.com>" in git.amended[0]
 
 
 @pytest.fixture(autouse=True)

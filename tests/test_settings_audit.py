@@ -497,17 +497,15 @@ def test_settings_audit_workflow_declares_explicit_coverage_policy() -> None:
     [AUDIT.CoveragePolicy.REQUIRED, AUDIT.CoveragePolicy.ADVISORY],
 )
 def test_http_fetch_404_not_found_or_missing_branch_fails_closed(
-    monkeypatch: pytest.MonkeyPatch,
     body: bytes,
     policy: object,
 ) -> None:
     """RED -> GREEN (#5562): non-'Branch not protected' 404 never verifies branch_protected."""
     client = canned_client(Reply(body, http_status=404))
-    monkeypatch.setattr(AUDIT, "HTTP", client)
     report = AUDIT.evaluate_audit(
         "nonexistent/repo",
         BASELINE_SPEC,
-        AUDIT.http_fetch(""),
+        AUDIT.http_fetch("", http=client),
         policy=policy,
     )
     assert report.verdict is AUDIT.AuditVerdict.ZERO_COVERAGE
@@ -517,9 +515,7 @@ def test_http_fetch_404_not_found_or_missing_branch_fails_closed(
     assert branch_check.outcome is AUDIT.ControlOutcome.MISSING_CONFIG
 
 
-def test_http_fetch_404_branch_not_protected_verifies_false_and_closes_stream(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_http_fetch_404_branch_not_protected_verifies_false_and_closes_stream() -> None:
     """RED -> GREEN (#5562): genuine 'Branch not protected' 404 returns None and closes stream."""
     fp = io.BytesIO(b'{"message": "Branch not protected"}')
     error = urllib.error.HTTPError(
@@ -529,8 +525,9 @@ def test_http_fetch_404_branch_not_protected_verifies_false_and_closes_stream(
         hdrs=Message(),
         fp=fp,
     )
-    monkeypatch.setattr(AUDIT, "HTTP", canned_client(error))
-    result = AUDIT.http_fetch("")(f"/repos/{REPO}/branches/main/protection")
+    result = AUDIT.http_fetch("", http=canned_client(error))(
+        f"/repos/{REPO}/branches/main/protection"
+    )
     assert result is None
     assert fp.closed
 
@@ -603,9 +600,7 @@ def test_forbidden_labels_invalid_baseline_config_raises(bad_value: object) -> N
         AUDIT.parse_baseline(bad_baseline)
 
 
-def test_http_fetch_paginates_labels_link_header(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_http_fetch_paginates_labels_link_header() -> None:
     """Paginated /labels responses still detect a forbidden label on page 2."""
     page1_url = f"https://api.github.com/repos/{REPO}/labels?per_page=100"
     page2_url = f"https://api.github.com/repos/{REPO}/labels?per_page=100&page=2"
@@ -619,7 +614,6 @@ def test_http_fetch_paginates_labels_link_header(
         Reply(json.dumps([{"name": "ci-full"}]).encode("utf-8")),
         sent=sent,
     )
-    monkeypatch.setattr(AUDIT, "HTTP", client)
-    labels = AUDIT.http_fetch("")(f"/repos/{REPO}/labels?per_page=100")
+    labels = AUDIT.http_fetch("", http=client)(f"/repos/{REPO}/labels?per_page=100")
     assert labels == [{"name": "bug"}, {"name": "ci-full"}]
     assert [each.request.full_url for each in sent] == [page1_url, page2_url]

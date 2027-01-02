@@ -115,12 +115,14 @@ def test_a_failing_build_ends_the_hook_with_a_message_not_a_traceback(
             stderr=named,
         )
 
-    monkeypatch.setattr(backend, "_prep_env", lambda *a, **k: {})
-    monkeypatch.setattr(backend, "_stats_mode", lambda env: backend._StatsMode.OFF)
-    monkeypatch.setattr(backend, "_run_pep517_streaming", failing)
+    steps = backend._Pep517Steps(
+        prep_env=lambda *a, **k: {},
+        stats_mode=lambda env: backend._StatsMode.OFF,
+        run_streaming=failing,
+    )
 
     with pytest.raises(SystemExit) as excinfo:
-        backend._maturin_pep517("build-wheel")
+        backend._maturin_pep517("build-wheel", steps=steps)
 
     message = str(excinfo.value.code)
     assert "exit status 3" in message, message
@@ -149,14 +151,14 @@ def test_root_owner_refusal_keeps_the_cache_wrapper(backend, monkeypatch):
         )
 
     monkeypatch.delenv("RUSTC_WRAPPER", raising=False)
-    monkeypatch.setattr(
-        backend, "_prep_env", lambda *a, **k: {"RUSTC_WRAPPER": "soldr"}
+    steps = backend._Pep517Steps(
+        prep_env=lambda *a, **k: {"RUSTC_WRAPPER": "soldr"},
+        stats_mode=lambda env: backend._StatsMode.OFF,
+        run_streaming=build,
     )
-    monkeypatch.setattr(backend, "_stats_mode", lambda env: backend._StatsMode.OFF)
-    monkeypatch.setattr(backend, "_run_pep517_streaming", build)
 
     with pytest.raises(SystemExit):
-        backend._maturin_pep517("build-wheel")
+        backend._maturin_pep517("build-wheel", steps=steps)
 
     assert [env["RUSTC_WRAPPER"] for env in calls] == ["soldr"]
 
@@ -173,13 +175,13 @@ def test_other_refusals_keep_the_original_failure(backend, monkeypatch):
         )
 
     monkeypatch.delenv("RUSTC_WRAPPER", raising=False)
-    monkeypatch.setattr(
-        backend, "_prep_env", lambda *a, **k: {"RUSTC_WRAPPER": "soldr"}
+    steps = backend._Pep517Steps(
+        prep_env=lambda *a, **k: {"RUSTC_WRAPPER": "soldr"},
+        stats_mode=lambda env: backend._StatsMode.OFF,
+        run_streaming=build,
     )
-    monkeypatch.setattr(backend, "_stats_mode", lambda env: backend._StatsMode.OFF)
-    monkeypatch.setattr(backend, "_run_pep517_streaming", build)
 
     with pytest.raises(SystemExit):
-        backend._maturin_pep517("build-wheel")
+        backend._maturin_pep517("build-wheel", steps=steps)
 
     assert len(calls) == 1

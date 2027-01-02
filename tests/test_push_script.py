@@ -20,6 +20,25 @@ from soldr._env import EnvKey
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _deps_with(runner, *, run_checks=None, run_one=None):
+    """Real collaborators built now, with `run_checks` or `run_one` replaced when given."""
+    real = runner.default_deps()
+    return runner.RustLintDeps(
+        source_soldr=real.source_soldr,
+        changed_paths=real.changed_paths,
+        select_checks=real.select_checks,
+        combine_checks=real.combine_checks,
+        run_checks=real.run_checks if run_checks is None else run_checks,
+        run_one=real.run_one if run_one is None else run_one,
+        declared_targets=real.declared_targets,
+        cpu_count=real.cpu_count,
+        available_memory_bytes=real.available_memory_bytes,
+        cgroup_cpu_quota_cpus=real.cgroup_cpu_quota_cpus,
+        resolve_dylint_concurrency=real.resolve_dylint_concurrency,
+        process_run=real.process_run,
+    )
+
+
 def test_push_execs_prooft_from_one_pin() -> None:
     text = (ROOT / "push").read_text(encoding="utf-8")
     assert len(re.findall(r"forge-ci/prooft@[0-9a-f]{40}", text)) == 1
@@ -150,9 +169,8 @@ def test_push_lint_pipelines_target_prep_and_isolates_failures(monkeypatch) -> N
         return runner.RustLintResult(step, 0, 0.0, "")
 
     monkeypatch.setattr(runner, "_prepare_target", prepare)
-    monkeypatch.setattr(runner, "_run_one", check)
     plan = tuple(runner.rust_lint_commands([slow, ready], host))
-    assert runner._run_checks(plan, host) == 23
+    assert runner._run_checks(plan, host, _deps_with(runner, run_one=check)) == 23
     assert sorted(prepared) == sorted([slow, ready])
     assert set(checked) == {
         (tool, target)
@@ -444,13 +462,13 @@ def test_run_rust_lint_never_stops_ambient_daemon_or_broker(
         "select_checks",
         lambda *_a: runner.SelectedChecks((batch,), None, 0),
     )
-    monkeypatch.setattr(
-        runner,
-        "_run_checks",
-        lambda *_a: seen.update(SOLDR=_env.require(EnvKey.SOLDR_CACHE_DIR)) or 0,
-    )
+
+    def run_checks(_checks, _host, _deps) -> int:
+        seen.update(SOLDR=_env.require(EnvKey.SOLDR_CACHE_DIR))
+        return 0
+
     try:
-        assert runner.run_rust_lint() == 0
+        assert runner.run_rust_lint(deps=_deps_with(runner, run_checks=run_checks)) == 0
     finally:
         _env.unset(EnvKey.SOLDR_CACHE_DIR)
     assert not any("shutdown" in c or "remove" in c for c in calls), calls
@@ -474,7 +492,7 @@ def test_hosted_batched_lint_reuses_the_checkout_soldr(monkeypatch, tmp_path) ->
     def unexpected_source_build(*_args: object) -> None:
         raise AssertionError("hosted lint already has a source-built Soldr")
 
-    def run_checks(checks: object, selected_host: str) -> int:
+    def run_checks(checks: object, selected_host: str, _deps) -> int:
         assert checks == (batch,)
         assert selected_host == host
         assert _env.require(EnvKey.SOLDR_CACHE_DIR) == str(tmp_path / "job-cache")
@@ -492,8 +510,7 @@ def test_hosted_batched_lint_reuses_the_checkout_soldr(monkeypatch, tmp_path) ->
         "select_checks",
         lambda *_a: runner.SelectedChecks((batch,), None, 0),
     )
-    monkeypatch.setattr(runner, "_run_checks", run_checks)
-    assert runner.run_rust_lint() == 0
+    assert runner.run_rust_lint(deps=_deps_with(runner, run_checks=run_checks)) == 0
 
 
 def test_py_static_lane_includes_py002_py003_ratchet() -> None:
@@ -658,6 +675,7 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
     for rel in (
         ".github/scripts/env_access_ratchet.py",
         ".github/scripts/network_access_lint.py",
+        ".github/scripts/dynamic_attribute_lint.py",
         ".github/scripts/platform_cfg_boundary_ratchet.py",
         ".github/scripts/check_base_sha_script_compat.py",
         ".github/scripts/loc_ratchet.py",
@@ -667,7 +685,7 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("# stub\n", encoding="utf-8")
 
-    # 1. Ordinary diff runs the 5 fast static guards, NEVER target-run ownership tests.
+    # 1. Ordinary diff runs the 6 fast static guards, NEVER target-run ownership tests.
     ran: list[list[str]] = []
     rc = pf.run_fast_guard_preflight(
         tmp_path,
@@ -680,7 +698,7 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
         else "",
     )
     assert rc == 0
-    assert len(ran) == 5
+    assert len(ran) == 6
     assert all("test_target_run_ownership.py" not in " ".join(cmd) for cmd in ran)
 
     # 2. Diff touching `crates/**/tests/**` adds path-scoped ownership tests.
@@ -696,7 +714,7 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
         else "",
     )
     assert rc_tests == 0
-    assert len(ran_tests) == 6
+    assert len(ran_tests) == 7
     assert any("test_target_run_ownership.py" in " ".join(cmd) for cmd in ran_tests)
 
     # 3. Diff touching `ci/target-run-ownership.json` also adds path-scoped ownership tests.

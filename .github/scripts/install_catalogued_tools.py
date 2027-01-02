@@ -498,9 +498,9 @@ def select_entry(
     return selected
 
 
-def fetch_bytes(url: str, *, label: str) -> bytes:
+def fetch_bytes(url: str, *, label: str, http: HttpClient = HTTP) -> bytes:
     try:
-        return HTTP.fetch(url, policy=DOWNLOAD_POLICY).body
+        return http.fetch(url, policy=DOWNLOAD_POLICY).body
     except NetworkFailure as failure:
         raise _origin_error(label, failure) from None
 
@@ -836,10 +836,10 @@ def bind_catalogue_entries(catalogue: JsonObject, state: JsonObject) -> None:  #
         raise SystemExit("publication state has catalogue-orphan logical assets")
 
 
-def fetch_catalogue(url: str) -> JsonObject:
+def fetch_catalogue(url: str, *, http: HttpClient = HTTP) -> JsonObject:
     validate_https_url(url, label="toolchain catalogue")
     shown_url = display_url(url)
-    raw = fetch_bytes(url, label=f"fetch toolchain catalogue {shown_url}")
+    raw = fetch_bytes(url, label=f"fetch toolchain catalogue {shown_url}", http=http)
     payload = strict_json_document(raw, label=f"toolchain catalogue {shown_url}")
     require_exact_keys(
         payload,
@@ -866,7 +866,9 @@ def fetch_catalogue(url: str) -> JsonObject:
     digest = canonical_json_sha256(payload.fields)
     shown_state_url = display_url(state_url)
     state_raw = fetch_bytes(
-        state_url, label=f"fetch toolchain publication state {shown_state_url}"
+        state_url,
+        label=f"fetch toolchain publication state {shown_state_url}",
+        http=http,
     )
     state = strict_json_document(
         state_raw, label=f"toolchain publication state {shown_state_url}"
@@ -886,13 +888,15 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download_one_of(urls: Sequence[object], expected: str, output: Path) -> str:
+def download_one_of(
+    urls: Sequence[object], expected: str, output: Path, *, http: HttpClient = HTTP
+) -> str:
     """Download one verified object, retrying availability failures by mirror."""
     last_error: SystemExit | None = None
     for raw_url in urls:
         url = str(raw_url)
         try:
-            HTTP.download(url, output, policy=DOWNLOAD_POLICY)
+            http.download(url, output, policy=DOWNLOAD_POLICY)
         except NetworkFailure as failure:
             last_error = _origin_error(f"download {display_url(url)}", failure)
             continue
@@ -910,7 +914,9 @@ def download_one_of(urls: Sequence[object], expected: str, output: Path) -> str:
     raise SystemExit("catalogued asset has no download URL")
 
 
-def download_verified(entry: CatalogueEntry | JsonObject, output: Path) -> None:
+def download_verified(
+    entry: CatalogueEntry | JsonObject, output: Path, *, http: HttpClient = HTTP
+) -> None:
     if isinstance(entry, JsonObject):
         asset = str(entry.get("asset") or output.name)
         typed_entry = parse_catalogue_entry(entry, asset=asset)
@@ -925,7 +931,7 @@ def download_verified(entry: CatalogueEntry | JsonObject, output: Path) -> None:
 
     try:
         if typed_entry.urls:
-            download_one_of(typed_entry.urls, expected, temporary)
+            download_one_of(typed_entry.urls, expected, temporary, http=http)
         else:
             with temporary.open("wb") as assembled:
                 for part in typed_entry.parts:
@@ -933,7 +939,9 @@ def download_verified(entry: CatalogueEntry | JsonObject, output: Path) -> None:
                         f"{output.name}.part-{part.number:04d}"
                     )
                     part_paths.append(part_path)
-                    download_one_of(part.urls, part.sha256.lower(), part_path)
+                    download_one_of(
+                        part.urls, part.sha256.lower(), part_path, http=http
+                    )
                     actual_size = part_path.stat().st_size
                     if actual_size != part.size_bytes:
                         raise SystemExit(

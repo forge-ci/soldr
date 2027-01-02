@@ -35,6 +35,7 @@ import argparse
 import asyncio
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -95,8 +96,13 @@ def max_glibc_requirement(readelf_output: str) -> "tuple[int, ...] | None":
     return versions[-1] if versions else None
 
 
-def _readelf_versions(binary: str) -> "tuple[int, str]":
-    """Run `readelf -V`, returning `(exit_code, combined_output)`.
+class ReadelfResult(NamedTuple):
+    code: int
+    output: str
+
+
+def _readelf_versions(binary: str) -> ReadelfResult:
+    """Run `readelf -V`, returning its exit code and combined output.
 
     The exit code is load-bearing: readelf exits non-zero when it cannot read
     the file at all. Treating that as ordinary output would let a missing path
@@ -109,7 +115,10 @@ def _readelf_versions(binary: str) -> "tuple[int, str]":
         if exc.kind is AsyncBinaryHostErrorKind.UNAVAILABLE:
             raise FileNotFoundError(exc.detail) from exc
         raise OSError(str(exc)) from exc
-    return res.returncode, res.combined
+    return ReadelfResult(res.returncode, res.combined)
+
+
+ReadelfVersions = Callable[[str], ReadelfResult]
 
 
 class _CliArgs(NamedTuple):
@@ -122,7 +131,11 @@ def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _
     return _CliArgs(binaries=raw.binaries, max_glibc=raw.max_glibc)
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def main(
+    argv: "list[str] | None" = None,
+    *,
+    readelf: ReadelfVersions = _readelf_versions,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", nargs="+", help="ELF binaries to inspect")
     parser.add_argument(
@@ -147,7 +160,7 @@ def main(argv: "list[str] | None" = None) -> int:
     failures = 0
     for binary in args.binaries:
         try:
-            code, output = _readelf_versions(binary)
+            code, output = readelf(binary)
         except (OSError, FileNotFoundError) as error:
             print(
                 f"verify_glibc_baseline: cannot inspect {binary}: {error}",

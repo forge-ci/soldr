@@ -16,6 +16,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -155,7 +156,7 @@ def validate(
         )
 
 
-def get_json(url: str, token: str) -> object:
+def get_json(url: str, token: str, *, http: HttpClient = HTTP) -> object:
     request = HttpRequest(
         url,
         headers=HttpHeaders(
@@ -165,7 +166,7 @@ def get_json(url: str, token: str) -> object:
             }
         ),
     )
-    return parse_json_body(HTTP.fetch(request, policy=GITHUB_POLICY).body).value
+    return parse_json_body(http.fetch(request, policy=GITHUB_POLICY).body).value
 
 
 class CliArgs(NamedTuple):
@@ -175,7 +176,7 @@ class CliArgs(NamedTuple):
     build_matrix: str
 
 
-def parse_cli() -> CliArgs:
+def parse_cli(argv: Sequence[str] | None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--candidate-sha", required=True)
@@ -187,7 +188,7 @@ def parse_cli() -> CliArgs:
         required=True,
         help="the release build matrix JSON (release_completeness.py --build-matrix)",
     )
-    raw = parser.parse_args()
+    raw = parser.parse_args(argv)
     return CliArgs(
         run_id=raw.run_id,
         candidate_sha=raw.candidate_sha,
@@ -196,13 +197,13 @@ def parse_cli() -> CliArgs:
     )
 
 
-def main() -> int:
-    args = parse_cli()
+def main(argv: Sequence[str] | None = None, *, http: HttpClient = HTTP) -> int:
+    args = parse_cli(argv)
     token = _env.get(EnvKey.GH_TOKEN) or _env.get(EnvKey.GITHUB_TOKEN) or ""
     api = f"https://api.github.com/repos/{args.repository}/actions/runs/{args.run_id}"
     try:
-        raw_run = get_json(api, token)
-        raw_jobs = get_json(f"{api}/jobs?per_page=100", token)
+        raw_run = get_json(api, token, http=http)
+        raw_jobs = get_json(f"{api}/jobs?per_page=100", token, http=http)
     except NetworkFailure as error:
         print(f"::error::cannot read the source run: {error}", file=sys.stderr)
         return 1

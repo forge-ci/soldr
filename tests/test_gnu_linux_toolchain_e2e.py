@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,7 @@ def test_output_that_is_not_json_is_shown(tmp_path) -> None:
 
 
 def test_main_isolates_source_root_and_stops_source_before_restored(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """soldr#5303: source-build must use its own private SOLDR_CACHE_DIR and
     stop its daemon/broker BEFORE restored-build launches."""
@@ -127,25 +128,22 @@ def test_main_isolates_source_root_and_stops_source_before_restored(
         del soldr, env
         events.append(_LifecycleEvent(kind="stop_broker", label="checkout"))
 
-    monkeypatch.setattr(module, "assert_plan", lambda *_a, **_kw: None)
-    monkeypatch.setattr(module, "prepare", fake_prepare)
-    monkeypatch.setattr(module, "assert_managed_environment", fake_assert_managed)
-    monkeypatch.setattr(module, "build_fixture", fake_build_fixture)
-    monkeypatch.setattr(module, "verify_artifact", lambda *_a, **_kw: None)
-    monkeypatch.setattr(module, "stop_soldr_root", fake_stop_root)
-    monkeypatch.setattr(module, "stop_soldr_broker", fake_stop_broker)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "gnu_linux_toolchain_e2e.py",
-            "--soldr",
-            str(fake_soldr),
-            "--target",
-            "x86_64-unknown-linux-gnu",
-            "--repo",
-            str(repo),
-        ],
+    def fake_assert_plan(soldr: str, target: str, env: Mapping[str, str]) -> None:
+        del soldr, target, env
+
+    def fake_verify(
+        repo: Path, target: str, root: Path, binary: Path, env: Mapping[str, str]
+    ) -> None:
+        del repo, target, root, binary, env
+
+    seams = module.E2ESeams(
+        assert_plan=fake_assert_plan,
+        prepare=fake_prepare,
+        assert_managed_environment=fake_assert_managed,
+        build_fixture=fake_build_fixture,
+        verify_artifact=fake_verify,
+        stop_soldr_root=fake_stop_root,
+        stop_soldr_broker=fake_stop_broker,
     )
 
     with _env.patch(
@@ -156,7 +154,20 @@ def test_main_isolates_source_root_and_stops_source_before_restored(
             EnvKey.SOLDR_CACHE_DIR: "/opt/outer/slot-cache",
         }
     ):
-        assert module.main() == 0
+        assert (
+            module.main(
+                [
+                    "--soldr",
+                    str(fake_soldr),
+                    "--target",
+                    "x86_64-unknown-linux-gnu",
+                    "--repo",
+                    str(repo),
+                ],
+                seams=seams,
+            )
+            == 0
+        )
 
     assert events == [
         _LifecycleEvent("prepare", "source"),

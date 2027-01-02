@@ -216,8 +216,8 @@ def incremental_gc_candidate(
     return eligible[0][3]
 
 
-def activity_marker(source_root: Path) -> Path:
-    return GC_STATE_DIR / f"{root_tag(source_root)}.last-used"
+def activity_marker(source_root: Path, state_dir: Path = GC_STATE_DIR) -> Path:
+    return state_dir / f"{root_tag(source_root)}.last-used"
 
 
 def mark_runner_used(source_root: Path) -> float:
@@ -558,8 +558,8 @@ async def retain_debug_trace_async(
         print("smoke-debug: no process timelines were produced by this run")
 
 
-def retain_debug_trace(runner: Runner) -> None:
-    asyncio.run(retain_debug_trace_async(runner))
+def retain_debug_trace(runner: Runner, docker: AsyncDockerClient | None = None) -> None:
+    asyncio.run(retain_debug_trace_async(runner, docker))
 
 
 async def shared_source_root_async(repo_root: Path) -> Path:
@@ -963,8 +963,8 @@ async def job_end_async(runner: Runner, docker: AsyncDockerClient | None = None)
     return result
 
 
-def job_end(runner: Runner) -> int:
-    return asyncio.run(job_end_async(runner))
+def job_end(runner: Runner, docker: AsyncDockerClient | None = None) -> int:
+    return asyncio.run(job_end_async(runner, docker))
 
 
 async def status_async(runner: Runner, docker: AsyncDockerClient) -> int:

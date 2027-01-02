@@ -307,10 +307,10 @@ def parse_manifest(payload: Any, url: str) -> ToolManifest:
     )
 
 
-def fetch_bytes(url: str) -> bytes:
+def fetch_bytes(url: str, *, http: HttpClient = HTTP) -> bytes:
     validate_https_url(url, label="tool manifest")
     try:
-        return HTTP.fetch(url, policy=FETCH_POLICY).body
+        return http.fetch(url, policy=FETCH_POLICY).body
     except NetworkFailure as failure:
         raise NetworkFetchError(
             f"network error fetching the tool manifest: {failure}",
@@ -325,8 +325,8 @@ def decode_json(raw: bytes, url: str) -> Any:
         raise SystemExit(f"invalid UTF-8 JSON at {url}: {exc}") from exc
 
 
-def fetch_json(url: str) -> Any:
-    return decode_json(fetch_bytes(url), url)
+def fetch_json(url: str, *, http: HttpClient = HTTP) -> Any:
+    return decode_json(fetch_bytes(url, http=http), url)
 
 
 def load_tool_manifest(origin: str, tool: str) -> LoadedManifest:

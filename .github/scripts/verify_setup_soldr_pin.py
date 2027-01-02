@@ -387,7 +387,12 @@ def github_run_url() -> str | None:
 
 
 def github_api(
-    method: str, path: str, token: str, payload: dict | None = None
+    method: str,
+    path: str,
+    token: str,
+    payload: dict | None = None,
+    *,
+    http: HttpClient = HTTP,
 ) -> dict | list:
     data = None
     headers = HttpHeaders(
@@ -407,7 +412,7 @@ def github_api(
         body=data,
     )
     try:
-        raw = HTTP.fetch(request, policy=RetryPolicy.within(30)).body.decode("utf-8")
+        raw = http.fetch(request, policy=RetryPolicy.within(30)).body.decode("utf-8")
     except NetworkFailure as exc:
         detail = exc.answer_body.decode("utf-8", errors="replace")
         raise RuntimeError(

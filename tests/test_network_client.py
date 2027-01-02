@@ -9,7 +9,6 @@ import re
 import socket
 import ssl
 import sys
-import time
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -204,11 +203,8 @@ def test_retry_after_is_honoured_in_both_forms() -> None:
     assert server.hits[MIRROR] == 1 and server.waits == [20.0]
 
 
-def test_githubs_primary_rate_limit_waits_for_its_reset_time(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    now = int(time.time())
-    monkeypatch.setattr(time, "time", lambda: now)
+def test_githubs_primary_rate_limit_waits_for_its_reset_time() -> None:
+    now = 1_800_000_000
 
     def limited(reset_in: int) -> Reply:
         return Reply(
@@ -222,7 +218,7 @@ def test_githubs_primary_rate_limit_waits_for_its_reset_time(
         )
 
     script = {URL: [limited(30), Reply(b"ok")], MIRROR: [limited(3000)]}
-    with FaultServer(script) as server:
+    with FaultServer(script, now=lambda: now) as server:
         assert server.client().fetch(URL).body == b"ok"
         assert server.waits == [30.0]
         with pytest.raises(NetworkFailure) as raised:

@@ -435,8 +435,10 @@ def _scan_python_call(
     return found
 
 
-def _scope_local_assignments(scope: ast.AST) -> ScopeLocals:
-    body: list[ast.stmt] = getattr(scope, "body", [])
+def _scope_local_assignments(
+    scope: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef,
+) -> ScopeLocals:
+    body: list[ast.stmt] = scope.body
     bindings: list[LocalArgvBinding] = []
     for stmt in body:
         if (
@@ -469,7 +471,7 @@ def scan_python_source(
     """AST-scan one Python file for indirect process launches."""
     tree = ast.parse(source, filename=rel_path)
     seen: set[Finding] = set()
-    scopes: list[ast.AST] = [tree]
+    scopes: list[ast.Module | ast.FunctionDef | ast.AsyncFunctionDef] = [tree]
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             scopes.append(node)

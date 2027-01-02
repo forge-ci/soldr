@@ -29,6 +29,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import NoReturn, cast
 from urllib.parse import urlencode
@@ -519,9 +520,9 @@ def pool_unavailable(status: object, org: str, labels: list[str]) -> bool | None
             _assert_never(probe.category)
 
 
-def fetch_pool_status(org: str) -> object:
+def fetch_pool_status(org: str, *, http: HttpClient = HTTP) -> object:
     query = urlencode({"org": org.casefold()})
-    response = HTTP.fetch(f"{STATUS_URL}?{query}", policy=STATUS_POLICY)
+    response = http.fetch(f"{STATUS_URL}?{query}", policy=STATUS_POLICY)
     return parse_json_body(response.body).value
 
 
@@ -956,10 +957,10 @@ def decide_route(
     )
 
 
-def main() -> int:
+def main(*, http: HttpClient = HTTP) -> int:
     env = _env.snapshot()
     try:
-        decision = decide_route(env)
+        decision = decide_route(env, fetch_status=partial(fetch_pool_status, http=http))
     # Routing must never abort the job: fall back to hosted with a sanitized warning.
     # pylint: disable-next=broad-exception-caught
     except Exception as exc:

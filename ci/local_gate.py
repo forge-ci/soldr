@@ -213,6 +213,14 @@ def checks(base: str | None = None) -> list[Check]:
         ),
         # ENV-002 checks the whole tree even in a shallow checkout.
         Check("Raw env-access ratchet", script("env_access_ratchet.py"), Lane.GUARDS),
+        # ATTR-001: `getattr`, `setattr` and patching by name are illegal
+        # (soldr#6018). The base stops a count from being raised by hand.
+        Check(
+            "Dynamic-attribute lint",
+            (*script("dynamic_attribute_lint.py"), "--base-ref", base),
+            Lane.GUARDS,
+            needs_base=True,
+        ),
         # NET-001: a raw network call has no retry, type or log (soldr#6007).
         Check("Raw network-call lint", script("network_access_lint.py"), Lane.GUARDS),
         # soldr#2493 — the 1000-line absolute ceiling for production sources.

@@ -209,15 +209,11 @@ def test_the_harness_captures_memory_pressure_at_start_and_on_failure() -> None:
 
 
 def test_the_summary_reads_the_frozen_phase_not_the_open_one(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Freezing the phase is inert unless `main` reports it on failure."""
     summary = tmp_path / "step-summary.md"
-    monkeypatch.setattr(cacheability, "docker_available", lambda: True)
-    monkeypatch.setattr(cacheability, "build_image", lambda _image: 0)
-    monkeypatch.setattr(cacheability, "remove_volumes", lambda _volumes: None)
 
     def fake_run_harness(
         _image: str,
@@ -236,12 +232,17 @@ def test_the_summary_reads_the_frozen_phase_not_the_open_one(
             first_party=None,
         )
 
-    monkeypatch.setattr(cacheability, "run_harness", fake_run_harness)
+    seams = cacheability.CacheabilitySeams(
+        docker_available=lambda: True,
+        build_image=lambda _image: 0,
+        run_harness=fake_run_harness,
+        remove_volumes=lambda _volumes: None,
+    )
 
     with cacheability._env.patch(
         {cacheability.EnvKey.GITHUB_STEP_SUMMARY: str(summary)}
     ):
-        rc = cacheability.main(["--suffix", "frozen-phase-test"])
+        rc = cacheability.main(["--suffix", "frozen-phase-test"], seams=seams)
 
     assert rc == 1
     err = capsys.readouterr().err
@@ -253,15 +254,11 @@ def test_the_summary_reads_the_frozen_phase_not_the_open_one(
 
 
 def test_the_summary_falls_back_to_open_phase_without_diagnostics_sentinel(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """When the harness fails before printing the sentinel, `main` blames the open phase."""
     summary = tmp_path / "step-summary-open.md"
-    monkeypatch.setattr(cacheability, "docker_available", lambda: True)
-    monkeypatch.setattr(cacheability, "build_image", lambda _image: 0)
-    monkeypatch.setattr(cacheability, "remove_volumes", lambda _volumes: None)
 
     def fake_run_harness(
         _image: str,
@@ -276,12 +273,17 @@ def test_the_summary_falls_back_to_open_phase_without_diagnostics_sentinel(
             first_party=None,
         )
 
-    monkeypatch.setattr(cacheability, "run_harness", fake_run_harness)
+    seams = cacheability.CacheabilitySeams(
+        docker_available=lambda: True,
+        build_image=lambda _image: 0,
+        run_harness=fake_run_harness,
+        remove_volumes=lambda _volumes: None,
+    )
 
     with cacheability._env.patch(
         {cacheability.EnvKey.GITHUB_STEP_SUMMARY: str(summary)}
     ):
-        rc = cacheability.main(["--suffix", "open-phase-test"])
+        rc = cacheability.main(["--suffix", "open-phase-test"], seams=seams)
 
     assert rc == 1
     assert "failed during phase: ensure soldr daemon" in capsys.readouterr().err

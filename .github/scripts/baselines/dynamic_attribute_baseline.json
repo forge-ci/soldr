@@ -1,0 +1,298 @@
+{
+  ".github/scripts/_workflow_spec_dsl.py": {
+    "getattr": 2
+  },
+  ".github/scripts/cache_budget_plan.py": {
+    "getattr": 3
+  },
+  ".github/scripts/check_pr_python_policy.py": {
+    "getattr": 1
+  },
+  ".github/scripts/ci_plan.py": {
+    "getattr": 3
+  },
+  ".github/scripts/ci_summary.py": {
+    "getattr": 2
+  },
+  ".github/scripts/forge_artifact_transfer.py": {
+    "getattr": 14,
+    "hasattr": 1
+  },
+  ".github/scripts/release_detect.py": {
+    "object.__setattr__": 1
+  },
+  ".github/scripts/release_plan.py": {
+    "getattr": 3
+  },
+  ".github/scripts/settings_audit.py": {
+    "getattr": 1
+  },
+  ".github/scripts/test_assert_free_space.py": {
+    "mock.patch": 3
+  },
+  ".github/scripts/test_audit_policy.py": {
+    "mock.patch": 1
+  },
+  ".github/scripts/test_download_catalogued_asset.py": {
+    "mock.patch": 1
+  },
+  ".github/scripts/test_fetch_catalogued_nextest.py": {
+    "mock.patch": 1
+  },
+  ".github/scripts/test_measure_libgit2_cost.py": {
+    "hasattr": 1
+  },
+  ".github/scripts/test_toolchain_asset_query.py": {
+    "mock.patch": 7
+  },
+  ".github/scripts/test_verify_wheel_glibc.py": {
+    "monkeypatch.setattr": 2
+  },
+  ".github/scripts/test_windows_e2e_policy.py": {
+    "monkeypatch.setattr": 2
+  },
+  ".github/scripts/toolchain_asset_query.py": {
+    "getattr": 2
+  },
+  "ci/_tools/async_docker_types.py": {
+    "object.__setattr__": 4
+  },
+  "ci/_tools/async_git_types.py": {
+    "object.__setattr__": 3
+  },
+  "ci/_tools/async_github_types.py": {
+    "object.__setattr__": 1
+  },
+  "ci/cargo_orchestration_telemetry.py": {
+    "getattr": 1
+  },
+  "ci/local_gate.py": {
+    "getattr": 1
+  },
+  "ci/release.py": {
+    "getattr": 2
+  },
+  "ci/windows_guest_probe.py": {
+    "getattr": 12
+  },
+  "src/soldr/__init__.py": {
+    "getattr": 2,
+    "hasattr": 2
+  },
+  "tests/conftest.py": {
+    "getattr": 4,
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_async_docker_tool.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_bootstrap_artifact.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_build_release_wheel.py": {
+    "monkeypatch.setattr": 2
+  },
+  "tests/test_cache_budget.py": {
+    "monkeypatch.setattr": 9
+  },
+  "tests/test_cache_budget_advisory.py": {
+    "monkeypatch.setattr": 3
+  },
+  "tests/test_cache_budget_workflow_dsl.py": {
+    "getattr": 1
+  },
+  "tests/test_cacheability_miss_evidence.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_cancel_superseded.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_check_workflow_python_pin.py": {
+    "hasattr": 1,
+    "monkeypatch.setattr": 2
+  },
+  "tests/test_ci_and_autorelease_workflow_dsl.py": {
+    "getattr": 1
+  },
+  "tests/test_ci_artifact_archive.py": {
+    "hasattr": 3,
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_ci_failure_reasons.py": {
+    "monkeypatch.setattr": 3
+  },
+  "tests/test_ci_mode.py": {
+    "monkeypatch.setattr": 4
+  },
+  "tests/test_ci_mode_speed.py": {
+    "hasattr": 1,
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_ci_path_policy.py": {
+    "monkeypatch.setattr": 4,
+    "setattr": 1
+  },
+  "tests/test_ci_proof_v3_pilot.py": {
+    "monkeypatch.setattr": 13
+  },
+  "tests/test_ci_summary.py": {
+    "getattr": 1,
+    "monkeypatch.setattr": 53
+  },
+  "tests/test_cook_in_docker.py": {
+    "getattr": 4
+  },
+  "tests/test_dylint_driver_assets.py": {
+    "monkeypatch.setattr": 4
+  },
+  "tests/test_env_flag_boundary.py": {
+    "monkeypatch.setattr": 3
+  },
+  "tests/test_fetch_release_support_binaries.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_fleet_bench.py": {
+    "monkeypatch.setattr": 4
+  },
+  "tests/test_forge_artifact_transfer.py": {
+    "getattr": 1,
+    "monkeypatch.setattr": 28
+  },
+  "tests/test_forge_env.py": {
+    "monkeypatch.setattr": 13
+  },
+  "tests/test_forge_route.py": {
+    "monkeypatch.setattr": 2
+  },
+  "tests/test_indirect_launch_ratchet.py": {
+    "mock.patch": 1
+  },
+  "tests/test_local_gate.py": {
+    "monkeypatch.setattr": 29
+  },
+  "tests/test_local_gate_gc.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_local_gate_wiring.py": {
+    "monkeypatch.setattr": 2
+  },
+  "tests/test_measure_zccache_working_set.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_native_release_build.py": {
+    "monkeypatch.setattr": 2
+  },
+  "tests/test_pep517_bundle_bins.py": {
+    "getattr": 1,
+    "mock.patch": 6
+  },
+  "tests/test_pep517_pyo3_policy.py": {
+    "mock.patch": 25
+  },
+  "tests/test_pep517_terminated_exit.py": {
+    "hasattr": 1,
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_pep517_tty_echo.py": {
+    "mock.patch": 2
+  },
+  "tests/test_perf_stderr_fallback.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_prepare_release_target.py": {
+    "monkeypatch.setattr": 2
+  },
+  "tests/test_provision_macos_objcopy.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_push_attestation.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_push_lane_failure_exit.py": {
+    "monkeypatch.setattr": 2
+  },
+  "tests/test_push_lint_fail_fast.py": {
+    "monkeypatch.setattr": 3
+  },
+  "tests/test_push_script.py": {
+    "monkeypatch.setattr": 12
+  },
+  "tests/test_pypi_preflight.py": {
+    "monkeypatch.setattr": 2
+  },
+  "tests/test_python_test_attestation.py": {
+    "monkeypatch.setattr": 9
+  },
+  "tests/test_reld_live_fetch_probe.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_release_archive_smoke.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_release_completeness.py": {
+    "monkeypatch.setattr": 3
+  },
+  "tests/test_release_front_door.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_release_probe.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_release_publish.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_remote_attest_sla.py": {
+    "monkeypatch.setattr": 2
+  },
+  "tests/test_run_target_command.py": {
+    "monkeypatch.setattr": 2
+  },
+  "tests/test_settings_audit.py": {
+    "monkeypatch.setattr": 4
+  },
+  "tests/test_setup_soldr_action.py": {
+    "monkeypatch.setattr": 11
+  },
+  "tests/test_setup_soldr_ensure_rust_toolchain.py": {
+    "monkeypatch.setattr": 4
+  },
+  "tests/test_setup_soldr_install_tool_shims.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_setup_soldr_pins.py": {
+    "monkeypatch.setattr": 3
+  },
+  "tests/test_setup_soldr_s3_cache.py": {
+    "monkeypatch.setattr": 3
+  },
+  "tests/test_single_daily_toolchain.py": {
+    "getattr": 1
+  },
+  "tests/test_smoke_musl_binary.py": {
+    "monkeypatch.setattr": 2
+  },
+  "tests/test_smoke_musllinux_wheel.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_smoke_published_dylint.py": {
+    "monkeypatch.setattr": 7
+  },
+  "tests/test_smoke_release_artifacts.py": {
+    "monkeypatch.setattr": 12
+  },
+  "tests/test_target_run_add_target.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_typed_git_github_tools.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_verify_github_release_assets.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_verify_release_bundle.py": {
+    "monkeypatch.setattr": 1
+  },
+  "tests/test_windows_guest_probe.py": {
+    "monkeypatch.setattr": 50
+  }
+}

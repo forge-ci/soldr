@@ -15,6 +15,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -36,6 +37,7 @@ from network_client import (  # noqa: E402  # pylint: disable=wrong-import-posit
     HttpHeaders,
     NetworkFailure,
     OpenedResponse,
+    Transport,
     validate_https_url,
 )
 
@@ -80,7 +82,13 @@ def _abort(connection: socket.socket) -> None:
 class FaultServer:
     """Plays each URL's actions in order and repeats the last one."""
 
-    def __init__(self, script: Mapping[str, Sequence[Action]]) -> None:
+    def __init__(
+        self,
+        script: Mapping[str, Sequence[Action]],
+        *,
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        self._now = now
         self._script = {url: list(actions) for url, actions in script.items()}
         self.hits: Counter[str] = Counter()
         self.request_heads: list[str] = []
@@ -146,13 +154,12 @@ class FaultServer:
             self._halves_read.acquire(timeout=5)
         _abort(connection)
 
-    @staticmethod
-    def _send(connection: socket.socket, reply: Reply, declared: int) -> None:
+    def _send(self, connection: socket.socket, reply: Reply, declared: int) -> None:
         # Stamped when sent, as a real server does: a test may run minutes after
         # its replies were built, and some callers reject an old answer.
         headers = {
             "Content-Length": str(declared),
-            "Date": formatdate(usegmt=True),
+            "Date": formatdate(self._now(), usegmt=True),
             **reply.headers,
         }
         lines = [f"HTTP/1.1 {reply.http_status} Scripted", "Connection: close"]
@@ -190,6 +197,7 @@ class FaultServer:
             monotonic=_stopped_clock,
             jitter=lambda: 1.0,
             log=self.log.append,
+            now=self._now,
         )
 
 
@@ -240,7 +248,9 @@ class Sent:
 
 
 def canned_client(
-    *results: Reply | Exception, sent: list[Sent] | None = None
+    *results: Reply | Exception,
+    sent: list[Sent] | None = None,
+    now: Callable[[], float] = time.time,
 ) -> HttpClient:
     """Plays `results` in order and repeats the last, without any connection."""
     remaining = list(results)
@@ -249,20 +259,45 @@ def canned_client(
         if sent is not None:
             sent.append(Sent(request, timeout))
         result = remaining.pop(0) if len(remaining) > 1 else remaining[0]
-        if isinstance(result, Exception):
-            raise result
-        if result.http_status >= 400:
-            raise urllib.error.HTTPError(
-                request.full_url,
-                result.http_status,
-                "",
-                _message(result.headers),
-                io.BytesIO(result.body),
-            )
-        return _CannedResponse(result)
+        return _answer_with(request, result)
 
+    return _client_without_waits(answer, now)
+
+
+def canned_routes(routes: Mapping[str, Reply | Exception]) -> HttpClient:
+    """Always gives a URL the same result. Fails on a URL without one."""
+
+    def answer(request: urllib.request.Request, *, timeout: float) -> OpenedResponse:
+        del timeout
+        if request.full_url not in routes:
+            raise AssertionError(f"unexpected request: {request.full_url}")
+        return _answer_with(request, routes[request.full_url])
+
+    return _client_without_waits(answer, time.time)
+
+
+def _answer_with(
+    request: urllib.request.Request, result: Reply | Exception
+) -> OpenedResponse:
+    if isinstance(result, Exception):
+        raise result
+    if result.http_status >= 400:
+        raise urllib.error.HTTPError(
+            request.full_url,
+            result.http_status,
+            "",
+            _message(result.headers),
+            io.BytesIO(result.body),
+        )
+    return _CannedResponse(result)
+
+
+def _client_without_waits(transport: Transport, now: Callable[[], float]) -> HttpClient:
     return HttpClient(
-        transport=answer, sleep=lambda _seconds: None, monotonic=_stopped_clock
+        transport=transport,
+        sleep=lambda _seconds: None,
+        monotonic=_stopped_clock,
+        now=now,
     )
 
 

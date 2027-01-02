@@ -94,10 +94,10 @@ def normalized_version(version: str) -> str:
     return version.strip().removeprefix("v")
 
 
-def fetch_pypi_bytes(url: str) -> bytes:
+def fetch_pypi_bytes(url: str, *, http: HttpClient = HTTP) -> bytes:
     """Fetch one PyPI JSON document."""
 
-    return HTTP.fetch(url).body
+    return http.fetch(url).body
 
 
 def latest_pypi_version(fetch: Callable[[str], bytes] = fetch_pypi_bytes) -> str:

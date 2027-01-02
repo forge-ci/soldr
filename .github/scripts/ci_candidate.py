@@ -118,7 +118,12 @@ def validate_candidate(
 
 
 def github_get(
-    repository: str, path: str, token: str, *, deadline: float = math.inf
+    repository: str,
+    path: str,
+    token: str,
+    *,
+    deadline: float = math.inf,
+    http: HttpClient = HTTP,
 ) -> Any:
     request = HttpRequest(
         f"https://api.github.com/repos/{repository}" + ("/" + path if path else ""),
@@ -130,7 +135,7 @@ def github_get(
             }
         ),
     )
-    return parse_json_body(HTTP.fetch(request, deadline=deadline).body).value
+    return parse_json_body(http.fetch(request, deadline=deadline).body).value
 
 
 class CliArgs(NamedTuple):
@@ -146,14 +151,14 @@ def parse_cli(argv: list[str] | None = None) -> CliArgs:
     return CliArgs(candidate_sha=raw.candidate_sha, report=raw.report)
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, http: HttpClient = HTTP) -> int:
     args = parse_cli(argv)
     repo = _env.require(EnvKey.GITHUB_REPOSITORY)
     if not REPOSITORY.fullmatch(repo) or not SHA.fullmatch(args.candidate_sha):
         raise ValueError("authoritative repository and exact lowercase SHA required")
     token = _env.require(EnvKey.GITHUB_TOKEN)
-    deadline = HTTP.monotonic() + READ_BUDGET_SECS
-    metadata = github_get(repo, "", token, deadline=deadline)
+    deadline = http.monotonic() + READ_BUDGET_SECS
+    metadata = github_get(repo, "", token, deadline=deadline, http=http)
     default = metadata["default_branch"]
     # Fail before further reads or any candidate execution on an untrusted ref.
     if _env.require(EnvKey.GITHUB_REF) != "refs/heads/" + default:
@@ -163,6 +168,7 @@ def main(argv=None) -> int:
         "branches/" + urllib.parse.quote(default, safe=""),
         token,
         deadline=deadline,
+        http=http,
     )
     default_sha = branch["commit"]["sha"]
     comparison = github_get(
@@ -170,6 +176,7 @@ def main(argv=None) -> int:
         f"compare/{default_sha}...{args.candidate_sha}",
         token,
         deadline=deadline,
+        http=http,
     )
     pulls = []
     for page in range(1, 1001):
@@ -178,6 +185,7 @@ def main(argv=None) -> int:
             f"commits/{args.candidate_sha}/pulls?per_page=100&page={page}",
             token,
             deadline=deadline,
+            http=http,
         )
         if not isinstance(rows, list):
             raise ValueError("invalid associated pull request response")

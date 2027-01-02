@@ -34,6 +34,7 @@ import argparse
 import asyncio
 import shlex
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -146,9 +147,9 @@ async def _main_async(
     binaries: list[Path],
     image: str,
     *,
-    client: AsyncDockerClient | None = None,
+    make_client: Callable[[], AsyncDockerClient] = _make_client,
 ) -> int:
-    docker = client or _make_client()
+    docker = make_client()
     try:
         for binary in binaries:
             await run_smoke_async(binary, image, client=docker)
@@ -175,9 +176,13 @@ def parse_cli(argv: list[str] | None = None) -> CliArgs:
     return CliArgs(image=raw.image, binaries=raw.binaries)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    make_client: Callable[[], AsyncDockerClient] = _make_client,
+) -> int:
     args = parse_cli(argv)
-    return asyncio.run(_main_async(args.binaries, args.image))
+    return asyncio.run(_main_async(args.binaries, args.image, make_client=make_client))
 
 
 if __name__ == "__main__":

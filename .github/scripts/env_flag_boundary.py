@@ -208,7 +208,7 @@ def python_hand_rolled_flag_sets(source: str) -> list[PythonFlagFinding]:
     findings: list[PythonFlagFinding] = []
     seen: set[PythonFlagFinding] = set()
     for node in ast.walk(tree):
-        end_lineno = getattr(node, "end_lineno", None)
+        end_lineno = node.end_lineno if isinstance(node, ast.expr | ast.stmt) else None
         for finding in _inspect_python_node(node):
             stop = end_lineno if isinstance(end_lineno, int) else finding.line
             span = lines[max(0, finding.line - 1) : min(len(lines), stop)]
