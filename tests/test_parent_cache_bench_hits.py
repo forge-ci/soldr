@@ -208,8 +208,12 @@ def test_the_nightly_schedule_picks_its_own_shape() -> None:
 @pytest.mark.parametrize(("raw", "skipped"), [("true", True), ("false", False)])
 def test_a_dispatch_keeps_its_inputs(raw: str, skipped: bool) -> None:
     args = bench.parse_args(
-        ["--schedule", "", "--layouts", "external", "--hit-floors", "external=0.5"]
-        + ["--skip-control", raw]
+        [
+            "--schedule=",
+            "--layouts=external",
+            "--hit-floors=external=0.5",
+            f"--skip-control={raw}",
+        ]
     )
     assert (args.layouts, args.hit_floor, args.no_control) == (
         "external",

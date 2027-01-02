@@ -182,14 +182,25 @@ class OutputEntry:
     value: str
 
 
+def parse_runs_on(text: str) -> str | list[str]:
+    """A JSON ``runs-on`` value: one label or a list of labels."""
+    match json.loads(text):
+        case str() as label:
+            return label
+        case [*labels] if all(isinstance(label, str) for label in labels):
+            return [str(label) for label in labels]
+        case _:
+            raise ValueError(f"runs-on must be a label or a list of labels: {text}")
+
+
 def runner_map(runs_on: str) -> str:
     """Table a matrix job looks its hosted runner name up in.
 
     Only these Linux x64 names move to the pool. A name that is missing here,
     such as ``windows-2025``, keeps its own runner.
     """
-    routed: object = json.loads(runs_on)
-    return json.dumps({name: routed for name in _POOL_ELIGIBLE_RUNNERS})
+    routed = parse_runs_on(runs_on)
+    return json.dumps(dict.fromkeys(_POOL_ELIGIBLE_RUNNERS, routed))
 
 
 @dataclass(frozen=True)
