@@ -464,10 +464,27 @@ fn await_daemon_route(
 /// Bring up the broker-owned daemon route without displacing any running
 /// daemon (soldr#3855). Used by callers that found no daemon and need one
 /// before asking it for admission, such as `soldr rustfmt`.
+///
+/// Starts the broker too when none is running (soldr#5951): these callers are
+/// not all on the front door's allowlist, and only a broker can launch the
+/// daemon. The broker start has its own bounds and is charged to `budget`.
 pub(crate) fn start_daemon_route(budget: std::time::Duration) -> Result<(), SoldrError> {
+    let started = std::time::Instant::now();
     let paths = crate::core::SoldrPaths::new()?;
     let sock = crate::daemon::client::default_sock_path(&paths);
     let daemon = crate::binaries::soldr_daemon_binary()?;
     let installed = register_daemon_service(&daemon)?;
-    await_daemon_route(&paths, &sock, &installed.definition.service_name, budget)
+    let broker = crate::broker_spawn::ensure_broker_for_daemon_route();
+    let route = await_daemon_route(
+        &paths,
+        &sock,
+        &installed.definition.service_name,
+        budget.saturating_sub(started.elapsed()),
+    );
+    // A slow broker may still have served the route, so its start error only
+    // matters, as the cause, when the route failed too.
+    if let (Err(_), Err(error)) = (&route, &broker) {
+        eprintln!("soldr: broker resurrection did not complete: {error}");
+    }
+    route
 }

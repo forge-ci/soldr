@@ -19,7 +19,9 @@ this script. It:
    required `.pdb` sidecar on Windows, docs/DEBUG_SIDECARS.md);
 4. on macOS, asserts the Mach-O architecture matches the target;
 5. executes every bundled binary from the archive (soldr#1140 stub guard,
-   soldr#1202 dispatch-arm guard, then a smoke pass over the rest).
+   soldr#1202 dispatch-arm guard, then a smoke pass over the rest);
+6. runs one daemon-using command as the first command in a fresh home
+   (soldr#5951).
 
 Runnable locally: `python3 ci/smoke_release_artifacts.py
 --target aarch64-pc-windows-msvc --expected-version v0.8.40 --dist dist`.
@@ -87,6 +89,10 @@ from network_client import (  # noqa: E402  # pylint: disable=wrong-import-posit
     HttpClient,
     NetworkFailure,
     RetryPolicy,
+)
+from smoke_published_dylint import (  # noqa: E402  # pylint: disable=wrong-import-position
+    PublishedDylintSmokeError,
+    prove_first_command_starts_daemon,
 )
 
 # pylint: disable-next=wrong-import-position
@@ -832,6 +838,7 @@ class SmokeDeps:
     check_version_output: CheckVersionOutput = check_version_output
     run: RunCommand = run
     is_windows: Callable[[], bool] = _is_windows_platform
+    prove_first_command: Callable[[Path], None] = prove_first_command_starts_daemon
 
 
 async def _main_async(  # noqa: C901
@@ -1001,6 +1008,11 @@ async def _main_async(  # noqa: C901
     active.run([extract / f"soldr-daemon{suffix}", "--help"])
     active.run([extract / f"crgx{suffix}", "--version"])
     active.run([extract / f"cargo-chef{suffix}", "--version"])
+    try:
+        # Its own event loop, so it cannot run on this one.
+        await asyncio.to_thread(active.prove_first_command, soldr_bin)
+    except PublishedDylintSmokeError as error:
+        sys.exit(f"ERROR: {target} archive: {error}")
     if args.require_daemon_cache_smoke:
         from _tools import (
             AsyncSoldrClient,

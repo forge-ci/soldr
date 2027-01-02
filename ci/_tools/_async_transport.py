@@ -143,7 +143,11 @@ def redact_sensitive(
     *,
     max_chars: int = DEFAULT_ERROR_EXCERPT_CHARS,
 ) -> str:
-    """Strip tokens, authorization headers, and explicit secrets; bound length."""
+    """Strip tokens, authorization headers, and explicit secrets; bound length.
+
+    A long text keeps its beginning and its end: commands print the reason they
+    failed last. Secrets go first, so a cut can never leave part of one.
+    """
     cleaned = text
     for secret in extra_secrets:
         if secret:
@@ -151,9 +155,14 @@ def redact_sensitive(
     for pattern in _SENSITIVE_PATTERNS:
         cleaned = pattern.sub("[REDACTED]", cleaned)
     collapsed = " ".join(cleaned.split())
-    if len(collapsed) > max_chars:
-        return collapsed[:max_chars].rstrip() + "... (truncated)"
-    return collapsed
+    if len(collapsed) <= max_chars:
+        return collapsed
+    head = max_chars // 2
+    tail_start = len(collapsed) - (max_chars - head)
+    return (
+        f"{collapsed[:head].rstrip()} ... (truncated) ... "
+        f"{collapsed[tail_start:].lstrip()}"
+    )
 
 
 @dataclass(frozen=True)

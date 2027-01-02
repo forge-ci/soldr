@@ -22,6 +22,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -51,6 +52,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     SoldrDaemonAction,
     SoldrDaemonActionRequest,
     SoldrDylintRunRequest,
+    SoldrTestCapacityRunnerRequest,
     UvPipInstallRequest,
     UvVenvRequest,
 )
@@ -389,6 +391,42 @@ def install_published(
                 file=sys.stderr,
             )
             sleep(INSTALL_RETRY_SECONDS)
+
+
+# What ``soldr`` prints when it runs a test without the daemon. The command
+# still exits 0 then, so the text is the only evidence.
+NO_ADMISSION_MARKER = "could not reserve ordinary test capacity"
+
+
+def prove_first_command_starts_daemon(soldr: Path) -> None:
+    """Require the FIRST command in a fresh home to bring up broker and daemon.
+
+    soldr#5951: 0.9.71 shipped commands that needed the daemon but only worked
+    after another command had started the broker. Every check that ran before
+    publishing started one first, so this must run nothing before its probe.
+    """
+    binary = soldr.resolve()
+    with tempfile.TemporaryDirectory(
+        prefix="soldr-first-", ignore_cleanup_errors=True
+    ) as root:
+        state = Path(root).resolve()
+        env = _env.child_env(isolated_environment(state))
+        client = AsyncSoldrClient(AsyncSoldrOptions(program=str(binary), cwd=state))
+        request = SoldrTestCapacityRunnerRequest(program=binary, args=("--version",))
+        try:
+            result = asyncio.run(client.execute(request, env=env, cwd=state))
+        except AsyncSoldrError as error:
+            raise PublishedDylintSmokeError(
+                f"first command in a fresh home failed: {error}"
+            ) from error
+        finally:
+            stop_private_services(binary, env=env, cwd=state)
+    if NO_ADMISSION_MARKER in result.stderr:
+        raise PublishedDylintSmokeError(
+            "first command in a fresh home could not start the daemon "
+            f"(soldr#5951):\n{result.stderr.strip()}"
+        )
+    print("first command in a fresh home started the broker and daemon")
 
 
 def smoke(*, version: str, repo_root: Path, venv: Path, state_root: Path) -> None:

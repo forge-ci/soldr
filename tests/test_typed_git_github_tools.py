@@ -945,6 +945,30 @@ def test_github_client_malformed_access_denied_unavailable_and_secret_redaction(
     asyncio.run(_exercise())
 
 
+def test_redact_sensitive_keeps_both_ends_of_a_long_error() -> None:
+    noise = "progress " * 200
+    cleaned = redact_sensitive(f"soldr: starting {noise} error: broker missing")
+    assert cleaned.startswith("soldr: starting progress")
+    assert cleaned.endswith("error: broker missing")
+    assert "... (truncated) ..." in cleaned
+    assert len(cleaned) < 540
+
+    assert redact_sensitive("x" * 500) == "x" * 500
+
+
+def test_redact_sensitive_redacts_before_it_cuts() -> None:
+    pat = "github_pat_11ABCDEFGH_9876543210SECRET"
+    # Slide the token across both cut points, so each one splits it once.
+    for before in range(180, 330):
+        cleaned = redact_sensitive(f"{'a' * before} {pat} {'b' * 400}")
+        assert "SECRET" not in cleaned
+        assert "github_pat_" not in cleaned
+    for after in range(180, 330):
+        cleaned = redact_sensitive(f"{'a' * 400} {pat} {'b' * after}")
+        assert "SECRET" not in cleaned
+        assert "github_pat_" not in cleaned
+
+
 def test_github_client_pagination_invariants_and_failure_modes() -> None:
     opts = AsyncGhOptions(repo=RepoSlug.parse("forge-ci/soldr"))
 

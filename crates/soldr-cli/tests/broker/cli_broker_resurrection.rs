@@ -1032,3 +1032,95 @@ fn stale_image_stager_does_not_replace_a_successor_after_lease_takeover() {
         "multiple broker binds: {log_after}"
     );
 }
+
+/// A command the front door never starts a broker for, but which then needs
+/// the daemon. `test-capacity-runner` is the cheapest one: it reaches
+/// `start_daemon_route` with no toolchain and no network.
+fn command_needing_daemon(home: &Path) -> Command {
+    let mut command = command_in_home(home);
+    command
+        .arg("test-capacity-runner")
+        .arg(common::soldr_bin())
+        .arg("--version");
+    command
+}
+
+fn command_in_home(home: &Path) -> Command {
+    let mut command = common::isolated_soldr_command();
+    command
+        .env_key(soldr_cli::core::EnvKey::Home, home)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home)
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrCacheDir,
+            home.join("soldr-cache"),
+        )
+        .stdin(Stdio::null());
+    command
+}
+
+fn stderr_of_success(command: &mut Command) -> String {
+    let output = command.output().expect("run soldr");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{command:?} failed:\n{stderr}");
+    stderr
+}
+
+/// How many brokers ever bound this home's endpoint; the log is append-only.
+fn brokers_started(home: &Path) -> usize {
+    spawn_log(home)
+        .lines()
+        .filter(|line| line.contains("stable endpoint bound at"))
+        .count()
+}
+
+/// soldr#5951: on a fresh install the first command that needs the daemon
+/// starts the broker itself. Every caller (`lint`, `dylint prepare`, the
+/// rustup mutations, `rustfmt`, the test runner) shares `start_daemon_route`.
+#[test]
+fn issue_5951_first_command_needing_the_daemon_starts_the_broker() {
+    let home = common::unique_temp_dir("first-command-broker");
+    let cache = home.join("soldr-cache");
+    let _cleanup = common::BrokerHomeGuard::new(&cache, &home);
+    assert!(
+        !common::fixture_broker_state_exists(&home),
+        "the home must start without a broker"
+    );
+
+    let stderr = stderr_of_success(&mut command_needing_daemon(&home));
+    assert!(
+        !stderr.contains("could not reserve"),
+        "the first command must bring up the daemon; stderr:\n{stderr}"
+    );
+    assert_eq!(brokers_started(&home), 1, "{}", spawn_log(&home));
+
+    // With the daemon gone and the broker alive, the same path must adopt
+    // the running broker, never replace it (soldr#2549).
+    stderr_of_success(command_in_home(&home).args(["daemon", "stop"]));
+    let stderr = stderr_of_success(&mut command_needing_daemon(&home));
+    assert!(
+        !stderr.contains("could not reserve"),
+        "the running broker must serve a new daemon; stderr:\n{stderr}"
+    );
+    assert_eq!(
+        brokers_started(&home),
+        1,
+        "the running broker must not be replaced:\n{}",
+        spawn_log(&home)
+    );
+}
+
+/// `SOLDR_BROKER_AUTOSPAWN=0` (soldr#3193) also covers the on-demand start.
+#[test]
+fn issue_5951_autospawn_opt_out_starts_no_broker() {
+    let home = common::unique_temp_dir("first-command-opt-out");
+    let cache = home.join("soldr-cache");
+    let _cleanup = common::BrokerHomeGuard::new(&cache, &home);
+    let stderr = stderr_of_success(
+        command_needing_daemon(&home).env_key(soldr_cli::core::EnvKey::SoldrBrokerAutospawn, "0"),
+    );
+    assert!(stderr.contains("could not reserve"), "stderr:\n{stderr}");
+    assert!(
+        !common::fixture_broker_state_exists(&home),
+        "the opt-out must not stage or start a broker"
+    );
+}

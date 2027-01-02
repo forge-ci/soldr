@@ -90,6 +90,8 @@ def test_smoke_installs_all_wheels_and_exercises_both_cli_paths(
             return SimpleNamespace(stdout="")
         if command[-1] == "--version":
             return SimpleNamespace(stdout="soldr 0.9.2\n")
+        if command[-1] == "stop":
+            return SimpleNamespace(stdout="")
         if command[-2:] == ["version", "--json"]:
             return SimpleNamespace(stdout='{"soldr_version":"0.9.2"}\n')
         raise AssertionError(f"unexpected command: {command}")
@@ -103,6 +105,10 @@ def test_smoke_installs_all_wheels_and_exercises_both_cli_paths(
     assert calls[1] == uv_pip_install_command(venv, str(first), str(second))
     assert calls[2] == [str(venv / "bin" / "soldr"), "--version"]
     assert calls[3] == [str(venv / "bin" / "soldr"), "version", "--json"]
+    # soldr#5951: the daemon probe is the first command in its fresh home.
+    console = str(venv / "bin" / "soldr")
+    assert calls[4] == [console, "test-capacity-runner", console, "--version"]
+    assert [call[1:] for call in calls[5:]] == [["daemon", "stop"], ["broker", "stop"]]
 
 
 def test_workflow_invokes_the_script_instead_of_inlining_wheel_smoke() -> None:
