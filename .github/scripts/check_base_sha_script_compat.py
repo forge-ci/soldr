@@ -60,6 +60,10 @@ _ARRAY_ASSIGN_RE = re.compile(
 _ARRAY_EXPAND_RE = re.compile(r'"?\$\{([A-Za-z_][A-Za-z0-9_]*)\[@\]\}"?')
 _PYTHON_BIN_RE = re.compile(r"^python(?:3(?:\.\d+)?)?$")
 _BLOCK_SCALAR_RE = re.compile(r"^([|>])([-+])?\d*\s*(?:#.*)?$")
+# Single quotes: an expression literal. Double quotes: a value in a JSON table.
+_SELECTOR_SCRIPT_RE = re.compile(
+    r"""['"](\.ci-selector/\.github/scripts/[\w.-]+\.py)['"]"""
+)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELL_SEPS = frozenset({";", "&&", "||", "|", "&"})
 
@@ -370,7 +374,7 @@ def _script_env(
         ):
             # ci_event.plan chooses this directory on a reviewed PR or dispatch.
             acc.script_env.append(_ScriptBinding(key, ".ci-selector/.github/scripts"))
-        elif path := re.search(r"'(\.ci-selector/\.github/scripts/[\w.-]+\.py)'", expr):
+        elif path := _SELECTOR_SCRIPT_RE.search(expr):
             acc.script_env.append(_ScriptBinding(key, path.group(1)))
     return idx
 

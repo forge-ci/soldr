@@ -61,7 +61,6 @@ class EventWire(TypedDict):
     is_review: bool
     is_queue: bool
     prefetch_proofs: bool
-    use_workflow_sha: bool
 
 
 @dataclass(frozen=True)
@@ -71,7 +70,6 @@ class EventPlan:
     is_review: bool
     is_queue: bool
     prefetch_proofs: bool
-    use_workflow_sha: bool
 
     def to_wire(self) -> EventWire:
         return {
@@ -80,7 +78,6 @@ class EventPlan:
             "is_review": self.is_review,
             "is_queue": self.is_queue,
             "prefetch_proofs": self.prefetch_proofs,
-            "use_workflow_sha": self.use_workflow_sha,
         }
 
     def to_json(self) -> str:
@@ -95,7 +92,6 @@ def plan(event: Event) -> EventPlan:
         is_review=event is Event.REVIEW,
         is_queue=event is Event.QUEUE,
         prefetch_proofs=event in (Event.REVIEW, Event.QUEUE),
-        use_workflow_sha=event is Event.SCHEDULE,
     )
 
 

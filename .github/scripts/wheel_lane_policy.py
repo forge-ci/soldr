@@ -65,7 +65,6 @@ from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-posi
 WHEEL_MATRIX = [
     {
         "name": "linux-arm64",
-        "runner": "ubuntu-24.04",
         "target": "aarch64-unknown-linux-gnu",
         "expected_tag": "manylinux_2_17",
         "max_glibc": "2.17",
@@ -73,7 +72,6 @@ WHEEL_MATRIX = [
     },
     {
         "name": "linux-x64-host",
-        "runner": "ubuntu-24.04",
         "target": "x86_64-unknown-linux-gnu",
         "expected_tag": "manylinux_2_17",
         "max_glibc": "2.17",

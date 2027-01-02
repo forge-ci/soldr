@@ -69,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
-          ref: ${{ github.event.pull_request.number && github.event.repository.default_branch || github.sha }}
+          ref: ${{ github.event.pull_request.base.repo.default_branch || github.sha }}
           filter: blob:none
           persist-credentials: false
           sparse-checkout: |
@@ -137,7 +137,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: forge-ci/ci.yml
-          ref: a0ea5e46774d0337bea1b9efec030aa95482e61d
+          ref: 2c254f0cd72647fcaa1fbcb8611d158b04fbc54d
           path: .ci-lint
           filter: blob:none
           persist-credentials: false

@@ -192,3 +192,31 @@ def test_builds_never_see_the_runner_cache(tmp_path: Path) -> None:
     )
     assert "saw SOLDR_CACHE_DIR=" in result.stdout, result.stdout
     assert "/opt/forge-cache" not in result.stdout, result.stdout
+
+
+def test_the_nightly_schedule_picks_its_own_shape() -> None:
+    args = bench.parse_args(
+        ["--schedule", "0 9 * * *", "--layouts", "in-tree", "--skip-control", ""]
+    )
+    assert (args.layouts, args.hit_floor, args.no_control) == (
+        "in-tree,external",
+        ["in-tree=0.95"],
+        True,
+    )
+
+
+@pytest.mark.parametrize(("raw", "skipped"), [("true", True), ("false", False)])
+def test_a_dispatch_keeps_its_inputs(raw: str, skipped: bool) -> None:
+    args = bench.parse_args(
+        [
+            "--schedule=",
+            "--layouts=external",
+            "--hit-floors=external=0.5",
+            f"--skip-control={raw}",
+        ]
+    )
+    assert (args.layouts, args.hit_floor, args.no_control) == (
+        "external",
+        ["external=0.5"],
+        skipped,
+    )

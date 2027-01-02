@@ -33,7 +33,7 @@ on:
       use_forge_pool:
         type: boolean
         default: true
-        description: Use the Dell pool for trusted runs when configured.
+        description: Route to the Dell pool for trusted runs when configured. Ignored when runs_on is given.
       target:
         type: string
         description: Target triple to cross-build for.
@@ -89,6 +89,9 @@ on:
     outputs:
       runs-on:
         value: ${{ jobs.route.outputs.runs-on || '"ubuntu-24.04"' }}
+      runner-map:
+        description: JSON table from a hosted runner name to its routed runs-on value.
+        value: ${{ jobs.route.outputs.runner-map || '{"ubuntu-24.04":"ubuntu-24.04","ubuntu-latest":"ubuntu-24.04"}' }}
       pool-unavailable:
         value: ${{ jobs.route.outputs.pool-unavailable || 'false' }}
 
@@ -114,6 +117,7 @@ jobs:
     continue-on-error: true
     outputs:
       runs-on: ${{ steps.policy.outputs.runs-on || '"ubuntu-24.04"' }}
+      runner-map: ${{ steps.policy.outputs.runner-map || '{"ubuntu-24.04":"ubuntu-24.04","ubuntu-latest":"ubuntu-24.04"}' }}
       pool-unavailable: ${{ steps.policy.outputs.pool-unavailable || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -141,7 +145,7 @@ jobs:
     needs: route
     if: ${{ !cancelled() && !inputs.route_only }}
     name: cross-build ${{ inputs.target }} (linux host)
-    runs-on: ${{ inputs.use_forge_pool && fromJSON(inputs.runs_on || needs.route.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(inputs.runs_on || needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -166,7 +170,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           submodules: recursive
-          ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
+          ref: ${{ inputs.source_ref || github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -403,7 +407,7 @@ jobs:
           # rebuild it. (Only used by manual callers that omit
           # bootstrap_artifact_name; main CI downloads the shared artifact,
           # whose producer job is fixed the same way.)
-          key: bootstrap-soldr-blessed-linux-gnu${{ env.PR_CACHE_TAG }}-${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
+          key: bootstrap-soldr-blessed-linux-gnu${{ env.PR_CACHE_TAG }}-${{ inputs.source_ref || github.sha }}
 
       - name: Bootstrap soldr for SDK / blessed-build prep
         if: steps.target_plan.outputs.need_local_bootstrap == 'true' && steps.bootstrap_cache.outputs.cache-hit != 'true'
@@ -543,7 +547,7 @@ jobs:
         # back to the released soldr on PATH, which would reject the value; an
         # empty string is a valid spelling of `full`, so that path is unchanged.
         env:
-          SOLDR_SAVE_PROFILE: ${{ inputs.bootstrap_artifact_name != '' && 'cook' || '' }}
+          SOLDR_SAVE_PROFILE: ${{ steps.target_plan.outputs.cook_save_profile }}
         uses: zackees/setup-soldr/cook@a6b6b73dfa65590a241e34413dfe406dec4611a5
         with:
           cache: ${{ steps.target_plan.outputs.cook_enabled }}

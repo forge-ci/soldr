@@ -820,3 +820,20 @@ def test_pypi_visibility_check_ends_before_its_job_does() -> None:
     )
     assert isinstance(job_minutes, int)
     assert verify_pypi.DEFAULT_TIMEOUT_SECONDS <= job_minutes * 60 / 2
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        ((), False),
+        (("--dry-run",), True),
+        (("--dry-run", "true"), True),
+        (("--dry-run", "false"), False),
+        # A scheduled run has no inputs, so it must report for real.
+        (("--dry-run", ""), False),
+    ],
+)
+def test_watchdog_dry_run_reads_the_workflow_input(
+    argv: tuple[str, ...], expected: bool
+) -> None:
+    assert rw.build_parser().parse_args(["watchdog", *argv]).dry_run is expected

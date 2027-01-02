@@ -4,12 +4,9 @@ on:
   workflow_call:
     inputs:
       runs_on:
-        type: string
-        default: ""
-        description: Pre-routed JSON runs-on value from the caller's route job.
-      runner:
         required: true
         type: string
+        description: Pre-routed JSON runs-on value from the caller's route job.
       target:
         required: true
         type: string
@@ -52,7 +49,7 @@ env:
 jobs:
   bootstrap-e2e:
     name: Build soldr and bootstrap third-party app (${{ inputs.target }})
-    runs-on: ${{ (inputs.runner == 'ubuntu-24.04' || inputs.runner == 'ubuntu-latest') && inputs.runs_on != '' && fromJSON(inputs.runs_on) || inputs.runner }}
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
     timeout-minutes: 30
     env:

@@ -533,6 +533,17 @@ class _DevCommand(Enum):
     PRUNE = "prune"
 
 
+def parse_bool_flag(raw: str) -> bool:
+    """A workflow boolean input; empty when the event has no inputs."""
+    match raw.strip().lower():
+        case "true":
+            return True
+        case "false" | "":
+            return False
+        case _:
+            raise argparse.ArgumentTypeError(f"expected true or false, got {raw!r}")
+
+
 class _GateArgs(NamedTuple):
     repository: str
     candidate_sha: str
@@ -558,7 +569,7 @@ class _PackageArgs(NamedTuple):
     target: str
     commit: str
     out: str
-    build_dir: str | None
+    shared_cache: bool
 
 
 class _VersionArgs(NamedTuple):
@@ -623,7 +634,7 @@ def _parse_package_args(raw: argparse.Namespace) -> _PackageArgs:
         or not isinstance(raw.target, str)
         or not isinstance(raw.commit, str)
         or not isinstance(raw.out, str)
-        or not isinstance(raw.build_dir, str | None)
+        or not isinstance(raw.shared_cache, bool)
     ):
         raise ValueError("Invalid parsed package arguments")
     return _PackageArgs(
@@ -631,7 +642,7 @@ def _parse_package_args(raw: argparse.Namespace) -> _PackageArgs:
         target=raw.target,
         commit=raw.commit,
         out=raw.out,
-        build_dir=raw.build_dir,
+        shared_cache=raw.shared_cache,
     )
 
 
@@ -817,15 +828,18 @@ def package_steps(
     ]
 
 
+def release_dir_args(target: str, *, shared_cache: bool) -> tuple[str, ...]:
+    """The shared-cache build lands in the dev profile directory."""
+    return ("--release-dir", f"target/{target}/debug") if shared_cache else ()
+
+
 def cmd_package(args: _PackageArgs) -> int:
     commit = require_sha(str(args.commit))
     target = str(args.target)
     version = workspace_version(Path("Cargo.toml"))
     run = [sys.executable]
     stage = package_steps(target, version, commit, {})[0]
-    if args.build_dir:
-        # The dev x86_64 build lands in the dev profile directory.
-        stage = [*stage, "--release-dir", str(args.build_dir)]
+    stage = [*stage, *release_dir_args(target, shared_cache=args.shared_cache)]
     subprocess.run([*run, *stage], check=True)
     env_file = Path("dist/support.env")
     env_file.parent.mkdir(parents=True, exist_ok=True)
@@ -983,7 +997,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     gate = sub.add_parser("gate")
     gate.add_argument("--candidate-sha", required=True)
-    gate.add_argument("--force", action="store_true")
+    gate.add_argument(
+        "--force", nargs="?", const=True, default=False, type=parse_bool_flag
+    )
     publish = sub.add_parser("publish")
     publish.add_argument("--candidate-sha", required=True)
     publish.add_argument("--dist", required=True)
@@ -1001,7 +1017,10 @@ def main(argv: list[str] | None = None) -> int:
     package.add_argument("--commit", required=True)
     package.add_argument("--out", required=True)
     package.add_argument(
-        "--build-dir", help="directory holding the built soldr (default: release)"
+        "--shared-cache",
+        default=False,
+        type=parse_bool_flag,
+        help="the soldr was built by main CI's host driver build",
     )
     version = sub.add_parser("version")
     version.add_argument("--cargo-toml", default="Cargo.toml")

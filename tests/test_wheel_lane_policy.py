@@ -101,7 +101,6 @@ def test_matrix_cells_cover_cross_and_host_target_builds() -> None:
     cells = {cell["target"]: cell for cell in policy.WHEEL_MATRIX}
     assert set(cells) == {"aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"}
     for cell in cells.values():
-        assert cell["runner"] == "ubuntu-24.04"
         assert cell["expected_tag"] == "manylinux_2_17"
         assert cell["max_glibc"] == "2.17"
         # soldr#5010: daemon adaptive + exclusive amalgamation admission

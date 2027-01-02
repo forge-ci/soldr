@@ -444,6 +444,7 @@ def decide_target_run(inp: TargetRunPlanInput) -> tuple[OutputEntry, ...]:
         OutputEntry("is_recovery", bool_wire(is_recovery)),
         OutputEntry("need_exec_preflight", bool_wire(need_exec_preflight)),
         OutputEntry("provision_arm_objcopy", bool_wire(provision_arm_objcopy)),
+        OutputEntry("require_wasm_materialization", "1" if inp.require_wasm else "0"),
     )
 
 

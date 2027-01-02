@@ -54,7 +54,7 @@ jobs:
   link-smoke:
     needs: route
     name: ${{ matrix.name }}
-    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runner-map || '{}')[matrix.runner] || matrix.runner }}
     # A from-source soldr build plus a cross toolchain fetch + fixture link.
     timeout-minutes: 60
     strategy:

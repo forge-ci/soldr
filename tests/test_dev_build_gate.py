@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import importlib.util
 import json
@@ -666,3 +667,24 @@ def test_release_asset_deadlines(tmp_path: Path) -> None:
     asyncio.run(client.download_asset(repo, tag, "*.tar.zst", tmp_path))
     asyncio.run(client.view_release(repo, tag))
     assert deadlines == [600.0, 600.0, 600.0, 30.0]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [("true", True), ("false", False), ("", False)]
+)
+def test_workflow_boolean_inputs_are_read_as_written(raw: str, expected: bool) -> None:
+    assert gate.parse_bool_flag(raw) is expected
+
+
+def test_an_unknown_boolean_is_refused() -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        gate.parse_bool_flag("maybe")
+
+
+def test_only_the_shared_cache_build_is_packaged_from_the_dev_profile() -> None:
+    target = "x86_64-unknown-linux-gnu"
+    assert gate.release_dir_args(target, shared_cache=False) == ()
+    assert gate.release_dir_args(target, shared_cache=True) == (
+        "--release-dir",
+        f"target/{target}/debug",
+    )

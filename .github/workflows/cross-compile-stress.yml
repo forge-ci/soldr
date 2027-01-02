@@ -91,7 +91,7 @@ jobs:
   cross-build:
     name: ${{ matrix.name }} (${{ matrix.target }})
     needs: [route, resolve-matrix]
-    runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
+    runs-on: ${{ fromJSON(needs.route.outputs.runner-map || '{}')[matrix.runner] || matrix.runner }}
     # A cross-build of the whole soldr workspace; ~3x the observed warm time.
     timeout-minutes: 90
     strategy:

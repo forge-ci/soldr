@@ -14,12 +14,9 @@ on:
   workflow_call:
     inputs:
       runs_on:
-        type: string
-        default: ""
-        description: Pre-routed JSON runs-on value from the caller's route job.
-      runner:
         required: true
         type: string
+        description: Pre-routed JSON runs-on value from the caller's route job.
       target:
         required: true
         type: string
@@ -98,7 +95,7 @@ env:
 jobs:
   build-and-test:
     name: ${{ inputs.target }}
-    runs-on: ${{ (inputs.runner == 'ubuntu-24.04' || inputs.runner == 'ubuntu-latest') && inputs.runs_on != '' && fromJSON(inputs.runs_on) || inputs.runner }}
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
     timeout-minutes: 150
     env:
@@ -126,7 +123,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
+          ref: ${{ inputs.source_ref || github.sha }}
           submodules: recursive
           # soldr#5201: ci-test's cargo-audit stage diffs HEAD against the merge
           # base. A shallow clone has none, so every advisory blocked the PR.
@@ -501,7 +498,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected_sha="${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}"
+          expected_sha="${{ inputs.source_ref || github.sha }}"
           source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
           python3 .github/scripts/verify_shared_source_driver.py \
             --artifact-dir "${RUNNER_TEMP}/host-source-driver" \

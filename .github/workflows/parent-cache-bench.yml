@@ -102,12 +102,13 @@ jobs:
     env:
       TARGET: ${{ inputs.target || 'self' }}
       THRESHOLD: ${{ inputs.threshold_ratio || '5' }}
-      # soldr#4632: passed to bench/parent_cache_bench.py as flags. The
-      # schedule always runs the nightly shape: both layouts, no control, and
-      # a floor on the in-tree sibling only (see the header note).
-      LAYOUTS: ${{ github.event.schedule && 'in-tree,external' || inputs.layouts || 'in-tree' }}
-      HIT_FLOORS: ${{ github.event.schedule && 'in-tree=0.95' || inputs.hit_floors || '' }}
-      CONTROL_FLAG: ${{ (github.event.schedule || inputs.no_control) && '--no-control' || '--control' }}
+      # soldr#4632: passed to bench/parent_cache_bench.py as flags. A nonempty
+      # SCHEDULE selects its nightly shape: both layouts, no control, and a
+      # floor on the in-tree sibling only (see the header note).
+      LAYOUTS: ${{ inputs.layouts || 'in-tree' }}
+      HIT_FLOORS: ${{ inputs.hit_floors }}
+      NO_CONTROL: ${{ inputs.no_control }}
+      SCHEDULE: ${{ github.event.schedule }}
       JSON_OUT: ${{ github.workspace }}/parent-cache-bench/result.json
       # soldr#1322 — soldr's zccache/crgx fetch reads SOLDR_GITHUB_TOKEN
       # for authenticated GitHub Releases lookups (5,000/hr) instead of
@@ -146,7 +147,8 @@ jobs:
             --threshold "${THRESHOLD}" \
             --layouts "${LAYOUTS}" \
             --hit-floors "${HIT_FLOORS}" \
-            "${CONTROL_FLAG}" \
+            --skip-control "${NO_CONTROL}" \
+            --schedule "${SCHEDULE}" \
             --json-out "${JSON_OUT}"
 
       - name: Upload parent-cache result
