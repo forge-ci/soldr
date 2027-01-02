@@ -328,7 +328,15 @@ def parse_release_view(raw: str) -> ReleaseViewRecord:
                 if isinstance(raw_size, int) and not isinstance(raw_size, bool)
                 else 0
             )
-            assets.append(ReleaseAssetRecord(name=_opt_str(row, "name"), size=size))
+            algorithm, _, digest = _opt_str(row, "digest").partition(":")
+            assets.append(
+                ReleaseAssetRecord(
+                    name=_opt_str(row, "name"),
+                    size=size,
+                    sha256=digest if algorithm == "sha256" else "",
+                    complete=_opt_str(row, "state") == "uploaded",
+                )
+            )
     return ReleaseViewRecord(
         is_draft=bool(doc.get("isDraft", False)),
         assets=tuple(assets),

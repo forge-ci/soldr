@@ -45,6 +45,7 @@ import push_pipeline_guard as ppg  # noqa: E402  # pylint: disable=wrong-import-
 import release_completeness as comp  # noqa: E402  # pylint: disable=wrong-import-position
 import release_plan as rp  # noqa: E402  # pylint: disable=wrong-import-position
 import release_watchdog as rw  # noqa: E402  # pylint: disable=wrong-import-position
+import verify_pypi_wheels as verify_pypi  # noqa: E402  # pylint: disable=wrong-import-position
 
 FIXED_NOW = datetime(2026, 12, 26, 20, 0, 0, tzinfo=timezone.utc)
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -808,5 +809,14 @@ def test_release_watchdog_workflow_contract() -> None:
 def test_jobs_that_upload_the_release_run_on_github_runners() -> None:
     """Run 53239545176 timed out: the forge uplink sent 483 MB in 20 minutes."""
     jobs = _load_yaml_jobs(AUTO_RELEASE_YML)
-    for job_id in ("publish", "publish-pypi", "publish-npm"):
+    for job_id in ("publish", "publish-pypi", "publish-npm", "dev_publish"):
         assert jobs.by_id(job_id).runs_on == "ubuntu-24.04", job_id
+
+
+def test_pypi_visibility_check_ends_before_its_job_does() -> None:
+    """The check must report the missing files itself, not be killed with the job."""
+    job_minutes = (
+        _load_yaml_jobs(AUTO_RELEASE_YML).by_id("publish-pypi").timeout_minutes
+    )
+    assert isinstance(job_minutes, int)
+    assert verify_pypi.DEFAULT_TIMEOUT_SECONDS <= job_minutes * 60 / 2

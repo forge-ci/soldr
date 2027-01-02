@@ -412,10 +412,17 @@ class MutationOutcome:
 
 @dataclass(frozen=True)
 class ReleaseAssetRecord:
-    """Typed asset entry returned by ``gh release view --json assets``."""
+    """Typed asset entry returned by ``gh release view --json assets``.
+
+    ``complete`` is false while GitHub still waits for the file's content, which
+    is how an interrupted upload stays behind. ``sha256`` is empty if GitHub
+    reports no digest.
+    """
 
     name: str
     size: int
+    sha256: str = ""
+    complete: bool = False
 
 
 @dataclass(frozen=True)
