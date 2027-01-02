@@ -998,6 +998,7 @@ fn rustc_optional_pdb_sidecar_skips_missing_and_materializes_present() {
 fn rustc_optional_dylint_sidecar_handles_660_present_and_620_absent() {
     use crate::daemon::server::ExpectedRustcOutput;
 
+    let _guard = enable_staged_tests();
     let temp = tempdir().unwrap();
     let staging = temp.path().join("staging");
     let release_dir = temp.path().join("target/dylint/libraries/nightly/release");
@@ -1349,4 +1350,51 @@ fn staged_rustc_dylint_660_optional_sidecar_passes_unexpected_link_output_guard(
         "unexpected error: {err}"
     );
     plan.cleanup().unwrap();
+}
+
+/// zccache#2618: a staged compile adds `--remap-path-prefix <private root>` to
+/// rustc's tracked command line. The root is new every time, so rustc discards
+/// its incremental session. An incremental compile must therefore run in place.
+#[test]
+fn rustc_incremental_compile_is_not_staged() {
+    // Without the lane switched on, every compile is "not staged" and this would prove nothing.
+    let _guard = enable_staged_tests();
+    let temp = tempdir().unwrap();
+    let staging = temp.path().join("staging");
+    let deps_dir = temp.path().join("target/debug/deps");
+    let primary: NormalizedPath = deps_dir.join("libfixture.rmeta").into();
+    let incremental = temp.path().join("target/debug/incremental");
+
+    for flag in [
+        vec![
+            "-C".to_string(),
+            format!("incremental={}", incremental.display()),
+        ],
+        vec![format!("-Cincremental={}", incremental.display())],
+        vec![format!("--codegen=incremental={}", incremental.display())],
+    ] {
+        let mut args: Vec<String> = vec![
+            "--crate-name".into(),
+            "fixture".into(),
+            "--crate-type=lib".into(),
+            "--emit=metadata".into(),
+            "--out-dir".into(),
+            deps_dir.to_string_lossy().into_owned(),
+        ];
+        args.extend(flag.clone());
+        args.push("src/lib.rs".into());
+        let plan = StagedCompilePlan::rustc(
+            &staging,
+            &args,
+            &primary,
+            &[crate::daemon::server::ExpectedRustcOutput::required(
+                primary.clone(),
+            )],
+            temp.path(),
+        );
+        assert!(
+            matches!(plan, StagedPlanOutcome::Unsupported(_)),
+            "{flag:?} must compile in place"
+        );
+    }
 }
