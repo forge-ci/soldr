@@ -230,7 +230,7 @@ mod tests {
     fn pins_name_one_release_for_every_host_and_compiler() {
         let pins: Vec<Pin> = serde_json::from_str(PINS).unwrap();
         let version = &pins[0].version;
-        assert_eq!(version, "v0.2.3");
+        assert_eq!(version, "v0.3.0");
         let hosts = [
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",
@@ -238,6 +238,7 @@ mod tests {
             "x86_64-pc-windows-msvc",
         ];
         let commits = [
+            "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25",
             "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
             "58cf8f9c35b355199727627d07ae34a4e2846d67",
             "8eb778d04094d3af4b26580cab327e0413eb1e02",

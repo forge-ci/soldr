@@ -15,9 +15,9 @@ builds, Clippy and Dylint use nightly-2026-11-13. The lint library uses
 Dylint 6.8.0 with its matching driver.
 
 The [published catalogue](https://github.com/zackees/soldr-toolchain/issues/243)
-provides Forge v0.2.3 for Rust 1.99.1, 1.100.1 and nightly-2026-11-13
+provides Forge v0.3.0 for Rust 1.99.1, 1.100.1, 1.101.0 and nightly-2026-11-13
 on x86-64 and ARM64 GNU Linux, ARM64 macOS and x86-64 Windows MSVC.
-v0.2.3 compiles `staticlib` and `cdylib` crates with `-C lto` natively
+v0.2.3 and later compile `staticlib` and `cdylib` crates with `-C lto` natively
 (0xtlt/forge#1450), so a release profile with `lto = "thin"` needs no
 LLVM pin (soldr#5174).
 On ARM64 macOS, select it explicitly with `SOLDR_CODEGEN_BACKEND=forge`;
@@ -36,9 +36,9 @@ The published Linux plugins need glibc 2.34. On a host with an older glibc,
 such as a manylinux_2_28 container, rustc cannot load them, so `auto` logs
 that and uses LLVM, and explicit Forge fails.
 
-Forge v0.2.3 writes line tables and function names but no variables in
+Forge v0.2.3 wrote line tables and function names but no variables in
 optimized builds (checked on x86-64 GNU Linux and ARM64 macOS). Breakpoints
-and backtraces work on macOS; the Linux check was of the DWARF only. To inspect
+and backtraces work on macOS; the Linux check was of the DWARF only. This has not been re-checked on v0.3.0. To inspect
 arguments and locals in a release build with `debug = true`, set
 `SOLDR_CODEGEN_BACKEND=llvm` (soldr#5253).
 

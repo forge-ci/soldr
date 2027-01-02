@@ -22,7 +22,7 @@ import check_codegen_plugin_alignment as mod  # noqa: E402  # pylint: disable=wr
 HOST_LINUX = "x86_64-unknown-linux-gnu"
 RUSTC_COMMIT_1_100_1 = "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf"
 SHA_V022 = "34a56b01c0b3f9eebc44b4a747273a6c00facf49a02cee8d7fd70f2247ab2828"
-SHA_V023 = "845ee72357717ac4d254c084e05ba32beffe93e4185012b01697194d9188ae1c"
+SHA_V030 = "41ef2efd4611e9d5844a9b1e95a383b9aae74a4efe00445ad32164007c7a465b"
 
 
 def _forge_id(sha256: str, label: str) -> mod.CodegenIdentity:
@@ -47,9 +47,9 @@ def _llvm_id(label: str) -> mod.CodegenIdentity:
 
 def test_evaluate_aligned_forge_plugins() -> None:
     check = mod.CodegenAlignmentCheck(
-        bootstrap=_forge_id(SHA_V023, "bootstrap"),
-        source=_forge_id(SHA_V023, "source"),
-        pinned_source=_forge_id(SHA_V023, "forge-pins.json"),
+        bootstrap=_forge_id(SHA_V030, "bootstrap"),
+        source=_forge_id(SHA_V030, "source"),
+        pinned_source=_forge_id(SHA_V030, "forge-pins.json"),
         strict=True,
     )
     verdict = mod.evaluate_alignment(check)
@@ -58,24 +58,24 @@ def test_evaluate_aligned_forge_plugins() -> None:
 
 
 def test_evaluate_detects_job_160834942598_plugin_sha256_split() -> None:
-    # Reproduces the exact 0.9.69+dell (34a56b01) vs 0.9.70 (845ee723) cache-wipe split.
+    # Reproduces the exact 0.9.69+dell (34a56b01) vs a newer-pin cache-wipe split.
     diagnostic_check = mod.CodegenAlignmentCheck(
         bootstrap=_forge_id(SHA_V022, "bootstrap-driver-build.log"),
         source=None,
-        pinned_source=_forge_id(SHA_V023, "forge-pins.json"),
+        pinned_source=_forge_id(SHA_V030, "forge-pins.json"),
         strict=False,
     )
     verdict = mod.evaluate_alignment(diagnostic_check)
     assert verdict.status is mod.AlignmentStatus.DRIFT_PLUGIN_SHA256
     assert verdict.exit_code == 0
     assert SHA_V022 in verdict.detail
-    assert SHA_V023 in verdict.detail
+    assert SHA_V030 in verdict.detail
     assert "SOLDR_CODEGEN_IDENTITY" in verdict.detail
 
     strict_check = mod.CodegenAlignmentCheck(
         bootstrap=_forge_id(SHA_V022, "bootstrap-driver-build.log"),
-        source=_forge_id(SHA_V023, "ci-test.log"),
-        pinned_source=_forge_id(SHA_V023, "forge-pins.json"),
+        source=_forge_id(SHA_V030, "ci-test.log"),
+        pinned_source=_forge_id(SHA_V030, "forge-pins.json"),
         strict=True,
     )
     strict_verdict = mod.evaluate_alignment(strict_check)
@@ -85,7 +85,7 @@ def test_evaluate_detects_job_160834942598_plugin_sha256_split() -> None:
 
 def test_evaluate_detects_backend_split_forge_vs_llvm() -> None:
     check = mod.CodegenAlignmentCheck(
-        bootstrap=_forge_id(SHA_V023, "bootstrap"),
+        bootstrap=_forge_id(SHA_V030, "bootstrap"),
         source=_llvm_id("source"),
         pinned_source=None,
         strict=True,
@@ -111,7 +111,7 @@ def test_evaluate_missing_bootstrap_or_source_is_non_fatal() -> None:
     no_boot = mod.CodegenAlignmentCheck(
         bootstrap=None,
         source=None,
-        pinned_source=_forge_id(SHA_V023, "forge-pins.json"),
+        pinned_source=_forge_id(SHA_V030, "forge-pins.json"),
         strict=True,
     )
     no_boot_verdict = mod.evaluate_alignment(no_boot)
@@ -119,7 +119,7 @@ def test_evaluate_missing_bootstrap_or_source_is_non_fatal() -> None:
     assert no_boot_verdict.exit_code == 0
 
     no_src = mod.CodegenAlignmentCheck(
-        bootstrap=_forge_id(SHA_V023, "bootstrap"),
+        bootstrap=_forge_id(SHA_V030, "bootstrap"),
         source=None,
         pinned_source=None,
         strict=True,
@@ -133,7 +133,7 @@ def test_evaluate_detects_source_log_vs_forge_pins_drift() -> None:
     check = mod.CodegenAlignmentCheck(
         bootstrap=_forge_id(SHA_V022, "bootstrap"),
         source=_forge_id(SHA_V022, "source"),
-        pinned_source=_forge_id(SHA_V023, "forge-pins.json"),
+        pinned_source=_forge_id(SHA_V030, "forge-pins.json"),
         strict=True,
     )
     verdict = mod.evaluate_alignment(check)
@@ -156,7 +156,7 @@ def test_parse_codegen_log_and_real_forge_pins() -> None:
         rustc_commit=RUSTC_COMMIT_1_100_1,
         label=str(REAL_FORGE_PINS),
     )
-    assert pinned == _forge_id(SHA_V023, str(REAL_FORGE_PINS))
+    assert pinned == _forge_id(SHA_V030, str(REAL_FORGE_PINS))
 
 
 def test_cli_end_to_end_warning_and_strict_mode(
@@ -193,7 +193,7 @@ def test_cli_end_to_end_warning_and_strict_mode(
     captured = capsys.readouterr()
     assert "::warning::" in captured.out
     assert SHA_V022 in captured.out
-    assert SHA_V023 in captured.out
+    assert SHA_V030 in captured.out
     payload = cast(dict[str, object], json.loads(json_out.read_text(encoding="utf-8")))
     assert payload["status"] == "drift_plugin_sha256"
 
@@ -287,7 +287,7 @@ def test_driver_built_locally_flags_missing_bootstrap_codegen_and_fails_strict(
     aligned_log = tmp_path / "aligned-bootstrap.log"
     aligned_log.write_text(
         f"soldr: info: codegen backend=forge (auto, {HOST_LINUX}, "
-        f"rustc {RUSTC_COMMIT_1_100_1}, plugin sha256={SHA_V023})\n",
+        f"rustc {RUSTC_COMMIT_1_100_1}, plugin sha256={SHA_V030})\n",
         encoding="utf-8",
     )
     ok_code = mod.main(

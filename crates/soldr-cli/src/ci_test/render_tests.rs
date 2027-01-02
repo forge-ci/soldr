@@ -143,7 +143,7 @@ fn ci_stage_report_serialization_matches_contract_and_roundtrips() {
         codegen: Some(CodegenBackendReceipt {
             backend: ResolvedCodegenBackend::Forge,
             plugin_sha256: Some(
-                "845ee72357717ac4d254c084e05ba32beffe93e4185012b01697194d9188ae1c".into(),
+                "41ef2efd4611e9d5844a9b1e95a383b9aae74a4efe00445ad32164007c7a465b".into(),
             ),
             host: Some(TargetSpec::from_stored("x86_64-unknown-linux-gnu")),
             rustc_commit: Some("20ddd01716a87c0fcf06ae4752d85a4abc15bcdf".into()),
@@ -208,7 +208,7 @@ fn resolve_codegen_receipt_handles_forge_pin_and_llvm_fallbacks() {
     assert_eq!(forge.backend, ResolvedCodegenBackend::Forge);
     assert_eq!(
         forge.plugin_sha256.as_deref(),
-        Some("845ee72357717ac4d254c084e05ba32beffe93e4185012b01697194d9188ae1c")
+        Some("41ef2efd4611e9d5844a9b1e95a383b9aae74a4efe00445ad32164007c7a465b")
     );
     assert_eq!(forge.fallback_detail, None);
 
