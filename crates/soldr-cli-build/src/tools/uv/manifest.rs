@@ -347,10 +347,11 @@ pub enum UvRequest<'a> {
         repo: &'a Path,
         scope: PrecheckScope,
     },
-    /// `uvx [--offline] --from git+https://github.com/<pin_or_default> --with pyyaml ci-lint py lint --root <root> [--exclude ...]`
+    /// `uvx [--offline] --from git+https://github.com/<pin_or_default> --with pyyaml ci-lint py lint --root <root> [--baseline <file>] [--exclude ...]`
     UvxCiLintPyLint {
         pin: Option<&'a GitHubPin>,
         root: &'a Path,
+        baseline: Option<&'a Path>,
         excludes: &'a [&'a str],
     },
     /// `uv run [--offline] [--no-project] [--python <ver>] <runner> <args...>`
@@ -480,6 +481,7 @@ impl Manifest {
         managed: &mut ManagedCommand,
         pin: Option<&GitHubPin>,
         root: &Path,
+        baseline: Option<&Path>,
         excludes: &[&str],
     ) {
         self.append_offline(managed);
@@ -492,6 +494,9 @@ impl Manifest {
             .arg(from_url)
             .args(["--with", "pyyaml", "ci-lint", "py", "lint", "--root"])
             .arg(root);
+        if let Some(baseline) = baseline {
+            managed.arg("--baseline").arg(baseline);
+        }
         for exclude in excludes {
             managed.arg("--exclude").arg(exclude);
         }
@@ -611,8 +616,9 @@ impl ToolManifest for Manifest {
             UvRequest::UvxCiLintPyLint {
                 pin,
                 root,
+                baseline,
                 excludes,
-            } => self.append_uvx_py_lint(&mut managed, pin, root, excludes),
+            } => self.append_uvx_py_lint(&mut managed, pin, root, baseline, excludes),
             UvRequest::RunPythonSuite {
                 runner,
                 python,

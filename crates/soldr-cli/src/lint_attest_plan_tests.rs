@@ -1050,7 +1050,21 @@ fn python_lint_steps_enable_basedpyright_threads_and_unified_uvx_ci_lint() {
     );
     assert!(
         !policy_argv.iter().any(|a| a == "--baseline"),
-        "py-policy must not reference deleted ci/py-lint-baseline.json: {policy_argv:?}"
+        "py-policy must not name a baseline the repository lacks: {policy_argv:?}"
+    );
+
+    fs::create_dir_all(dir.path().join("ci")).unwrap();
+    fs::write(dir.path().join("ci/py-lint-baseline.json"), "{}").unwrap();
+    let steps = python_lint_steps(dir.path()).unwrap();
+    let (_, _, policy_argv) = steps
+        .iter()
+        .find(|(gate, _, _)| *gate == "python/all/py-policy")
+        .expect("py-policy step");
+    assert!(
+        policy_argv
+            .windows(2)
+            .any(|pair| pair == ["--baseline", "ci/py-lint-baseline.json"]),
+        "py-policy must use the repository's baseline: {policy_argv:?}"
     );
 }
 

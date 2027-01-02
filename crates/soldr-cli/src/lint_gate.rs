@@ -15,6 +15,17 @@ pub(crate) const CI_LINT_STEP_LABEL: &str = "ci: ci-lint";
 /// soldr's own `ci.toml` pin when it is bumped.
 pub const DEFAULT_CI_YML_PIN: &str = "forge-ci/ci.yml@e6f98059226188eb5f8f4773bb7c8c0d25891f6e";
 
+/// The `PY-002`/`PY-003` ratchet file that ci-lint documents. Its counts may
+/// only go down, and a file it does not list must have none.
+const PY_LINT_BASELINE: &str = "ci/py-lint-baseline.json";
+
+/// The ratchet file, relative to `root`, when the repository has one.
+pub(crate) fn py_lint_baseline(root: &Path) -> Option<&'static Path> {
+    root.join(PY_LINT_BASELINE)
+        .is_file()
+        .then(|| Path::new(PY_LINT_BASELINE))
+}
+
 /// Where the resolved pin came from.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PinSource {
@@ -162,6 +173,7 @@ pub(crate) fn policy_steps(
             UvRequest::UvxCiLintPyLint {
                 pin: Some(&pin),
                 root: Path::new("."),
+                baseline: py_lint_baseline(root),
                 excludes: &["_vender/zccache/**"],
             },
         )?);
