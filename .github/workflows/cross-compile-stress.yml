@@ -112,7 +112,7 @@ jobs:
       # toolchain). SHA + version kept in step with every other build lane; the
       # setup-soldr pin guards assert both stay current.
       - name: Setup soldr
-        uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd
+        uses: zackees/setup-soldr@a6b6b73dfa65590a241e34413dfe406dec4611a5
         with:
           job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
