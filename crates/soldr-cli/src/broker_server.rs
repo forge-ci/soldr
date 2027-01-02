@@ -794,6 +794,7 @@ async fn handle_daemon_control_tunnel(
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let local = running_process::broker::host_identity::current();
     let requested_service = request.service_name.clone();
+    let mut early = Vec::new();
     let existing_endpoint = if request.machine_id == local.machine_id
         && request.boot_id == local.boot_id
     {
@@ -801,7 +802,8 @@ async fn handle_daemon_control_tunnel(
         let lookup = tokio::task::spawn_blocking(move || {
             lookup_state.private_control_endpoint_for_service(&requested_service)
         });
-        let Some(found) = crate::platform::ipc::relay::until_hang_up(&mut stream, lookup).await
+        let Some(found) =
+            crate::platform::ipc::relay::until_hang_up(&mut stream, &mut early, lookup).await
         else {
             return Ok(());
         };
@@ -845,7 +847,7 @@ async fn handle_daemon_control_tunnel(
     let Some(backend) = backend else {
         return Ok(());
     };
-    crate::platform::ipc::relay::relay(stream, backend.into_inner()).await
+    crate::platform::ipc::relay::relay(stream, &early, backend.into_inner()).await
 }
 
 fn retryable_route_refusal(reply: &HelloReply) -> Option<(String, u64)> {

@@ -36,7 +36,7 @@ async fn start(directory: &std::path::Path, name: &str) -> Relayed {
     Relayed {
         client,
         backend,
-        relay: tokio::spawn(relay(client_side, backend_side)),
+        relay: tokio::spawn(relay(client_side, &[], backend_side)),
     }
 }
 
@@ -140,13 +140,79 @@ fn a_long_step_ends_when_the_client_hangs_up_and_not_before() {
     let directory = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     runtime.block_on(async {
         let (client, mut served) = socket_pair(directory.path(), "step").await;
-        assert_eq!(until_hang_up(&mut served, async { 7 }).await, Some(7));
-        let step = until_hang_up(&mut served, std::future::pending::<()>());
+        let mut early = Vec::new();
+        let done = until_hang_up(&mut served, &mut early, async { 7 }).await;
+        assert_eq!(done, Some(7));
+        let step = until_hang_up(&mut served, &mut early, std::future::pending::<()>());
         tokio::pin!(step);
         let connected = tokio::time::timeout(Duration::from_millis(200), &mut step).await;
         assert!(connected.is_err(), "ended while the client was connected");
         drop(client);
         let ended = tokio::time::timeout(Duration::from_secs(10), &mut step).await;
         assert_eq!(ended.expect("noticed the close"), None);
+    });
+}
+
+/// Bytes sent during the step are kept in order and reach the backend before
+/// whatever the client sends later.
+#[test]
+fn bytes_sent_during_a_long_step_reach_the_backend_first() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    runtime.block_on(async {
+        let (mut client, mut served) = socket_pair(directory.path(), "early-c").await;
+        let (mut backend, backend_side) = socket_pair(directory.path(), "early-b").await;
+        client.write_all(b"first ").await.expect("write");
+        client.flush().await.expect("flush");
+
+        let mut early = b"read before, ".to_vec();
+        let step = tokio::time::sleep(Duration::from_millis(200));
+        let done = until_hang_up(&mut served, &mut early, step).await;
+        assert!(done.is_some(), "took early bytes for a hang-up");
+
+        let client_side = async {
+            client.write_all(b"second").await.expect("write");
+            client.flush().await.expect("flush");
+            drop(client);
+        };
+        let mut received = Vec::new();
+        let ((), relayed, read) = within("the relay must end", async {
+            tokio::join!(
+                client_side,
+                relay(served, &early, backend_side),
+                backend.read_to_end(&mut received)
+            )
+        })
+        .await;
+        relayed.expect("relay");
+        read.expect("read");
+        assert_eq!(received, b"read before, first second");
+    });
+}
+
+/// A client cannot make the process buffer without limit, and reaching the
+/// limit is not a hang-up. The unread rest stays in the socket.
+#[test]
+fn early_bytes_are_bounded_and_none_are_lost() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let message: Vec<u8> = (0..MAX_EARLY_BYTES + 10).map(|n| (n % 251) as u8).collect();
+        let (mut client, mut served) = tokio::io::duplex(message.len());
+        client.write_all(&message).await.expect("write");
+        drop(client);
+
+        let mut early = Vec::new();
+        let step = tokio::time::sleep(Duration::from_millis(200));
+        let done = until_hang_up(&mut served, &mut early, step).await;
+        assert!(done.is_some(), "took the limit for a hang-up");
+        assert_eq!(early.len() as u64, MAX_EARLY_BYTES);
+        served.read_to_end(&mut early).await.expect("read the rest");
+        assert!(early == message, "bytes were lost or reordered");
     });
 }

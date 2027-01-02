@@ -309,7 +309,7 @@ where
 /// SessionStart frame + any trailing bytes) so `serve_session_compile` can
 /// re-read the opening SessionStart via session_codec.
 async fn serve_session_takeover<IO>(
-    buf: Vec<u8>,
+    mut buf: Vec<u8>,
     mut io: IO,
     service: &CompileServiceReadiness,
     paths: &SoldrPaths,
@@ -319,7 +319,8 @@ where
 {
     let event_batcher = service.event_batcher.clone();
     // Startup can take two minutes; a client that gave up must not wait it out.
-    let Some(service) = crate::platform::ipc::relay::until_hang_up(&mut io, service.wait()).await
+    let Some(service) =
+        crate::platform::ipc::relay::until_hang_up(&mut io, &mut buf, service.wait()).await
     else {
         return Ok(());
     };
