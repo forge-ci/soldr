@@ -1,7 +1,6 @@
 {
   "src/soldr/__init__.py": {
-    "getattr": 2,
-    "hasattr": 2
+    "getattr": 1
   },
   "tests/conftest.py": {
     "getattr": 4,
@@ -20,18 +19,7 @@
     "monkeypatch.setattr": 2
   },
   "tests/test_pep517_bundle_bins.py": {
-    "getattr": 1,
-    "mock.patch": 6
-  },
-  "tests/test_pep517_pyo3_policy.py": {
-    "mock.patch": 25
-  },
-  "tests/test_pep517_terminated_exit.py": {
-    "hasattr": 1,
-    "monkeypatch.setattr": 1
-  },
-  "tests/test_pep517_tty_echo.py": {
-    "mock.patch": 2
+    "getattr": 1
   },
   "tests/test_push_script.py": {
     "monkeypatch.setattr": 2

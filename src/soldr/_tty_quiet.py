@@ -22,9 +22,16 @@ import os
 import sys
 from collections.abc import Generator
 from contextlib import contextmanager
+from typing import Protocol
 
 import soldr._env as _env
 from soldr._env import EnvKey
+
+
+class _Descriptor(Protocol):
+    """Any stream that can name its file descriptor (`sys.stdin` qualifies)."""
+
+    def fileno(self) -> int: ...
 
 
 # stringly: edge
@@ -34,15 +41,19 @@ def _keep_tty_echo() -> bool:
 
 
 @contextmanager
-def quiet_tty_echo() -> Generator[None, None, None]:
-    """Suppress tty echo for the duration of the block; restore on exit."""
+def quiet_tty_echo(stdin: _Descriptor | None = None) -> Generator[None, None, None]:
+    """Suppress tty echo for the duration of the block; restore on exit.
+
+    `stdin` defaults to `sys.stdin`, read when the block starts, so a caller
+    can name the terminal it means without swapping the global stream.
+    """
     if _keep_tty_echo():
         yield
         return
     try:
         import termios  # pylint: disable=import-outside-toplevel
 
-        fd = sys.stdin.fileno()
+        fd = (sys.stdin if stdin is None else stdin).fileno()
         if not os.isatty(fd):
             raise OSError("stdin is not a tty")
         saved = termios.tcgetattr(fd)

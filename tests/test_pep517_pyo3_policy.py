@@ -12,13 +12,43 @@ import types
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 from unittest import mock
 
+from _pep517_fakes import (
+    MaturinCall,
+    PrepCall,
+    _fixed_env,
+    _home_root,
+    _record_wheel_build,
+    _recording_prep,
+    _session_client,
+    _ticks,
+    fake_deps,
+    maturin_subcommand,
+    option_value,
+)
 from conftest import load_script_module
 
 from soldr import _ConfigSettings, _env
-from soldr._env import EnvKey
+from soldr._async_process import (
+    AsyncCommandOutcome,
+    CleanupState,
+    PartialOutputStatus,
+    PipeDrainState,
+    TerminationReason,
+)
+from soldr._env import EnvKey, EnvMap
+from soldr._pep517_deps import (
+    Clock,
+    HoldBuildLease,
+    MakeSoldrClient,
+    Pep517Deps,
+    PrepEnv,
+    QuerySoldrRoot,
+    RunStreaming,
+)
+from soldr._soldr_client import AsyncSoldrClient
 
 
 def _load_backend() -> Any:
@@ -70,44 +100,48 @@ def _in_project(
             os.chdir(previous)
 
 
-class _PrepCall(NamedTuple):
-    config_settings: _ConfigSettings
-    editable: bool
-
-
-class _BuildEnv(dict[str, str]):
+class _BuildEnv(EnvMap):
     """The environment `_prep_env` hands to the maturin child."""
 
 
 class Pep517Pyo3PolicyTest(unittest.TestCase):
     def setUp(self) -> None:
         self.backend = _load_backend()
-        self.original_query_soldr_root = self.backend._query_soldr_root
-        patcher = mock.patch.object(
-            self.backend,
-            "_query_soldr_root",
-            return_value=Path.home() / ".soldr",
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.original_hold_build_lease = self.backend._hold_build_lease
 
-        @contextlib.contextmanager
-        def no_op_build_lease(_environment):
-            yield
-
-        lease_patcher = mock.patch.object(
-            self.backend, "_hold_build_lease", no_op_build_lease
+    def _prep(
+        self, config_settings: _ConfigSettings = None, *, editable: bool = False
+    ) -> EnvMap:
+        return self.backend._prep_env(
+            config_settings, editable=editable, query_soldr_root=_home_root
         )
-        lease_patcher.start()
-        self.addCleanup(lease_patcher.stop)
+
+    def _deps(
+        self,
+        *,
+        run_streaming: RunStreaming | None = None,
+        make_soldr_client: MakeSoldrClient | None = None,
+        prep_env: PrepEnv | None = None,
+        hold_build_lease: HoldBuildLease | None = None,
+        clock: Clock | None = None,
+        query_soldr_root: QuerySoldrRoot | None = None,
+    ) -> Pep517Deps:
+        """The real `_prep_env` over fakes. A session client answers soldr's
+        session verbs, so a build that asks for stats never reaches the real one."""
+        return fake_deps(
+            prep_env=prep_env or self.backend._prep_env,
+            query_soldr_root=query_soldr_root or _home_root,
+            make_soldr_client=make_soldr_client or _session_client,
+            hold_build_lease=hold_build_lease,
+            run_streaming=run_streaming,
+            clock=clock,
+        )
 
     def test_native_env_never_forces_no_python(self) -> None:
         with _env.patch(
             {EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"},
             remove=[EnvKey.PYO3_NO_PYTHON],
         ):
-            env = self.backend._prep_env()
+            env = self._prep()
         self.assertNotIn("PYO3_NO_PYTHON", env)
 
     def test_local_profile_defaults_to_explicit_fast_dev(self) -> None:
@@ -124,7 +158,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         whatever manifest it happens to run beside.
         """
         with _env.patch({EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"}):
-            env = self.backend._prep_env()
+            env = self._prep()
         project_fields = self.backend._project_dev_profile_options()
         for key, (
             cargo_key,
@@ -151,7 +185,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         """
         with _in_project():
             with _env.patch({EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"}):
-                env = self.backend._prep_env()
+                env = self._prep()
         self.assertEqual(env["CARGO_PROFILE_DEV_OPT_LEVEL"], "0")
         self.assertEqual(env["CARGO_PROFILE_DEV_CODEGEN_UNITS"], "256")
         self.assertEqual(env["CARGO_PROFILE_DEV_DEBUG"], "line-tables-only")
@@ -162,7 +196,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         """The rule that made the original test fail, asserted directly."""
         with _in_project(cargo="[profile.dev]\nopt-level = 3\n"):
             with _env.patch({EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"}):
-                env = self.backend._prep_env()
+                env = self._prep()
         self.assertNotIn(
             "CARGO_PROFILE_DEV_OPT_LEVEL",
             env,
@@ -209,7 +243,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 {EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"},
                 remove=[EnvKey.CARGO_PROFILE_DEV_OPT_LEVEL],
             ):
-                env = self.backend._prep_env()
+                env = self._prep()
         self.assertNotIn("CARGO_PROFILE_DEV_OPT_LEVEL", env)
 
     def test_caller_profile_and_environment_values_win(self) -> None:
@@ -222,7 +256,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
             }
         ):
-            env = self.backend._prep_env()
+            env = self._prep()
         self.assertEqual(env["CARGO_PROFILE_DEV_OPT_LEVEL"], "1")
         self.assertEqual(env["CARGO_PROFILE_DEV_CODEGEN_UNITS"], "32")
         self.assertEqual(env["CARGO_PROFILE_DEV_DEBUG"], "2")
@@ -238,27 +272,28 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 "SOLDR_PEP517_PROFILE": "release",
             }
         )
-        prep_calls: list[_PrepCall] = []
+        prep_calls: list[PrepCall] = []
         child_envs: list[object] = []
 
         def prep(
-            config_settings: _ConfigSettings, *, editable: bool = False
+            config_settings: _ConfigSettings,
+            *,
+            editable: bool,
+            query_soldr_root: QuerySoldrRoot,
         ) -> _BuildEnv:
-            prep_calls.append(_PrepCall(config_settings, editable))
+            prep_calls.append(PrepCall(config_settings, editable))
             return environment
 
-        steps = self.backend._Pep517Steps(
-            prep_env=prep,
-            stats_mode=self.backend._stats_mode,
-            run_streaming=lambda cmd, env: child_envs.append(env),
-        )
+        def run(cmd: list[str], *, env: dict[str, str]) -> None:
+            child_envs.append(env)
+
         self.backend._maturin_pep517(
             "build-wheel",
             config_settings=settings,
             editable=True,
-            steps=steps,
+            deps=self._deps(prep_env=prep, run_streaming=run),
         )
-        self.assertEqual(prep_calls, [_PrepCall(settings, True)])
+        self.assertEqual(prep_calls, [PrepCall(settings, True)])
         child = child_envs[0]
         self.assertEqual(child, environment)
         self.assertIsNot(child, environment)
@@ -266,10 +301,6 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
     def test_wheel_build_prints_default_cache_summary(self) -> None:
         from soldr._async_process import (
             AsyncCommandOutcome,
-            CleanupState,
-            PartialOutputStatus,
-            PipeDrainState,
-            TerminationReason,
         )
         from soldr._soldr_client import AsyncSoldrClient
 
@@ -305,30 +336,27 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
 
         client = AsyncSoldrClient(transport=fake_transport)
         stream = io.StringIO()
-        with mock.patch.object(self.backend, "_prep_env", return_value={}):
-            with mock.patch.object(
-                self.backend, "_make_soldr_client", return_value=client
-            ):
-                with mock.patch.object(
-                    self.backend,
-                    "_run_pep517_streaming",
-                    side_effect=lambda *args, **kwargs: build_calls.append(
-                        (args, kwargs)
-                    ),
-                ):
-                    with mock.patch.object(
-                        self.backend.time, "perf_counter", side_effect=[10.0, 12.25]
-                    ):
-                        with contextlib.redirect_stderr(stream):
-                            self.backend._maturin_pep517(
-                                "build-wheel", build_label="wheel"
-                            )
+
+        def run(cmd: list[str], *, env: dict[str, str]) -> None:
+            build_calls.append(env)
+
+        with contextlib.redirect_stderr(stream):
+            self.backend._maturin_pep517(
+                "build-wheel",
+                build_label="wheel",
+                deps=self._deps(
+                    prep_env=_fixed_env({}),
+                    make_soldr_client=lambda: client,
+                    run_streaming=run,
+                    clock=_ticks([10.0, 12.25]),
+                ),
+            )
 
         self.assertEqual(calls[0][0], ["soldr", "session-start", "--json"])
         self.assertEqual(
             calls[1][0], ["soldr", "session-end", "--id", "pep517-1", "--json"]
         )
-        self.assertEqual(build_calls[0][1]["env"]["ZCCACHE_SESSION_ID"], "pep517-1")
+        self.assertEqual(build_calls[0]["ZCCACHE_SESSION_ID"], "pep517-1")
         self.assertIn("built wheel in 2.2s", stream.getvalue())
         self.assertIn(
             "cache 9 hits / 3 misses (75.0%) | saved 1.5s",
@@ -338,10 +366,6 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
     def test_verbose_build_prints_full_session_stats(self) -> None:
         from soldr._async_process import (
             AsyncCommandOutcome,
-            CleanupState,
-            PartialOutputStatus,
-            PipeDrainState,
-            TerminationReason,
         )
         from soldr._soldr_client import AsyncSoldrClient
 
@@ -388,20 +412,17 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
 
         client = AsyncSoldrClient(transport=fake_transport)
         stream = io.StringIO()
-        with mock.patch.object(
-            self.backend, "_prep_env", return_value={"SOLDR_PEP517_STATS": "full"}
-        ):
-            with mock.patch.object(
-                self.backend, "_make_soldr_client", return_value=client
-            ):
-                with mock.patch.object(self.backend, "_run_pep517_streaming"):
-                    with mock.patch.object(
-                        self.backend.time, "perf_counter", side_effect=[1.0, 2.0]
-                    ):
-                        with contextlib.redirect_stderr(stream):
-                            self.backend._maturin_pep517(
-                                "build-wheel", build_label="wheel"
-                            )
+        with contextlib.redirect_stderr(stream):
+            self.backend._maturin_pep517(
+                "build-wheel",
+                build_label="wheel",
+                deps=self._deps(
+                    prep_env=_fixed_env({"SOLDR_PEP517_STATS": "full"}),
+                    make_soldr_client=lambda: client,
+                    run_streaming=lambda _cmd, *, env: None,
+                    clock=_ticks([1.0, 2.0]),
+                ),
+            )
 
         self.assertIn("soldr PEP 517 details:", stream.getvalue())
         self.assertIn('"phase_profile": {"staged": {}}', stream.getvalue())
@@ -411,10 +432,6 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
     ) -> None:
         from soldr._async_process import (
             AsyncCommandOutcome,
-            CleanupState,
-            PartialOutputStatus,
-            PipeDrainState,
-            TerminationReason,
         )
         from soldr._soldr_client import AsyncSoldrClient
 
@@ -443,22 +460,24 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
 
         client = AsyncSoldrClient(transport=fake_transport)
         stream = io.StringIO()
-        with mock.patch.object(self.backend, "_prep_env", return_value={}):
-            with mock.patch.object(
-                self.backend, "_make_soldr_client", return_value=client
-            ):
-                with mock.patch.object(
-                    self.backend,
-                    "_run_pep517_streaming",
-                    side_effect=subprocess.CalledProcessError(1, "soldr"),
-                ):
-                    with contextlib.redirect_stderr(stream):
-                        # soldr#3401: the hook ends with a message, not a
-                        # traceback-producing CalledProcessError.
-                        with self.assertRaises(SystemExit):
-                            self.backend._maturin_pep517(
-                                "build-wheel", build_label="wheel"
-                            )
+
+        def failing_build(_cmd: list[str], *, env: dict[str, str]) -> None:
+            raise subprocess.CalledProcessError(1, "soldr")
+
+        with contextlib.redirect_stderr(stream):
+            # soldr#3401: the hook ends with a message, not a
+            # traceback-producing CalledProcessError.
+            with self.assertRaises(SystemExit):
+                self.backend._maturin_pep517(
+                    "build-wheel",
+                    build_label="wheel",
+                    deps=self._deps(
+                        prep_env=_fixed_env({}),
+                        make_soldr_client=lambda: client,
+                        run_streaming=failing_build,
+                        clock=_ticks([0.0, 0.0]),
+                    ),
+                )
 
         self.assertEqual(calls[-1][1], "session-end")
         self.assertEqual(stream.getvalue(), "")
@@ -466,7 +485,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
     def test_project_dev_profile_overrides_only_its_explicit_fields(self) -> None:
         with _in_project(cargo="[profile.dev]\nopt-level = 1\ncodegen-units = 32\n"):
             with _env.patch({EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0"}, clear=True):
-                env = self.backend._prep_env()
+                env = self._prep()
         self.assertNotIn("CARGO_PROFILE_DEV_OPT_LEVEL", env)
         self.assertNotIn("CARGO_PROFILE_DEV_CODEGEN_UNITS", env)
         self.assertEqual(env["CARGO_PROFILE_DEV_DEBUG"], "line-tables-only")
@@ -495,9 +514,11 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 },
                 clear=True,
             ):
-                env = self.backend._prep_env()
+                env = self._prep()
                 expected_id = self.backend._project_build_identity()
-                expected_target = self.backend._pep517_target_dir()
+                expected_target = self.backend._pep517_target_dir(
+                    query_soldr_root=_home_root
+                )
         self.assertEqual(env["SOLDR_PEP517_PROJECT_ID"], expected_id)
         self.assertEqual(env["CARGO_TARGET_DIR"], str(expected_target))
         self.assertEqual(Path(env["CARGO_TARGET_DIR"]).parent.name, "pep517")
@@ -517,7 +538,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                         },
                         clear=True,
                     ):
-                        env = self.backend._prep_env()
+                        env = self._prep()
                     target = Path(env["CARGO_TARGET_DIR"])
                     self.assertTrue(target.is_relative_to(selected))
                     self.assertEqual(target.parent.name, "pep517")
@@ -526,10 +547,6 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
     def test_unset_root_follows_selected_official_or_dev_binary(self) -> None:
         from soldr._async_process import (
             AsyncCommandOutcome,
-            CleanupState,
-            PartialOutputStatus,
-            PipeDrainState,
-            TerminationReason,
         )
         from soldr._soldr_client import AsyncSoldrClient
 
@@ -555,18 +572,16 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
 
                 client = AsyncSoldrClient(transport=fake_transport)
                 with self.subTest(name=name):
-                    with mock.patch.object(
-                        self.backend, "_make_soldr_client", return_value=client
-                    ):
-                        resolved = self.original_query_soldr_root({"PATH": name})
+                    resolved = self.backend._query_soldr_root(
+                        {"PATH": name}, make_soldr_client=lambda c=client: c
+                    )
                     self.assertEqual(resolved, selected)
-                    with mock.patch.object(
-                        self.backend, "_query_soldr_root", return_value=resolved
+                    with _env.patch(
+                        {EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "1"}, clear=True
                     ):
-                        with _env.patch(
-                            {EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "1"}, clear=True
-                        ):
-                            env = self.backend._prep_env()
+                        env = self.backend._prep_env(
+                            query_soldr_root=lambda _environment, r=resolved: r,
+                        )
                     self.assertEqual(Path(env["SOLDR_CACHE_DIR"]), selected)
                     self.assertTrue(
                         Path(env["CARGO_TARGET_DIR"]).is_relative_to(selected)
@@ -575,10 +590,6 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
     def test_selected_soldr_root_is_probed_once_per_backend_process(self) -> None:
         from soldr._async_process import (
             AsyncCommandOutcome,
-            CleanupState,
-            PartialOutputStatus,
-            PipeDrainState,
-            TerminationReason,
         )
         from soldr._soldr_client import AsyncSoldrClient
 
@@ -608,9 +619,12 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             "USERPROFILE": "C:/same/home",
         }
         client = AsyncSoldrClient(transport=fake_transport)
-        with mock.patch.object(self.backend, "_make_soldr_client", return_value=client):
-            first = self.original_query_soldr_root(environment)
-            second = self.original_query_soldr_root(dict(environment))
+        first = self.backend._query_soldr_root(
+            environment, make_soldr_client=lambda c=client: c
+        )
+        second = self.backend._query_soldr_root(
+            dict(environment), make_soldr_client=lambda c=client: c
+        )
 
         self.assertEqual(first, selected)
         self.assertEqual(second, selected)
@@ -619,10 +633,6 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
     def test_older_dev_binary_root_uses_status_compatibility_payload(self) -> None:
         from soldr._async_process import (
             AsyncCommandOutcome,
-            CleanupState,
-            PartialOutputStatus,
-            PipeDrainState,
-            TerminationReason,
         )
         from soldr._soldr_client import AsyncSoldrClient
 
@@ -651,10 +661,9 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 )
 
             client = AsyncSoldrClient(transport=fake_transport)
-            with mock.patch.object(
-                self.backend, "_make_soldr_client", return_value=client
-            ):
-                resolved = self.original_query_soldr_root({})
+            resolved = self.backend._query_soldr_root(
+                {}, make_soldr_client=lambda c=client: c
+            )
         self.assertEqual(resolved, selected)
         self.assertEqual(
             seen_argv,
@@ -693,59 +702,74 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                 EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
             }
         ):
-            env = self.backend._prep_env()
+            env = self._prep()
         self.assertEqual(env["PYO3_CROSS_LIB_DIR"], "/caller/python")
         self.assertEqual(env["PYO3_NO_PYTHON"], "0")
 
     def test_build_wheel_forwards_target_and_native_interpreter(self) -> None:
-        calls = []
+        settings = {"target": "x86_64-pc-windows-msvc"}
+        commands: list[list[str]] = []
+        seen: list[PrepCall] = []
         with tempfile.TemporaryDirectory() as raw:
             wheel_dir = Path(raw)
 
-            def fake_pep517(subcommand, *args, **kwargs):
-                calls.append((subcommand, args, kwargs))
+            def run(cmd: list[str], *, env: dict[str, str]) -> None:
+                commands.append(cmd)
                 (wheel_dir / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
             with _env.patch({EnvKey.SOLDR_PEP517_WHEEL_CACHE: "off"}):
-                with mock.patch.object(self.backend, "_maturin_pep517", fake_pep517):
-                    produced = self.backend.build_wheel(
-                        raw, {"target": "x86_64-pc-windows-msvc"}
-                    )
+                produced = self.backend._hook_build_wheel(
+                    self._deps(
+                        run_streaming=run,
+                        prep_env=_recording_prep(self.backend, seen),
+                    ),
+                    raw,
+                    settings,
+                    None,
+                )
 
         self.assertEqual(produced, "demo-0.1.0-py3-none-any.whl")
-        subcommand, args, kwargs = calls[0]
-        self.assertEqual(subcommand, "build-wheel")
-        self.assertEqual(kwargs["build_label"], "wheel")
-        self.assertEqual(
-            kwargs["config_settings"], {"target": "x86_64-pc-windows-msvc"}
+        cmd = commands[0]
+        self.assertEqual(maturin_subcommand(cmd), "build-wheel")
+        self.assertIn(sys.executable, cmd)
+        self.assertEqual(option_value(cmd, "--target"), "x86_64-pc-windows-msvc")
+        self.assertNotIn("--editable", cmd)
+        self.assertTrue(seen)
+        self.assertTrue(
+            all(call.config_settings is settings and not call.editable for call in seen)
         )
-        self.assertFalse(kwargs.get("editable", False))
-        self.assertIn(sys.executable, args)
-        target_index = args.index("--target")
-        self.assertEqual(args[target_index + 1], "x86_64-pc-windows-msvc")
 
     def test_build_editable_threads_settings_into_target_preparation(self) -> None:
-        calls = []
         settings = {"target": "linux-arm64", "editable-profile": "dev"}
+        commands: list[list[str]] = []
+        seen: list[PrepCall] = []
         with tempfile.TemporaryDirectory() as raw:
             wheel_dir = Path(raw)
 
-            def fake_pep517(subcommand, *args, **kwargs):
-                calls.append((subcommand, args, kwargs))
+            def run(cmd: list[str], *, env: dict[str, str]) -> None:
+                commands.append(cmd)
                 (wheel_dir / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
 
             with _env.patch({EnvKey.SOLDR_PEP517_WHEEL_CACHE: "off"}):
-                with mock.patch.object(self.backend, "_maturin_pep517", fake_pep517):
-                    self.backend.build_editable(raw, settings)
+                self.backend._hook_build_editable(
+                    self._deps(
+                        run_streaming=run,
+                        prep_env=_recording_prep(self.backend, seen),
+                    ),
+                    raw,
+                    settings,
+                    None,
+                )
 
-        _, _, kwargs = calls[0]
-        self.assertIs(kwargs["config_settings"], settings)
-        self.assertTrue(kwargs["editable"])
+        self.assertIn("--editable", commands[0])
+        self.assertTrue(
+            any(call.config_settings is settings and call.editable for call in seen)
+        )
 
     def test_wheel_cache_reuses_last_artifact_and_invalidates_on_source_change(
         self,
     ) -> None:
-        calls = []
+        calls: list[MaturinCall] = []
         stream = io.StringIO()
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw) / "project"
@@ -760,11 +784,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             cache = Path(raw) / "cache"
             for directory in (first, second, third):
                 directory.mkdir()
-
-            def fake_pep517(subcommand, *args, **kwargs):
-                calls.append((subcommand, args))
-                out = Path(args[args.index("--out") + 1])
-                (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
+            deps = self._deps(run_streaming=_record_wheel_build(calls))
 
             with _working_in(root):
                 with _env.patch(
@@ -773,31 +793,30 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                         EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
                     }
                 ):
-                    with mock.patch.object(
-                        self.backend, "_maturin_pep517", fake_pep517
-                    ):
+                    self.assertEqual(
+                        self.backend._hook_build_wheel(deps, str(first), None, None),
+                        "demo-0.1.0-py3-none-any.whl",
+                    )
+                    with contextlib.redirect_stderr(stream):
                         self.assertEqual(
-                            self.backend.build_wheel(str(first)),
-                            "demo-0.1.0-py3-none-any.whl",
-                        )
-                        with contextlib.redirect_stderr(stream):
-                            self.assertEqual(
-                                self.backend.build_wheel(str(second)),
-                                "demo-0.1.0-py3-none-any.whl",
-                            )
-                        source.write_bytes(b"other")
-                        modified = source.stat()
-                        os.utime(
-                            source,
-                            ns=(
-                                modified.st_atime_ns,
-                                modified.st_mtime_ns + 1_000_000_000,
+                            self.backend._hook_build_wheel(
+                                deps, str(second), None, None
                             ),
-                        )
-                        self.assertEqual(
-                            self.backend.build_wheel(str(third)),
                             "demo-0.1.0-py3-none-any.whl",
                         )
+                    source.write_bytes(b"other")
+                    modified = source.stat()
+                    os.utime(
+                        source,
+                        ns=(
+                            modified.st_atime_ns,
+                            modified.st_mtime_ns + 1_000_000_000,
+                        ),
+                    )
+                    self.assertEqual(
+                        self.backend._hook_build_wheel(deps, str(third), None, None),
+                        "demo-0.1.0-py3-none-any.whl",
+                    )
 
             self.assertEqual(len(calls), 2)
             self.assertEqual(
@@ -809,7 +828,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
     def test_wheel_cache_ignores_agent_worktrees_but_hashes_external_repos(
         self,
     ) -> None:
-        calls = []
+        calls: list[MaturinCall] = []
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw) / "project"
             root.mkdir()
@@ -830,11 +849,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             first.mkdir()
             second.mkdir()
             third.mkdir()
-
-            def fake_pep517(subcommand, *args, **kwargs):
-                calls.append((subcommand, args))
-                out = Path(args[args.index("--out") + 1])
-                (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
+            deps = self._deps(run_streaming=_record_wheel_build(calls))
 
             with _working_in(root):
                 with _env.patch(
@@ -843,19 +858,16 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                         EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
                     }
                 ):
-                    with mock.patch.object(
-                        self.backend, "_maturin_pep517", fake_pep517
-                    ):
-                        self.backend.build_wheel(str(first))
-                        runtime_source.write_bytes(b"second")
-                        self.backend.build_wheel(str(second))
-                        external_source.write_bytes(b"second")
-                        self.backend.build_wheel(str(third))
+                    self.backend._hook_build_wheel(deps, str(first), None, None)
+                    runtime_source.write_bytes(b"second")
+                    self.backend._hook_build_wheel(deps, str(second), None, None)
+                    external_source.write_bytes(b"second")
+                    self.backend._hook_build_wheel(deps, str(third), None, None)
 
         self.assertEqual(len(calls), 2)
 
     def test_wheel_cache_can_be_disabled(self) -> None:
-        calls = []
+        calls: list[MaturinCall] = []
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw) / "project"
             root.mkdir()
@@ -865,24 +877,17 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             second = Path(raw) / "second"
             first.mkdir()
             second.mkdir()
-
-            def fake_pep517(subcommand, *args, **kwargs):
-                calls.append((subcommand, args))
-                out = Path(args[args.index("--out") + 1])
-                (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
+            deps = self._deps(run_streaming=_record_wheel_build(calls))
 
             with _working_in(root):
                 with _env.patch({EnvKey.SOLDR_PEP517_WHEEL_CACHE: "off"}):
-                    with mock.patch.object(
-                        self.backend, "_maturin_pep517", fake_pep517
-                    ):
-                        self.backend.build_wheel(str(first))
-                        self.backend.build_wheel(str(second))
+                    self.backend._hook_build_wheel(deps, str(first), None, None)
+                    self.backend._hook_build_wheel(deps, str(second), None, None)
 
         self.assertEqual(len(calls), 2)
 
     def test_wheel_cache_ignores_generated_egg_info_metadata(self) -> None:
-        calls = []
+        calls: list[MaturinCall] = []
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw) / "project"
             root.mkdir()
@@ -900,11 +905,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             cache = Path(raw) / "cache"
             first.mkdir()
             second.mkdir()
-
-            def fake_pep517(subcommand, *args, **kwargs):
-                calls.append((subcommand, args))
-                out = Path(args[args.index("--out") + 1])
-                (out / "demo-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
+            deps = self._deps(run_streaming=_record_wheel_build(calls))
 
             with _working_in(root):
                 with _env.patch(
@@ -913,16 +914,13 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                         EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
                     }
                 ):
-                    with mock.patch.object(
-                        self.backend, "_maturin_pep517", fake_pep517
-                    ):
-                        self.backend.build_wheel(
-                            str(first), metadata_directory=str(metadata)
-                        )
-                        sources.write_text("pyproject.toml\npython/demo.egg-info\n")
-                        self.backend.build_wheel(
-                            str(second), metadata_directory=str(metadata)
-                        )
+                    self.backend._hook_build_wheel(
+                        deps, str(first), None, str(metadata)
+                    )
+                    sources.write_text("pyproject.toml\npython/demo.egg-info\n")
+                    self.backend._hook_build_wheel(
+                        deps, str(second), None, str(metadata)
+                    )
 
         self.assertEqual(len(calls), 1)
 
@@ -959,6 +957,7 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
             (root / "pyproject.toml").write_text(
                 _delegate_pyproject("pep517_cache_delegate"), encoding="utf-8"
             )
+            deps = self._deps()
             with mock.patch.dict(sys.modules, {"pep517_cache_delegate": delegate}):
                 with _working_in(root):
                     with _env.patch(
@@ -967,8 +966,8 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
                             EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
                         }
                     ):
-                        self.backend.build_wheel(str(first))
-                        self.backend.build_wheel(str(second))
+                        self.backend._hook_build_wheel(deps, str(first), None, None)
+                        self.backend._hook_build_wheel(deps, str(second), None, None)
 
             self.assertEqual(len(calls), 1)
             self.assertTrue((second / "demo-0.1.0-py3-none-any.whl").is_file())
@@ -1002,23 +1001,32 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         delegate.build_editable = build_editable
         delegate.prepare_metadata_for_build_wheel = prepare_metadata
 
+        deps = self._deps()
         with mock.patch.dict(sys.modules, {"pep517_delegate_test": delegate}):
             with _in_project(pyproject=_delegate_pyproject("pep517_delegate_test")):
                 with _env.patch({EnvKey.RUSTC_WRAPPER: "caller"}):
                     self.assertEqual(
-                        self.backend.get_requires_for_build_wheel({"profile": "dev"}),
+                        self.backend._hook_get_requires(
+                            deps,
+                            self.backend._HookName.GET_REQUIRES_WHEEL,
+                            {"profile": "dev"},
+                        ),
                         ["setuptools"],
                     )
                     self.assertEqual(
-                        self.backend.build_wheel("wheel", {"profile": "dev"}, "meta"),
+                        self.backend._hook_build_wheel(
+                            deps, "wheel", {"profile": "dev"}, "meta"
+                        ),
                         "demo-0.1.0-py3-none-any.whl",
                     )
                     self.assertEqual(
-                        self.backend.build_editable("wheel", {"editable": "1"}, None),
+                        self.backend._hook_build_editable(
+                            deps, "wheel", {"editable": "1"}, None
+                        ),
                         "demo-0.1.0-py3-none-any.whl",
                     )
                     self.assertEqual(
-                        self.backend.prepare_metadata_for_build_wheel("meta", None),
+                        self.backend._hook_prepare_wheel(deps, "meta", None),
                         "demo-0.1.0.dist-info",
                     )
                     self.assertEqual(_env.require(EnvKey.RUSTC_WRAPPER), "caller")
@@ -1044,14 +1052,14 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         state that perturbs the idle-watchdog tests later in this file.
         """
         with _env.patch(remove=[EnvKey.ZCCACHE_STAGED_ARTIFACTS]):
-            env = self.backend._prep_env({"profile": "dev"})
+            env = self._prep({"profile": "dev"})
 
         self.assertEqual(env.get("ZCCACHE_STAGED_ARTIFACTS"), "off")
 
     def test_caller_can_re_enable_staged_artifacts(self) -> None:
         """The default must not override an explicit choice (soldr#1867)."""
         with _env.patch({EnvKey.ZCCACHE_STAGED_ARTIFACTS: "on"}):
-            env = self.backend._prep_env({"profile": "dev"})
+            env = self._prep({"profile": "dev"})
 
         self.assertEqual(env.get("ZCCACHE_STAGED_ARTIFACTS"), "on")
 
@@ -1072,19 +1080,18 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         delegate.build_wheel = build_wheel
         with mock.patch.dict(sys.modules, {"pep517_leased_delegate": delegate}):
             with _in_project(pyproject=_delegate_pyproject("pep517_leased_delegate")):
-                with mock.patch.object(
-                    self.backend, "_hold_build_lease", recording_lease
-                ):
-                    result = self.backend._delegate_hook(
-                        "build_wheel", "wheel", None, None
-                    )
+                result = self.backend._delegate_hook(
+                    self.backend._HookName.BUILD_WHEEL,
+                    "wheel",
+                    None,
+                    None,
+                    deps=self._deps(hold_build_lease=recording_lease),
+                )
         self.assertEqual(result, "demo.whl")
         self.assertEqual(events[0][0], "lease-enter")
         self.assertEqual(events[1:], ["hook", "lease-exit"])
 
     def test_build_lease_helper_uses_pipe_lifetime(self) -> None:
-        from soldr._soldr_client import AsyncSoldrClient
-
         class FakeLease:
             def __init__(self) -> None:
                 self.closed = False
@@ -1103,9 +1110,10 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
 
         client = AsyncSoldrClient(lease_transport=fake_lease_transport)
         environment = {"SOLDR_CACHE_DIR": "/selected/root"}
-        with mock.patch.object(self.backend, "_make_soldr_client", return_value=client):
-            with self.original_hold_build_lease(environment):
-                self.assertFalse(lease.closed)
+        with self.backend._hold_build_lease(
+            environment, make_soldr_client=lambda c=client: c
+        ):
+            self.assertFalse(lease.closed)
         self.assertTrue(lease.closed)
         self.assertEqual(lease.close_timeouts, [10.0])
         self.assertEqual(len(captured_plans), 1)
@@ -1126,14 +1134,17 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
 
         delegate.build_wheel = build_wheel
         delegate.build_editable = build_editable
+        deps = self._deps()
         with mock.patch.dict(sys.modules, {"pep517_profile_delegate_test": delegate}):
             with _in_project(
                 pyproject=_delegate_pyproject("pep517_profile_delegate_test")
             ):
                 with _env.patch({EnvKey.SOLDR_PEP517_PROFILE: "caller"}):
-                    self.backend.build_wheel("wheel", {"profile": "release"}, None)
-                    self.backend.build_editable(
-                        "wheel", {"editable-profile": "dev"}, None
+                    self.backend._hook_build_wheel(
+                        deps, "wheel", {"profile": "release"}, None
+                    )
+                    self.backend._hook_build_editable(
+                        deps, "wheel", {"editable-profile": "dev"}, None
                     )
                     self.assertEqual(
                         _env.require(EnvKey.SOLDR_PEP517_PROFILE), "caller"
@@ -1145,7 +1156,11 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
     def test_delegate_backend_rejects_recursive_soldr(self) -> None:
         with _in_project(pyproject=_delegate_pyproject("soldr")):
             with self.assertRaisesRegex(RuntimeError, "cannot delegate back to soldr"):
-                self.backend.get_requires_for_build_wheel()
+                self.backend._hook_get_requires(
+                    self._deps(),
+                    self.backend._HookName.GET_REQUIRES_WHEEL,
+                    None,
+                )
 
 
 class Pep517IdleWatchdogTest(unittest.TestCase):
