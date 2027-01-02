@@ -55,6 +55,15 @@ Workflow YAML is orchestration-only. Complex decision logic belongs in unit-test
 | `EXPR-002` | Never mix `&&` and `\|\|` in the same `if:` expression | `tests/test_workflow_gate_expressions.py` |
 | `EXPR-003` | No unguarded `always()` on a job with `>= 2` `needs:` dependencies | `tests/test_workflow_gate_expressions.py` |
 | `EXPR-004` | No duplicated multi-op job `if:` gates within a workflow | `tests/test_workflow_gate_expressions.py` |
+| `GEN-043h` | No inline choice `cond && A \|\| B` in `runs-on`, `timeout-minutes`, `strategy`, `env`, `with` or `run` | `soldr lint` (the `ci-lint` commit pinned in `ci.toml`) |
+
+For `GEN-043h`, a planner decides and the YAML reads a field or looks up a table. The `route` job (`forge_route.py`) emits `runner-map`, so a matrix job finds its runner by name:
+
+```yaml
+runs-on: ${{ fromJSON(needs.route.outputs.runner-map || '{}')[matrix.runner] || matrix.runner }}
+```
+
+A plain default `a || b` is fine. For a conditional CLI flag, pass the raw input and let the script decide. Only a value that no earlier step can compute may keep the choice, with `# ci-lint: allow GEN-043h <reason>` on its line.
 
 Canonical two-stage typed planners:
 - `.github/scripts/ci_plan.py` — `ci.yml` mode, docs-only, lint-skip, and E2E lane booleans.

@@ -1,6 +1,6 @@
 ---
 name: soldr-no-stringly
-description: Enforce typed boundaries across Rust, Python, and GitHub Actions YAML in forge-ci/soldr — EnvKey, SoldrError, TargetTriple, lint_stringly (STR001-STR005), PY-002/PY-003, basedpyright strict, env_flag_boundary, and two-stage YAML planners (GEN-043 / EXPR-001..004).
+description: Enforce typed boundaries across Rust, Python, and GitHub Actions YAML in forge-ci/soldr — EnvKey, SoldrError, TargetTriple, lint_stringly (STR001-STR005), PY-002/PY-003, basedpyright strict, env_flag_boundary, and two-stage YAML planners (GEN-043, GEN-043h, EXPR-001..004).
 ---
 
 # soldr-no-stringly
@@ -64,6 +64,11 @@ planner pattern (`ci_plan.py`, `release_plan.py`):
 2. Thin gate jobs run `gate --stage <stage>` against `NEEDS_JSON` + `PLAN_JSON`
    and emit single-boolean `allow_<job>` outputs so downstream `if:` expressions
    stay one flat check.
+3. Values make no inline choice `cond && A || B` (`GEN-043h`: `runs-on`,
+   `timeout-minutes`, `strategy`, `env`, `with`, `run`). Read a planner field or
+   look up a table the planner emits, such as `runner-map` from `forge_route.py`:
+   `fromJSON(needs.route.outputs.runner-map || '{}')[matrix.runner] || matrix.runner`.
+   A plain default `a || b` is fine. Pass raw inputs to scripts for CLI flags.
 
 ## 4. Local verification commands
 
