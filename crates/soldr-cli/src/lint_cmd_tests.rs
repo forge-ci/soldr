@@ -504,6 +504,20 @@ async fn default_lint_plans_ci_toml_linter_before_rust_and_respects_stage_filter
             "py-policy"
         ]
     );
+    let baseline = strings(&["--baseline", "ci/py-lint-baseline.json"]);
+    let names_baseline = |steps: &[PlannedStep]| {
+        steps.iter().any(|step| {
+            matches!(step, PlannedStep::Ci(c) if c.args.windows(2).any(|pair| pair == baseline))
+        })
+    };
+    assert!(!names_baseline(&policy));
+    std::fs::create_dir_all(dir.path().join("ci")).unwrap();
+    std::fs::write(dir.path().join("ci/py-lint-baseline.json"), "{}").unwrap();
+    let with_baseline = only_ci
+        .rust_plan_from(dir.path(), false, &[])
+        .await
+        .unwrap();
+    assert!(names_baseline(&with_baseline));
     let scoped = LintPlan::parse(&strings(&[
         "--only",
         "lint-entrypoint",

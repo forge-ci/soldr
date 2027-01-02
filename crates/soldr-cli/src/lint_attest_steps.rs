@@ -395,6 +395,7 @@ pub(crate) fn python_lint_steps(root: &Path) -> Result<Vec<PythonLintStep>, Sold
         .plan_argv(UvRequest::UvxCiLintPyLint {
             pin: ci_lint_pin.as_ref(),
             root: Path::new("."),
+            baseline: crate::lint_gate::py_lint_baseline(root),
             excludes: &["_vender/zccache/**"],
         })
         .to_utf8_argv()
