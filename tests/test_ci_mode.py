@@ -363,10 +363,7 @@ def test_manual_run_passes_candidate_sha_to_every_checkout_surface() -> None:
     )
     target_run = (ROOT / ".github" / "workflows" / "_ci-target-run.yml").read_text()
     assert "source_ref:" in target_run
-    assert (
-        "ref: ${{ inputs.source_ref || github.sha }}"
-        in target_run
-    )
+    assert "ref: ${{ inputs.source_ref || github.sha }}" in target_run
     for name in (
         "e2e-linux-arm64",
         "e2e-linux-x64-musl",

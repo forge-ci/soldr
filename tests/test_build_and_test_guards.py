@@ -198,10 +198,7 @@ def test_source_driver_reuse_is_exact_sha_opportunistic_and_fails_closed() -> No
     assert "continue-on-error: true" in verify
     # A full dispatch checks out the explicit candidate rather than the dispatch
     # branch; provenance must follow that source ref, with github.sha as fallback.
-    assert (
-        "expected_sha=\"${{ inputs.source_ref || github.sha }}\""
-        in verify
-    )
+    assert 'expected_sha="${{ inputs.source_ref || github.sha }}"' in verify
     assert "verify_shared_source_driver.py" in verify
     assert '--download-outcome "${{ steps.source_driver_download.outcome }}"' in verify
     assert '--expected-sha "$expected_sha"' in verify
