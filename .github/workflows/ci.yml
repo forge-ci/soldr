@@ -562,7 +562,7 @@ jobs:
       # Keep the reviewed planner even on nodes with stale overrides (run 52711678385).
       - name: Install Soldr for lint
         if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
-        uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd
+        uses: zackees/setup-soldr@a6b6b73dfa65590a241e34413dfe406dec4611a5
         env:
           SETUP_SOLDR_SOLDR_URL: ""
           SETUP_SOLDR_SOLDR_SHA256: ""
@@ -866,7 +866,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane python-tests
       - name: Install Soldr for sdist metadata
-        uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd
+        uses: zackees/setup-soldr@a6b6b73dfa65590a241e34413dfe406dec4611a5
         if: ${{ !fromJSON(needs.ci-mode.outputs.plan).skip_sdist }}
         with:
           job-status: ${{ job.status }}
@@ -952,7 +952,7 @@ jobs:
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.13"
-      - uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd
+      - uses: zackees/setup-soldr@a6b6b73dfa65590a241e34413dfe406dec4611a5
         with:
           job-status: ${{ job.status }}
           toolchain: nightly-2026-11-13
@@ -1020,7 +1020,7 @@ jobs:
 
 
       - name: Setup soldr build cache
-        uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd
+        uses: zackees/setup-soldr@a6b6b73dfa65590a241e34413dfe406dec4611a5
         with:
           job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
@@ -1219,7 +1219,7 @@ jobs:
       # binary. Keep setup-soldr's competing archive layers disabled.
       - name: Set up soldr for bootstrap build
         if: steps.bootstrap_cache.outputs.cache-hit != 'true'
-        uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd
+        uses: zackees/setup-soldr@a6b6b73dfa65590a241e34413dfe406dec4611a5
         with:
           job-status: ${{ job.status }}
           toolchain: nightly-2026-11-13
@@ -1994,7 +1994,7 @@ jobs:
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Set up soldr for local driver build
-        uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd
+        uses: zackees/setup-soldr@a6b6b73dfa65590a241e34413dfe406dec4611a5
         with:
           job-status: ${{ job.status }}
           toolchain: nightly-2026-11-13

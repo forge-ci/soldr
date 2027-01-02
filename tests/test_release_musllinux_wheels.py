@@ -36,7 +36,7 @@ def test_release_workflow_builds_and_publishes_musllinux_wheels() -> None:
         REPO_ROOT / ".github" / "scripts" / "release_detect.py"
     ).read_text(encoding="utf-8")
     assert (
-        "uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd" in workflow
+        "uses: zackees/setup-soldr@a6b6b73dfa65590a241e34413dfe406dec4611a5" in workflow
     )
     assert "version: 0.9.27" not in workflow  # one pin: setup-soldr's default
     assert "cross-targets: ${{ matrix.setup_target }}" in workflow

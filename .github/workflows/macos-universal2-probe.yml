@@ -67,7 +67,7 @@ jobs:
           free -h
 
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      - uses: zackees/setup-soldr@fefe6822a8832d7db550ea2baae70b17c0760dcd # dev
+      - uses: zackees/setup-soldr@a6b6b73dfa65590a241e34413dfe406dec4611a5 # dev
         with:
           job-status: ${{ job.status }}
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
