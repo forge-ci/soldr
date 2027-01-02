@@ -363,26 +363,6 @@ fn stable_project_fails_before_ci_scan_even_in_a_nested_member() {
     }
 }
 
-fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args([
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-        ])
-        .args(args)
-        .current_dir(root)
-        .output()
-        .expect("run git");
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        text(&output.stderr)
-    );
-}
-
 /// soldr#5337: with the real pinned `ci-lint`, `soldr lint` fails on a new
 /// direct linter call and names the command that replaces it. The repository's
 /// default branch is `master`: a base fixed at `origin/main` let every call
@@ -400,14 +380,14 @@ fn a_new_legacy_linter_call_fails_soldr_lint() {
     std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
     std::fs::create_dir_all(root.join("tools")).unwrap();
     std::fs::write(root.join("tools/old.sh"), "soldr cargo clippy\n").unwrap();
-    git(root, &["init", "-q", "-b", "master"]);
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-q", "-m", "base"]);
-    git(
-        root,
-        &["remote", "add", "origin", "https://example.invalid/r.git"],
-    );
-    git(root, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    common::block_on_single_thread(async {
+        let git = soldr_core::core::tools::git::fixture::Fixture(root);
+        git.init().await;
+        git.commit("base").await;
+        git.remote_add("origin", "https://example.invalid/r.git")
+            .await;
+        git.update_ref("refs/remotes/origin/master", "HEAD").await;
+    });
 
     let lint = || {
         let output = soldr(root, &["lint", "--check", "--only", "ci-lint"]);
