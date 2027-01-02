@@ -200,7 +200,7 @@ pub(super) async fn freeze_in(
     let mut subsumed_steps = build_subsumed_steps(invocation, include_lint_stages);
     let scope = super::canonical_profile::apply(root, invocation, &host, &target, &mut stages)?;
     let (lint_config, _) = crate::cargo_metadata_soldr::lint_config_from(root)?;
-    if clippy_pass(&lint_config) == ClippyPass::InDylint {
+    if clippy_pass(&lint_config, root) == ClippyPass::InDylint {
         super::clippy_fold::fold_clippy_stage(
             &mut stages,
             &mut compiler_execution_groups,

@@ -317,6 +317,7 @@ pub(crate) fn build_plan_with_decision(
                 skip_cross_dylint: skip_reason.is_some(),
                 clippy_pass: crate::clippy_in_dylint::clippy_pass(
                     &crate::cargo_metadata_soldr::lint_config_from(root)?.0,
+                    root,
                 ),
             };
             plan_steps::push_rust_compile_steps(

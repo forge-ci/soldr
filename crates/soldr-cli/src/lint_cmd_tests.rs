@@ -1341,10 +1341,21 @@ async fn combined_repo_steps(args: &[&str]) -> Vec<(String, String)> {
     std::fs::write(
         dir.path().join("Cargo.toml"),
         "[workspace]\nmembers = []\n\
+         [workspace.metadata.dylint]\nlibraries = [{ path = 'dylints/rules' }]\n\
          [workspace.metadata.soldr.lint]\n\
          clippy_in_dylint = true\ndylint_targets = ['lib', 'bins']\n\
          [workspace.metadata.soldr.cargo]\npackages = 'workspace'\n\
          dev-targets = true\ntarget = 'explicit-host'\nclippy-args = ['-D', 'warnings']\n",
+    )
+    .unwrap();
+    let library = dir.path().join("dylints/rules");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(
+        library.join("rust-toolchain.toml"),
+        format!(
+            "[toolchain]\nchannel = \"{}\"\n",
+            crate::fetch::known_tools::DYLINT_DRIVER_NIGHTLY
+        ),
     )
     .unwrap();
     let plan = LintPlan::parse(&strings(args)).unwrap();

@@ -455,6 +455,7 @@ async fn complete_cargo_run(
         &status,
         &session.repo_root,
         captured_stderr_for_diagnosis.as_deref(),
+        normalized.with_clippy.is_some(),
     );
     let effective_exit_code = if hollow_dylint_reason.is_some() {
         1
@@ -552,10 +553,16 @@ fn detect_hollow_dylint_pass(
     status: &std::process::ExitStatus,
     repo_root: &std::path::Path,
     captured_output: Option<&str>,
+    with_clippy: bool,
 ) -> Option<String> {
-    (prepared.dylint_entrypoint && status.success())
-        .then(|| crate::dylint_libraries::hollow_pass_reason(repo_root, captured_output))
-        .flatten()
+    if !prepared.dylint_entrypoint || !status.success() {
+        return None;
+    }
+    crate::dylint_libraries::hollow_pass_reason(repo_root, captured_output).or_else(|| {
+        with_clippy
+            .then(|| crate::dylint_libraries::clippy_skipped_reason(captured_output))
+            .flatten()
+    })
 }
 
 #[expect(
