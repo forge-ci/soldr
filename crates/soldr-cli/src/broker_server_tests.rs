@@ -373,46 +373,71 @@ fn unique_test_socket_path(temp: &std::path::Path, stem: &str) -> String {
 }
 
 #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
+async fn answer_probe(
+    mut stream: local_socket::Stream,
+    mux: &crate::daemon::session_endpoint::SessionMux,
+) {
+    use kernal_api::rt::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use running_process::broker::backend_sdk::MuxPoll;
+
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        match mux.poll(&buf).expect("mux poll") {
+            MuxPoll::NeedMoreBytes => {
+                let n = stream.read(&mut chunk).await.expect("read probe");
+                assert!(n > 0, "probe client disconnected early");
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            MuxPoll::ProbeAnswered { reply, .. } => {
+                stream.write_all(&reply).await.expect("write probe reply");
+                stream.flush().await.expect("flush probe reply");
+                return;
+            }
+            other => panic!("unexpected mux poll during probe: {other:?}"),
+        }
+    }
+}
+
 async fn register_verified_test_backend(
     service_name: &str,
     service_version: &str,
     session_socket: &str,
 ) -> running_process::broker::backend_handle::BackendHandle {
-    use kernal_api::rt::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    register_verified_test_process(
+        service_name,
+        service_version,
+        session_socket,
+        std::process::id(),
+    )
+    .await
+}
+
+/// `pid` must run this test binary; the endpoint is answered on its behalf.
+async fn register_verified_test_process(
+    service_name: &str,
+    service_version: &str,
+    session_socket: &str,
+    pid: u32,
+) -> running_process::broker::backend_handle::BackendHandle {
     use running_process::broker::backend_handle::{BackendHandle, DaemonProcess};
-    use running_process::broker::backend_sdk::MuxPoll;
     use running_process::broker::protocol::Endpoint;
 
     let endpoint = Endpoint {
         namespace_id: "shared".into(),
         path: session_socket.to_string(),
     };
-    let daemon = DaemonProcess::current_process(endpoint.clone(), Some(30))
+    let mut daemon = DaemonProcess::current_process(endpoint.clone(), Some(30))
         .expect("current_process daemon identity");
+    daemon.pid = pid;
     let mux = crate::daemon::session_endpoint::soldr_session_endpoint_mux(daemon.clone());
     let listener = create_listener(session_socket).expect("bind probe listener");
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
 
     let responder = tokio::spawn(async move {
         let _ = ready_tx.send(());
-        let mut stream = listener.accept().await.expect("accept probe");
-        let mut buf = Vec::new();
-        let mut chunk = [0_u8; 4096];
-        loop {
-            match mux.poll(&buf).expect("mux poll") {
-                MuxPoll::NeedMoreBytes => {
-                    let n = stream.read(&mut chunk).await.expect("read probe");
-                    assert!(n > 0, "probe client disconnected early");
-                    buf.extend_from_slice(&chunk[..n]);
-                }
-                MuxPoll::ProbeAnswered { reply, .. } => {
-                    stream.write_all(&reply).await.expect("write probe reply");
-                    stream.flush().await.expect("flush probe reply");
-                    break;
-                }
-                other => panic!("unexpected mux poll during probe: {other:?}"),
-            }
-        }
+        let stream = listener.accept().await.expect("accept probe");
+        answer_probe(stream, &mux).await;
     });
 
     ready_rx.await.expect("responder scheduled");
@@ -935,4 +960,220 @@ fn quarantined_route_refuses_hello_as_retryable_and_hides_control_endpoint() {
             "quarantined route must produce retryable ErrorRateLimited refusal, got: {reply:?}"
         );
     });
+}
+
+/// A route registered for a copy of this test binary, so that the copy can be
+/// replaced or deleted like an installed daemon (soldr#6053).
+struct RegisteredRoute {
+    state: Arc<BrokerState>,
+    paths: crate::core::SoldrPaths,
+    registered: std::path::PathBuf,
+    service_name: String,
+    image_hash: String,
+}
+
+const ROUTE_VERSION: &str = crate::daemon::backend_handle_adoption::SOLDR_DAEMON_SERVICE_VERSION;
+
+fn registered_route(temp: &std::path::Path) -> RegisteredRoute {
+    let registered = temp.join("installed").join("soldr-daemon");
+    std::fs::create_dir_all(registered.parent().expect("parent")).expect("install dir");
+    std::fs::copy(std::env::current_exe().expect("current_exe"), &registered).expect("copy image");
+    let services = temp.join("services");
+    let paths = crate::core::SoldrPaths::with_root(temp.join("soldr-root"));
+    let installed = crate::daemon::service_definition::install_service_definition_to_dir_for_paths(
+        &services,
+        &paths,
+        &registered,
+    )
+    .expect("install service definition");
+    let image_hash = installed.definition.labels
+        [crate::daemon::backend_handle_adoption::SOLDR_DAEMON_IMAGE_HASH_LABEL]
+        .clone();
+    RegisteredRoute {
+        state: test_broker_state_with_loader(services),
+        paths,
+        registered,
+        service_name: installed.definition.service_name,
+        image_hash,
+    }
+}
+
+impl RegisteredRoute {
+    fn insert(&self, handle: running_process::broker::backend_handle::BackendHandle) {
+        self.state
+            .registry
+            .lock()
+            .unwrap()
+            .insert(BrokerInstanceKey::Shared, handle);
+    }
+
+    /// The endpoint the broker hands out, or its refusal.
+    fn ask(&self, wanted_version: &str) -> Result<String, String> {
+        let hello = Hello {
+            client_min_protocol: PROTOCOL_VERSION,
+            client_max_protocol: PROTOCOL_VERSION,
+            service_name: self.service_name.clone(),
+            wanted_version: wanted_version.into(),
+            peer_pid: std::process::id(),
+            ..Default::default()
+        };
+        let frame = Frame {
+            envelope_version: PROTOCOL_VERSION,
+            kind: FrameKind::Request as i32,
+            payload_protocol: CONTROL_PAYLOAD_PROTOCOL,
+            payload: hello.encode_to_vec(),
+            ..Default::default()
+        };
+        let peer = running_process::broker::server::PeerIdentity {
+            pid: std::process::id(),
+            uid_or_sid: "test-user".into(),
+        };
+        match self.state.route(frame, peer).result.expect("reply result") {
+            hello_reply::Result::Negotiated(negotiated) => Ok(negotiated.backend_pipe),
+            hello_reply::Result::Refused(refused) => Err(refused.reason),
+        }
+    }
+}
+
+/// soldr#6053: an upgrade replaced the registered daemon file while its daemon
+/// kept serving. Every request then re-verified the daemon, one at a time.
+#[test]
+fn a_burst_of_requests_for_a_live_daemon_does_not_queue_after_an_upgrade() {
+    use running_process::broker::backend_handle::DaemonProcess;
+    const REQUESTS: usize = 32;
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let route = registered_route(temp.path());
+    let socket = unique_test_socket_path(temp.path(), "d-burst.session.sock");
+
+    // The claim and placed image let the launcher adopt the daemon too. The
+    // placed file is not a program, so nothing here can start a real daemon.
+    let handle = runtime.block_on(register_verified_test_backend(
+        &route.service_name,
+        ROUTE_VERSION,
+        &socket,
+    ));
+    let daemon: DaemonProcess = handle.daemon_process.clone();
+    let placed = temp.path().join("placed-image");
+    std::fs::write(&placed, b"placed").expect("placed image");
+    route
+        .state
+        .launcher
+        .seed_placed_image(&route.service_name, &route.image_hash, &placed);
+    let claim =
+        crate::daemon::backend_handle_adoption::with_generation_key(&route.service_name, || {
+            crate::daemon::backend_handle_adoption::broker_route_claim_path(&route.paths)
+        });
+    std::fs::create_dir_all(claim.parent().expect("claim dir")).expect("create claim dir");
+    let mut encoded = Vec::new();
+    daemon
+        .encode_probe_identity(&mut encoded)
+        .expect("encode claim");
+    std::fs::write(&claim, encoded).expect("write claim");
+    if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
+        let _ = std::fs::remove_file(&socket);
+    }
+    runtime.spawn({
+        let listener = {
+            let _context = runtime.enter();
+            create_listener(&socket).expect("bind daemon listener")
+        };
+        let mux = Arc::new(crate::daemon::session_endpoint::soldr_session_endpoint_mux(
+            daemon,
+        ));
+        async move {
+            while let Ok(stream) = listener.accept().await {
+                let mux = Arc::clone(&mux);
+                tokio::spawn(async move { answer_probe(stream, &mux).await });
+            }
+        }
+    });
+    route.insert(handle);
+    std::fs::write(&route.registered, b"the next release").expect("upgrade in place");
+
+    let barrier = std::sync::Barrier::new(REQUESTS);
+    let replies: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..REQUESTS)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    route.ask(ROUTE_VERSION)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().expect("request thread"))
+            .collect()
+    });
+    let queued: Vec<_> = replies
+        .iter()
+        .filter_map(|reply| reply.as_ref().err())
+        .collect();
+    assert!(
+        queued.is_empty(),
+        "{} of {REQUESTS} requests were sent back to wait: {}",
+        queued.len(),
+        queued[0]
+    );
+    assert!(replies.iter().all(|reply| reply.as_ref() == Ok(&socket)));
+}
+
+#[test]
+#[ignore = "child process for a_dead_or_replaced_daemon_is_never_handed_out"]
+fn stand_in_daemon() {
+    let _ = io::Read::read_to_end(&mut io::stdin(), &mut Vec::new());
+}
+
+/// soldr#6053: only the verified process with the route's image may be reused.
+#[test]
+fn a_dead_or_replaced_daemon_is_never_handed_out() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let route = registered_route(temp.path());
+    // Without an image the launcher refuses, so only reuse can succeed.
+    std::fs::remove_file(&route.registered).expect("remove registered image");
+    let socket = |name: &str| unique_test_socket_path(temp.path(), name);
+    let register = |socket: &str, pid: u32| {
+        runtime.block_on(register_verified_test_process(
+            &route.service_name,
+            ROUTE_VERSION,
+            socket,
+            pid,
+        ))
+    };
+
+    // A live daemon of this route, but with another image.
+    let mut other_image = register(&socket("d-image.session.sock"), std::process::id());
+    other_image.daemon_process.exe_hash = [0xAA; 32];
+    route.insert(other_image);
+    assert!(route.ask(ROUTE_VERSION).is_err(), "wrong image was reused");
+
+    let mut child = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+        .args(["--ignored", "stand_in_daemon"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn stand-in daemon");
+    let old = socket("d-old.session.sock");
+    route.insert(register(&old, child.id()));
+    assert_eq!(route.ask(ROUTE_VERSION), Ok(old));
+    assert!(route.ask("0.0.1").is_err(), "wrong version was reused");
+
+    child.kill().expect("kill stand-in daemon");
+    child.wait().expect("reap stand-in daemon");
+    assert!(route.ask(ROUTE_VERSION).is_err(), "dead daemon was reused");
+
+    let new = socket("d-new.session.sock");
+    route.insert(register(&new, std::process::id()));
+    assert_eq!(route.ask(ROUTE_VERSION), Ok(new));
 }

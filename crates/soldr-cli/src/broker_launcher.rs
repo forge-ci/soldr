@@ -657,6 +657,20 @@ impl SoldrBackendLauncher {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_placed_image(&self, service_name: &str, image_hash: &str, path: &Path) {
+        let image = PlacedImage {
+            path: path.to_path_buf(),
+            placed_fingerprint: file_fingerprint(path).expect("placed image fingerprint"),
+        };
+        self.routes
+            .lock()
+            .entry(RouteName::new(service_name))
+            .or_default()
+            .placed_images
+            .insert(image_hash.to_string(), image);
+    }
+
     fn cached_placed_image(
         &self,
         request: &BackendLaunchRequest<'_>,
