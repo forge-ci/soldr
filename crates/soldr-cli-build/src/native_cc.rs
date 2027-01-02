@@ -11,6 +11,9 @@
 //!   `SOLDR_NATIVE_CACHE=0` (`false`/`off`/`no`) disables only native wrapping.
 //! - **No double-wrap**: values already starting with a recognized wrapper
 //!   (`KNOWN_WRAPPERS`) are left untouched.
+//! - **Target compilers** (`CC_<triple>`, as `soldr build --target` exports):
+//!   wrapped when set; only Darwin synthesizes a missing one. A launcher
+//!   script whose bytes do not identify its compiler stays unwrapped.
 //! - **Windows**: wraps user-explicit `CC`/`CXX` values only and never
 //!   synthesizes a default `cc`/`c++`, preserving `cc-rs`'s `vcvars`
 //!   autodetection for `cl.exe`. Unix synthesizes bare `cc`/`c++` when unset.
@@ -18,6 +21,7 @@
 use crate::core::SoldrError;
 use soldr_core::core::{CommandEnvExt as _, CommandTargetEnvExt as _, EnvFamily, EnvKey, EnvName};
 use std::ffi::{OsStr, OsString};
+use std::io::Read as _;
 use std::path::Path;
 
 /// Env-var that disables only the native-cache injection. `SOLDR_NATIVE_CACHE=0`
@@ -166,6 +170,9 @@ pub fn inject_native_cache_env(
     // wrapped compiler into both spellings so cc-rs's first lookup key does
     // not fall through to generic `CC`.
     if let Some(triple) = target {
+        // Elsewhere a synthesized `cc` would be the host's compiler.
+        let darwin = soldr_core::core::TargetTriple::from_triple(triple)
+            .is_ok_and(soldr_core::core::TargetTriple::is_darwin);
         for (prefix, default_compiler) in [
             (EnvFamily::Cc, default_c_compiler_for_target(triple)),
             (EnvFamily::Cxx, default_cxx_compiler_for_target(triple)),
@@ -176,7 +183,11 @@ pub fn inject_native_cache_env(
                 triple,
                 default_compiler,
                 &wrapper,
-                synthesize_default,
+                if darwin {
+                    TargetCompilerPolicy::WrapOrSynthesize { synthesize_default }
+                } else {
+                    TargetCompilerPolicy::WrapIdentified
+                },
             );
         }
     }
@@ -202,13 +213,22 @@ pub fn inject_native_cache_env(
     Ok(())
 }
 
+/// How a target-scoped `CC_<triple>` / `CXX_<triple>` is wrapped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetCompilerPolicy {
+    /// Wrap any value; an unset one becomes the default when asked to.
+    WrapOrSynthesize { synthesize_default: bool },
+    /// Wrap only a value that is set and names an identifiable compiler.
+    WrapIdentified,
+}
+
 fn wrap_target_compiler_envs(
     cargo: &mut std::process::Command,
     prefix: EnvFamily,
     triple: &str,
     default_compiler: &str,
     wrapper: &OsStr,
-    synthesize_default: bool,
+    policy: TargetCompilerPolicy,
 ) {
     let dashed = prefix.target(triple);
     let snake = prefix.with_segment(&triple.replace(['-', '.'], "_"));
@@ -216,6 +236,15 @@ fn wrap_target_compiler_envs(
         .or_else(|| command_env_value(cargo, snake.name()))
         .or_else(|| dashed.get_os())
         .or_else(|| snake.get_os());
+    let synthesize_default = match policy {
+        TargetCompilerPolicy::WrapOrSynthesize { synthesize_default } => synthesize_default,
+        TargetCompilerPolicy::WrapIdentified => {
+            if !existing.as_deref().is_some_and(names_identifiable_compiler) {
+                return;
+            }
+            false
+        }
+    };
 
     if let Some(wrapped) =
         wrap_compiler_value(existing, default_compiler, wrapper, synthesize_default)
@@ -226,6 +255,56 @@ fn wrap_target_compiler_envs(
         }
     }
 }
+
+/// Whether the bytes of the compiler in `value` identify the compiler.
+///
+/// The cache keys a C compile on the bytes and the `--version` text of the
+/// executable it is given, and remembers both until that file changes. A
+/// launcher script (`exec real-gcc "$@"`) does not change when `real-gcc` is
+/// upgraded, and a hit would return an object of the old compiler. Binaries are fine, and so are two kinds of script: Soldr's
+/// content-addressed cc drivers and anything in the immutable Nix store.
+fn names_identifiable_compiler(value: &OsStr) -> bool {
+    let Some(value) = value.to_str() else {
+        return false;
+    };
+    let resolved = resolve_compiler_to_abs(value);
+    let Some(resolved) = resolved.to_str() else {
+        return false;
+    };
+    let whole = Path::new(resolved);
+    let executable = if whole.is_file() {
+        whole
+    } else {
+        Path::new(split_leading_executable(resolved).0)
+    };
+    // `/usr/lib/ccache/gcc` and the like: the real path names the wrapper.
+    let Ok(real) = executable.canonicalize() else {
+        return false;
+    };
+    if real.to_str().is_none_or(path_is_known_wrapper) {
+        return false;
+    }
+    if real.starts_with("/nix/store") {
+        return true;
+    }
+    let mut head = Vec::new();
+    let read = std::fs::File::open(&real)
+        .and_then(|file| file.take(SCRIPT_HEAD_BYTES).read_to_end(&mut head));
+    if read.is_err() {
+        return false;
+    }
+    !head.starts_with(b"#!")
+        || head
+            .windows(CC_DRIVER_MARKER.len())
+            .any(|window| window == CC_DRIVER_MARKER)
+}
+
+/// The comment in every cc driver script Soldr generates
+/// (`cc_clang_cross.rs`); the script names its compiler by versioned path.
+const CC_DRIVER_MARKER: &[u8] = b"generated by soldr; content-addressed cc driver";
+
+/// Enough of a script to find [`CC_DRIVER_MARKER`].
+const SCRIPT_HEAD_BYTES: u64 = 4096;
 
 fn command_env_value(command: &std::process::Command, key: &str) -> Option<OsString> {
     command
@@ -380,6 +459,16 @@ fn wrap_compiler_value(
             default_compiler.to_string()
         }
     };
+
+    // cc-rs runs a value that is an existing path as it is, but splits
+    // `<wrapper> <compiler>` on whitespace: a space in either path would turn
+    // a working compile into a failing one. Run such a compiler uncached.
+    let has_space = |path: &str| path.contains(char::is_whitespace);
+    if wrapper.to_str().is_some_and(has_space)
+        || (has_space(&underlying) && Path::new(&underlying).is_file())
+    {
+        return None;
+    }
 
     // Build `<wrapper> <abs-underlying>`. Use OsString throughout so we
     // don't lose non-UTF8 bytes from the wrapper path on Linux/macOS.

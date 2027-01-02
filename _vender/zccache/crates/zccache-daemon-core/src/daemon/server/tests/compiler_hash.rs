@@ -783,6 +783,32 @@ fn warm_rust_tool_identity_reuses_distinct_probe_modes() {
     assert!(start.elapsed() < Duration::from_secs(2));
 }
 
+/// A cc driver script passes its own flags (`/MD`, SDK include paths), and
+/// `--version` shows none of them: two such drivers are two compilers.
+#[tokio::test]
+#[cfg(unix)]
+async fn cc_identity_covers_the_compiler_bytes_behind_one_version_text() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let driver = |name: &str, flag: &str| {
+        let path = temp.path().join(name);
+        let script = format!("#!/bin/sh\n# exec clang-cl {flag}\necho 'clang version 21.1.5'\n");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let dynamic = driver("dynamic", "/MD");
+    let same = driver("same", "/MD");
+    let fixed = driver("static", "/MT");
+    assert_ne!(hash_cc_identity(&dynamic), hash_cc_identity(&fixed));
+    assert_eq!(hash_cc_identity(&dynamic), hash_cc_identity(&same));
+    assert_eq!(
+        hash_cc_identity(&fixed),
+        hash_cc_identity_async(fixed.clone()).await
+    );
+}
+
 #[cfg(target_os = "linux")]
 async fn compile_relocated_linker(
     state: &std::sync::Arc<SharedState>,

@@ -126,7 +126,7 @@ fn build_script_c_in_out_dir_hits_from_a_fresh_target_dir() {
 }
 
 /// The first file named `name` under `dir` (either Cargo build-dir layout).
-fn find_file(dir: &Path, name: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn find_file(dir: &Path, name: &str) -> Option<std::path::PathBuf> {
     for entry in fs::read_dir(dir).ok()? {
         let path = entry.ok()?.path();
         if path.is_dir() {
