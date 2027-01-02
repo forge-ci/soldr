@@ -23,8 +23,10 @@ use std::io::Write as _;
 /// On-disk format version for the persisted compiler-hash cache.
 ///
 /// Bump on any layout change to the `Persisted*` types so the loader
-/// rejects older / newer snapshots instead of mis-decoding them.
-pub(super) const FORMAT_VERSION: u32 = 3;
+/// rejects older / newer snapshots instead of mis-decoding them. Bump it too
+/// when an identity is computed differently: a stored hash is reused for as
+/// long as the compiler file does not change.
+pub(super) const FORMAT_VERSION: u32 = 4;
 
 /// Env override (milliseconds) for the `<compiler> -vV` identity probe
 /// timeout. See [`rustc_probe_timeout`].
