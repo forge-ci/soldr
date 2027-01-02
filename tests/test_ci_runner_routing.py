@@ -80,9 +80,7 @@ EXPECTED = {
         "full_ci_gate": QUICK,
         "build_sdist": ROUTED,
         "release_execution_contract": QUICK,
-        "publish": ROUTED,
         "verify_github_release": QUICK,
-        "publish-pypi": ROUTED,
         "publish-npm": "ubuntu-24.04",
         "release-completeness": QUICK,
         "pre_smoke_gate": QUICK,
@@ -149,6 +147,14 @@ HOSTED_LINUX_EXCEPTIONS = {
         "auto-release.yml",
         "publish-npm",
     ): "REL-013: npm provenance requires a github-hosted runner (forge-ci/ci.yml#665)",
+    (
+        "auto-release.yml",
+        "publish",
+    ): "soldr#6043: the forge uplink sent 483 MB in 20 min (run 53239545176)",
+    (
+        "auto-release.yml",
+        "publish-pypi",
+    ): "soldr#6043: the forge uplink sent 483 MB in 20 min (run 53239545176)",
     (
         "ci.yml",
         "pr-attest",

@@ -803,3 +803,10 @@ def test_release_watchdog_workflow_contract() -> None:
     for job in jobs.entries:
         assert job.runs_on == FORGE_QUICK_RUNS_ON, job.job_id
         assert job.timeout_minutes == 5, job.job_id
+
+
+def test_jobs_that_upload_the_release_run_on_github_runners() -> None:
+    """Run 53239545176 timed out: the forge uplink sent 483 MB in 20 minutes."""
+    jobs = _load_yaml_jobs(AUTO_RELEASE_YML)
+    for job_id in ("publish", "publish-pypi", "publish-npm"):
+        assert jobs.by_id(job_id).runs_on == "ubuntu-24.04", job_id
