@@ -112,6 +112,25 @@ pub(crate) fn resolve_effective_workspace_channel(
     resolve_effective_workspace_channel_in(start_dir, &paths, &env)
 }
 
+/// The channel the workspace at `root` compiles with, when one is named:
+/// `RUSTUP_TOOLCHAIN`, then soldr's toolchain policy, then `rust-toolchain.toml`.
+pub(crate) fn workspace_channel(root: &Path) -> Option<String> {
+    let from_env = ToolchainEnvOverrides::from_process()
+        .rustup_toolchain
+        .filter(|channel| !channel.trim().is_empty());
+    if from_env.is_some() {
+        return from_env;
+    }
+    match resolve_effective_workspace_channel(root).ok()? {
+        Some(channel) => Some(channel),
+        None => {
+            read_rust_toolchain_manifest_from_ancestors(root)
+                .ok()?
+                .channel
+        }
+    }
+}
+
 pub(crate) fn resolve_effective_workspace_channel_in(
     start_dir: &Path,
     paths: &SoldrPaths,

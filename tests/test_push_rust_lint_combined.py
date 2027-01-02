@@ -42,7 +42,7 @@ def runner(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 def _repo(tmp_path: Path, *, on: bool, targets: str = '["lib", "bins"]') -> Path:
-    option = "clippy_in_dylint = true" if on else ""
+    option = "" if on else "clippy_in_dylint = false"
     (tmp_path / "Cargo.toml").write_text(
         MANIFEST.format(option=option, targets=targets), encoding="utf-8"
     )

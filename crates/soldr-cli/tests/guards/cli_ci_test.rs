@@ -1029,3 +1029,53 @@ fn ci_test_headless_exclude_soldr_ui_preserves_workspace_and_fmt() {
         "cargo fmt does not accept --exclude: {fmt_cmd:?}"
     );
 }
+
+/// soldr#6015: this repository and its lint library share the driver's nightly.
+#[test]
+fn this_repository_runs_clippy_inside_dylint() {
+    for extra in [
+        &[][..],
+        &["--no-default-features", "--exclude", "soldr-ui"][..],
+    ] {
+        let mut command = isolated_soldr_command();
+        command
+            .current_dir(workspace_root())
+            .args(["ci-test", "--explain-plan", "--format", "json"])
+            .args(extra)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrLintSeparateClippy);
+        configure_dylint_identity(&mut command);
+        let output = command.output().expect("run soldr ci-test --explain-plan");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let plan: Value = serde_json::from_slice(&output.stdout).expect("JSON plan");
+        assert_eq!(
+            stage_names(&plan),
+            [
+                "rustfmt",
+                "lint-ci",
+                "cargo-deny-bans",
+                "cargo-audit",
+                "cargo-machete",
+                "dylint-library-soldr_dylints",
+                "dylint-workspace",
+                "dylint-test-soldr_dylints",
+                "nextest-compile",
+                "nextest",
+            ]
+        );
+        let command = array(find_stage(&plan, "dylint-workspace"), "command");
+        for expected in ["--with-clippy=lib,bins", "--all-targets", "--workspace"] {
+            assert!(
+                command.iter().any(|arg| arg == expected),
+                "{expected} missing from {command:?}"
+            );
+        }
+        assert_eq!(
+            find_stage(&plan, "nextest-compile")["depends_on"],
+            serde_json::json!(["dylint-workspace"])
+        );
+    }
+}

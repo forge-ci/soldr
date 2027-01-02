@@ -106,9 +106,10 @@ pub struct LintMetadata {
     #[serde(default)]
     pub dylint_targets: Option<Vec<String>>,
     /// Check Clippy and the Dylint libraries in one compiler pass where both
-    /// cover the same packages and platform. Default false: two passes.
+    /// cover the same packages and platform. Absent means soldr decides: one
+    /// pass when both use the compiler whose Dylint driver contains Clippy.
     #[serde(default)]
-    pub clippy_in_dylint: bool,
+    pub clippy_in_dylint: Option<bool>,
     #[serde(default)]
     pub python: PythonLintSetting,
     #[serde(default)]
@@ -395,7 +396,7 @@ pub struct LintConfig {
     pub steps: Vec<LintStep>,
     pub extra: Vec<Vec<String>>,
     pub dylint_targets: Option<Vec<DylintTarget>>,
-    pub clippy_in_dylint: bool,
+    pub clippy_in_dylint: Option<bool>,
     pub python: PythonLintSetting,
     pub shell: ShellLintSetting,
     pub checks: Vec<LintCheckConfig>,
@@ -408,7 +409,7 @@ impl Default for LintConfig {
             steps: LintStep::ALL.to_vec(),
             extra: Vec::new(),
             dylint_targets: None,
-            clippy_in_dylint: false,
+            clippy_in_dylint: None,
             python: PythonLintSetting::default(),
             shell: ShellLintSetting::default(),
             checks: Vec::new(),

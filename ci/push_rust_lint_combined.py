@@ -42,13 +42,17 @@ from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-posi
 # stringly: edge
 # pyrighter: edge
 def parse_clippy_pass(manifest: str) -> ClippyPass:
-    """Read `clippy_in_dylint` from `[workspace.metadata.soldr.lint]`."""
+    """Read `clippy_in_dylint` from `[workspace.metadata.soldr.lint]`.
+
+    Absent means one pass, as in soldr: this repository and its lint library
+    always pin the same nightly.
+    """
     table: object = tomllib.loads(manifest)
     for key in ("workspace", "metadata", "soldr", "lint", "clippy_in_dylint"):
         if not isinstance(table, dict):
-            return ClippyPass.SEPARATE
+            return ClippyPass.IN_DYLINT
         table = cast(Mapping[str, object], table).get(key)
-    return ClippyPass.IN_DYLINT if table is True else ClippyPass.SEPARATE
+    return ClippyPass.SEPARATE if table is False else ClippyPass.IN_DYLINT
 
 
 def clippy_pass(root: Path) -> ClippyPass:

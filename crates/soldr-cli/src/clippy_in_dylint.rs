@@ -2,9 +2,10 @@
 //!
 //! soldr's prebuilt Dylint driver links Clippy, so a single
 //! `soldr cargo dylint --with-clippy` checks a target for both lint families
-//! where `soldr lint` otherwise compiles it twice. A repository opts in with
-//! `[workspace.metadata.soldr.lint] clippy_in_dylint = true`;
-//! `SOLDR_LINT_SEPARATE_CLIPPY=1` restores the two passes for one run.
+//! where `soldr lint` otherwise compiles it twice. That is the default where
+//! both use that driver's compiler. `[workspace.metadata.soldr.lint]
+//! clippy_in_dylint = false` keeps a repository on two passes, and
+//! `SOLDR_LINT_SEPARATE_CLIPPY=1` does so for one run.
 
 use crate::cargo_metadata_soldr::{DylintTarget, LintConfig, LintStep};
 use crate::core::{CommandEnvExt as _, EnvKey, NormalizedPath, SoldrError};
@@ -204,19 +205,36 @@ pub(crate) enum ClippyPass {
 
 /// What `soldr lint` uses in the workspace at `root`.
 pub(crate) fn clippy_pass(config: &LintConfig, root: &Path) -> ClippyPass {
-    let combined = config.clippy_in_dylint
-        && config.steps.contains(&LintStep::Clippy)
+    let combined = config.steps.contains(&LintStep::Clippy)
         && config.steps.contains(&LintStep::Dylint)
         && !EnvKey::SoldrLintSeparateClippy.flag()
         // Dylint compiles nothing without a lint library, so Clippy would
         // not run either.
         && crate::dylint_libraries::toolchain_state(root)
-            .is_ok_and(|state| !matches!(state, LibraryToolchainState::NoLibraries));
+            .is_ok_and(|state| !matches!(state, LibraryToolchainState::NoLibraries))
+        && config
+            .clippy_in_dylint
+            .unwrap_or_else(|| shares_driver_compiler(root));
     if combined {
         ClippyPass::InDylint
     } else {
         ClippyPass::Separate
     }
+}
+
+/// Whether the workspace and its lint libraries both use the nightly whose
+/// published driver contains Clippy. On any other pair, one pass would run a
+/// different Clippy than the workspace's own, or none.
+fn shares_driver_compiler(root: &Path) -> bool {
+    let is_driver_nightly = |channel: Option<String>| {
+        channel.is_some_and(|channel| {
+            channel
+                .strip_prefix(crate::fetch::known_tools::DYLINT_DRIVER_NIGHTLY)
+                .is_some_and(|host| host.is_empty() || host.starts_with('-'))
+        })
+    };
+    is_driver_nightly(crate::toolchain_floating::workspace_channel(root))
+        && is_driver_nightly(crate::dylint_toolchain::lint_library_channel(root))
 }
 
 /// The Cargo selection of one lint step, with target kinds set apart.

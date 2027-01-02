@@ -162,6 +162,38 @@ fn a_driver_that_ignores_the_switch_is_not_trusted() {
     assert!(!has_clippy_driver(drivers.path(), CHANNEL));
 }
 
+/// What `soldr lint` picks for a repository on `workspace` whose lint library
+/// pins `library`, with `option` in its lint table.
+fn picked(option: &str, workspace: &str, library: &str) -> ClippyPass {
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _clean = [
+        EnvKey::RustupToolchain,
+        EnvKey::SoldrDylintToolchain,
+        EnvKey::SoldrDylintConfiguredToolchain,
+        EnvKey::SoldrLintSeparateClippy,
+    ]
+    .map(crate::EnvVarGuard::remove);
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let pin = |channel: &str| format!("[toolchain]\nchannel = \"{channel}\"\n");
+    let library_dir = dir.path().join("dylints/rules");
+    std::fs::create_dir_all(&library_dir).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        format!(
+            "[workspace]\nmembers = []\n\
+             [workspace.metadata.dylint]\nlibraries = [{{ path = \"dylints/rules\" }}]\n\
+             [workspace.metadata.soldr.lint]\n{option}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("rust-toolchain.toml"), pin(workspace)).unwrap();
+    std::fs::write(library_dir.join("rust-toolchain.toml"), pin(library)).unwrap();
+    let (config, _) = crate::cargo_metadata_soldr::lint_config_from(dir.path()).unwrap();
+    clippy_pass(&config, dir.path())
+}
+
 /// soldr#6015: Dylint exits 0 without compiling when it has no library, so a
 /// combined pass there would report a Clippy pass that never ran.
 #[test]
@@ -189,6 +221,40 @@ fn a_workspace_without_lint_libraries_keeps_its_clippy_pass() {
             clippy_pass(&config, dir.path()),
             ClippyPass::Separate,
             "{option:?}"
+        );
+    }
+}
+
+#[test]
+fn one_pass_is_the_default_only_on_the_drivers_compiler() {
+    use crate::fetch::known_tools::DYLINT_DRIVER_NIGHTLY as DRIVER;
+    for (option, workspace, library, expected) in [
+        ("", DRIVER, DRIVER, ClippyPass::InDylint),
+        ("", "1.100.0", DRIVER, ClippyPass::Separate),
+        ("", DRIVER, "nightly-2026-08-15", ClippyPass::Separate),
+        (
+            "clippy_in_dylint = false",
+            DRIVER,
+            DRIVER,
+            ClippyPass::Separate,
+        ),
+        (
+            "clippy_in_dylint = true",
+            "1.100.0",
+            DRIVER,
+            ClippyPass::InDylint,
+        ),
+        (
+            "steps = ['fmt', 'clippy']",
+            DRIVER,
+            DRIVER,
+            ClippyPass::Separate,
+        ),
+    ] {
+        assert_eq!(
+            picked(option, workspace, library),
+            expected,
+            "{option:?} on {workspace} with {library}"
         );
     }
 }
