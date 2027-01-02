@@ -815,6 +815,8 @@ def test_jobs_that_upload_the_release_run_on_github_runners() -> None:
 
 def test_pypi_visibility_check_ends_before_its_job_does() -> None:
     """The check must report the missing files itself, not be killed with the job."""
-    job_minutes = _load_yaml_jobs(AUTO_RELEASE_YML).by_id("publish-pypi").timeout_minutes
+    job_minutes = (
+        _load_yaml_jobs(AUTO_RELEASE_YML).by_id("publish-pypi").timeout_minutes
+    )
     assert isinstance(job_minutes, int)
     assert verify_pypi.DEFAULT_TIMEOUT_SECONDS <= job_minutes * 60 / 2

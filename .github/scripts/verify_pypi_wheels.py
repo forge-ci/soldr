@@ -586,7 +586,9 @@ def main(argv: list[str] | None = None, *, http: HttpClient = HTTP) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="release version, e.g. v0.9.1")
     parser.add_argument("--max-attempts", type=int, default=60)
-    parser.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS)
+    parser.add_argument(
+        "--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS
+    )
     parser.add_argument("--poll-seconds", type=float, default=15.0)
     args = _parse_cli_args(parser, argv)
 
