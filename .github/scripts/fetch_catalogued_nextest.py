@@ -21,7 +21,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import NamedTuple, Protocol, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
@@ -36,7 +36,7 @@ from download_catalogued_asset import (  # noqa: E402
 from download_catalogued_asset import (  # noqa: E402
     download_verified as materialize_asset,
 )
-from toolchain_asset_query import resolve_metadata  # noqa: E402
+from toolchain_asset_query import ResolvedMetadata, resolve_metadata  # noqa: E402
 
 CARGO_NEXTEST_RELEASE_PREFIX = "cargo-nextest-"
 _LATEST_TAGS = frozenset({"", "latest"})
@@ -87,13 +87,33 @@ def canonical_catalogue_version(version: str) -> str:
     return version.removeprefix(CARGO_NEXTEST_RELEASE_PREFIX).removeprefix("v")
 
 
+class ResolveMetadata(Protocol):
+    """`toolchain_asset_query.resolve_metadata`: the wire metadata for one release."""
+
+    def __call__(
+        self,
+        *,
+        tool: str,
+        origin: str | None,
+        tool_manifest_url_override: str | None,
+        platform: str,
+        arch: str,
+        extra: str | None,
+        version: str,
+    ) -> ResolvedMetadata: ...
+
+
 def resolve_catalogued_metadata(
-    *, target: str, version: str, origin: str | None
+    *,
+    target: str,
+    version: str,
+    origin: str | None,
+    resolve: ResolveMetadata = resolve_metadata,
 ) -> AssetMetadata:
     query = query_for_target(target)
     return cast(
         AssetMetadata,
-        resolve_metadata(
+        resolve(
             tool="cargo-nextest",
             origin=origin,
             tool_manifest_url_override=None,

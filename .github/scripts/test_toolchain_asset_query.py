@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import unittest
 import urllib.error
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 from _script_loader import load_script_module, network_faults
 
@@ -96,6 +97,32 @@ def sample_manifest() -> dict:
     }
 
 
+class ScriptedFetch:
+    """`fetch_bytes` stand-in: returns the scripted bodies in order, then fails on any extra call."""
+
+    def __init__(self, *bodies: bytes) -> None:
+        self._bodies = list(bodies)
+        self.urls: list[str] = []
+
+    def __call__(self, url: str, /) -> bytes:
+        self.urls.append(url)
+        if not self._bodies:
+            raise AssertionError(f"unexpected fetch of {url}")
+        return self._bodies.pop(0)
+
+
+class RecordingOrigins:
+    """`toolchain_origins` stand-in: records the origin it was asked for."""
+
+    def __init__(self, origins: list[str]) -> None:
+        self._origins = origins
+        self.asked: list[str | None] = []
+
+    def __call__(self, explicit: str | None, /) -> list[str]:
+        self.asked.append(explicit)
+        return list(self._origins)
+
+
 class ToolchainAssetQueryTests(unittest.TestCase):
     def test_resolve_metadata_follows_verified_root_descriptor(self) -> None:
         catalog = json.dumps(sample_manifest()).encode()
@@ -114,21 +141,24 @@ class ToolchainAssetQueryTests(unittest.TestCase):
                 },
             }
         ).encode()
-        with mock.patch.object(
-            taq, "fetch_bytes", side_effect=[index, catalog]
-        ) as fetch:
-            metadata = taq.resolve_metadata(
-                tool="demo",
-                origin="https://example.test/catalogue",
-                tool_manifest_url_override=None,
-                platform="linux",
-                arch="x86_64",
-                extra="gnu",
-                version="1.2.3",
-            )
+        fetch = ScriptedFetch(index, catalog)
+        metadata = taq.resolve_metadata(
+            tool="demo",
+            origin="https://example.test/catalogue",
+            tool_manifest_url_override=None,
+            platform="linux",
+            arch="x86_64",
+            extra="gnu",
+            version="1.2.3",
+            loader=taq.ManifestLoader(
+                load_one=lambda origin, tool: taq.load_tool_manifest(
+                    origin, tool, fetch=fetch
+                )
+            ),
+        )
 
         self.assertEqual(
-            [call.args[0] for call in fetch.call_args_list],
+            fetch.urls,
             [
                 "https://example.test/catalogue/manifest.json",
                 "https://example.test/catalogue/generations/source-test/demo/manifest.json",
@@ -151,11 +181,10 @@ class ToolchainAssetQueryTests(unittest.TestCase):
                 },
             }
         ).encode()
-        with (
-            mock.patch.object(taq, "fetch_bytes", side_effect=[index, b"{}"]),
-            self.assertRaisesRegex(SystemExit, "sha256 mismatch"),
-        ):
-            taq.load_tool_manifest("https://example.test", "demo")
+        with self.assertRaisesRegex(SystemExit, "sha256 mismatch"):
+            taq.load_tool_manifest(
+                "https://example.test", "demo", fetch=ScriptedFetch(index, b"{}")
+            )
 
     def test_single_multipart_chunk_preserves_multipart_transport(self) -> None:
         manifest = sample_manifest()
@@ -281,19 +310,17 @@ class ToolchainAssetQueryTests(unittest.TestCase):
                 raise taq.NetworkFetchError("HTTP 404", failover=True)
             return loaded
 
-        with (
-            mock.patch.object(
-                taq, "toolchain_origins", return_value=origins
-            ) as resolve,
-            mock.patch.object(
-                taq, "load_tool_manifest", side_effect=unavailable_then_ok
-            ),
-            mock.patch("sys.stderr"),
-        ):
+        resolve = RecordingOrigins(origins)
+        with contextlib.redirect_stderr(io.StringIO()):
             result = taq._load_manifest(  # pylint: disable=protected-access
-                tool="demo", origin=None, tool_manifest_url_override=None
+                tool="demo",
+                origin=None,
+                tool_manifest_url_override=None,
+                loader=taq.ManifestLoader(
+                    origins=resolve, load_one=unavailable_then_ok
+                ),
             )
-        resolve.assert_called_once_with(None)
+        self.assertEqual(resolve.asked, [None])
         self.assertIs(result, loaded)
         self.assertEqual(calls, origins)
 
@@ -303,13 +330,14 @@ class ToolchainAssetQueryTests(unittest.TestCase):
             calls.append(origin)
             raise SystemExit("catalogue descriptor sha256 mismatch for demo")
 
-        with (
-            mock.patch.object(taq, "toolchain_origins", return_value=origins),
-            mock.patch.object(taq, "load_tool_manifest", side_effect=corrupt),
-            self.assertRaisesRegex(SystemExit, "sha256 mismatch"),
-        ):
+        with self.assertRaisesRegex(SystemExit, "sha256 mismatch"):
             taq._load_manifest(  # pylint: disable=protected-access
-                tool="demo", origin=None, tool_manifest_url_override=None
+                tool="demo",
+                origin=None,
+                tool_manifest_url_override=None,
+                loader=taq.ManifestLoader(
+                    origins=RecordingOrigins(origins), load_one=corrupt
+                ),
             )
         self.assertEqual(calls, origins[:1])
 

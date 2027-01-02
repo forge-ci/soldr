@@ -58,7 +58,7 @@ def test_missing_or_non_executable_binary_is_a_named_failure(tmp_path: Path) -> 
 
 
 def test_missing_file_utility_does_not_block_the_release_smoke(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     binary = tmp_path / "soldr"
     binary.write_bytes(b"")
@@ -83,13 +83,10 @@ def test_missing_file_utility_does_not_block_the_release_smoke(
             spawn_error="file not installed",
         )
 
-    monkeypatch.setattr(
-        smoke,
-        "_make_binary_host_client",
-        lambda: AsyncBinaryHostClient(transport=missing_file_transport),
+    smoke.print_file_metadata(
+        binary,
+        make_client=lambda: AsyncBinaryHostClient(transport=missing_file_transport),
     )
-
-    smoke.print_file_metadata(binary)
 
     assert seen_argv == [("file", str(binary))]
     assert "could not run file(1)" in capsys.readouterr().err
@@ -124,7 +121,6 @@ def test_smoke_runs_file_and_both_cli_paths(
             return '{"soldr_version":"0.9.2"}\n'
         raise AssertionError(f"unexpected command: {command}")
 
-    monkeypatch.setattr(smoke, "print_file_metadata", fake_file_metadata)
     fake_tool_transport(
         monkeypatch,
         "soldr",
@@ -136,6 +132,7 @@ def test_smoke_runs_file_and_both_cli_paths(
         binary="soldr",
         expected="0.9.2",
         target_dir=tmp_path,
+        print_metadata=fake_file_metadata,
     )
 
     assert file_calls == [binary]

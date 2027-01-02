@@ -32,6 +32,7 @@ import importlib.util
 import sys
 import tempfile
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -121,7 +122,11 @@ def _parse_cli_args(
     return _CliArgs(wheels=raw.wheels, max_glibc=raw.max_glibc)
 
 
-def main(argv: "list[str] | None" = None) -> int:  # noqa: C901
+def main(  # noqa: C901
+    argv: "list[str] | None" = None,
+    *,
+    make_client: Callable[[], AsyncBinaryHostClient] = _make_binary_host_client,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheels", nargs="+", help="wheel files to inspect")
     parser.add_argument(
@@ -175,7 +180,7 @@ def main(argv: "list[str] | None" = None) -> int:  # noqa: C901
                 failures += 1
                 continue
 
-            client = _make_binary_host_client()
+            client = make_client()
             for binary in binaries:
                 checked += 1
                 try:

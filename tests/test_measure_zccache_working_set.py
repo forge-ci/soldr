@@ -8,7 +8,6 @@ import stat
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 from conftest import load_script_module
 
@@ -167,15 +166,17 @@ def test_the_trial_trims_a_real_copy_and_leaves_the_store_alone(
     assert not any(scratch.iterdir()), "the copy must be removed"
 
 
-def test_the_trial_skips_when_the_copy_would_not_fit(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_the_trial_skips_when_the_copy_would_not_fit(tmp_path: Path) -> None:
     store = _store(tmp_path)
 
-    monkeypatch.setattr(
-        measure.shutil, "disk_usage", lambda _path: SimpleNamespace(free=10)
+    trial = measure.trial_trim(
+        store,
+        450,
+        tmp_path / "missing-soldr",
+        1,
+        tmp_path,
+        free_bytes=lambda _path: 10,
     )
-    trial = measure.trial_trim(store, 450, tmp_path / "missing-soldr", 1, tmp_path)
     assert "skipped" in trial and "need" in trial["skipped"]
 
 

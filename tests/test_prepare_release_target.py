@@ -40,7 +40,6 @@ def test_retry_publishes_only_successful_environment(
     fake_tool_transport(
         monkeypatch, "soldr", lambda plan: (fake_run)(list(plan.argv), check=False)
     )
-    monkeypatch.setattr(prepare.time, "sleep", sleeps.append)
     github_env = tmp_path / "github-env"
     github_env.write_text("EXISTING=yes\n", encoding="utf-8")
 
@@ -48,6 +47,7 @@ def test_retry_publishes_only_successful_environment(
         soldr="/pinned/soldr",
         target="x86_64-unknown-linux-gnu",
         github_env=github_env,
+        sleep=sleeps.append,
     )
 
     assert len(calls) == 2
@@ -71,14 +71,13 @@ def test_retry_exhaustion_is_fatal(monkeypatch, tmp_path: Path) -> None:
             list(plan.argv), check=False
         ),
     )
-    monkeypatch.setattr(prepare.time, "sleep", lambda _delay: None)
-
     with pytest.raises(RuntimeError, match="after 2 attempts.*exit code 17"):
         prepare.prepare_target(
             soldr="soldr",
             target="x86_64-pc-windows-msvc",
             github_env=tmp_path / "github-env",
             attempts=2,
+            sleep=lambda _delay: None,
         )
 
 

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from _script_loader import load_script_module
 
-SCRIPT = Path(__file__).with_name("windows_e2e_policy.py")
-policy = load_script_module(SCRIPT, "windows_e2e_policy")
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)  # pyright: ignore[reportSysPathMutation]
+import windows_e2e_policy as policy  # noqa: E402
 
 
 def test_pushes_always_run_windows_e2e() -> None:
@@ -112,27 +114,29 @@ def test_platform_policy_rejects_partial_full_coverage(
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
-def test_policy_failure_blocks_target_fanout(
-    event: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_policy_failure_blocks_target_fanout(event: str, tmp_path: Path) -> None:
     output = tmp_path / "outputs"
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            str(SCRIPT),
-            "--event-name",
-            event,
-            "--event-path",
-            "",
-            "--full",
-            "--github-output",
-            str(output),
-        ],
-    )
-    monkeypatch.setattr(
-        policy, "decide_windows_e2e", lambda **_: policy.Decision(False, "denied")
-    )
+
+    def denied(
+        *,
+        event_name: str,
+        labels: Sequence[str],
+        changed_paths: Sequence[str],
+        full: bool = False,
+    ) -> policy.Decision:
+        return policy.Decision(False, "denied")
+
     with pytest.raises(ValueError, match="requires all platform"):
-        policy.main()
+        policy.main(
+            [
+                "--event-name",
+                event,
+                "--event-path",
+                "",
+                "--full",
+                "--github-output",
+                str(output),
+            ],
+            decide=denied,
+        )
     assert not output.exists()

@@ -27,9 +27,10 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import AsyncIterator, Callable, Mapping
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -37,13 +38,17 @@ for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AsyncCommandOutcome,
     AsyncSoldrClient,
     AsyncSoldrError,
     AsyncSoldrErrorKind,
+    AsyncSoldrManifest,
     AsyncSoldrOptions,
     OutputStream,
     SoldrCargoBuild,
     SoldrCargoRequest,
+    SoldrCliRequest,
+    StreamChunk,
     TerminationReason,
 )
 
@@ -160,7 +165,7 @@ def _decode_stream(data: bytes | str | None) -> str:
 
 
 async def _stream_probe_build(
-    client: AsyncSoldrClient,
+    client: ProbeClient,
     req: SoldrCargoRequest,
     cmd: list[str],
     project: pathlib.Path,
@@ -202,6 +207,33 @@ async def _stream_probe_build(
     )
 
 
+class ProbeStream(Protocol):
+    """The slice of `AsyncCommandStream` the probe uses: chunks, then one outcome."""
+
+    async def __aenter__(self) -> ProbeStream: ...
+
+    async def __aexit__(self, *exc: object) -> None: ...
+
+    def __aiter__(self) -> AsyncIterator[StreamChunk]: ...
+
+    async def finish(self) -> AsyncCommandOutcome: ...
+
+
+class ProbeClient(Protocol):
+    """The slice of `AsyncSoldrClient` the probe uses: its manifest and one streamed build."""
+
+    @property
+    def manifest(self) -> AsyncSoldrManifest: ...
+
+    async def spawn_stream(
+        self,
+        request: SoldrCliRequest,
+        *,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> ProbeStream: ...
+
+
 def run_probe_build(
     soldr_bin: pathlib.Path,
     project: pathlib.Path,
@@ -209,6 +241,7 @@ def run_probe_build(
     home: pathlib.Path,
     *,
     timeout: float = 600,
+    make_client: Callable[[AsyncSoldrOptions], ProbeClient] = AsyncSoldrClient,
 ) -> subprocess.CompletedProcess[str]:
     """Run the scratch `SOLDR_LINKER=reld` build with live stderr streaming.
 
@@ -216,7 +249,7 @@ def run_probe_build(
     timeout fires (soldr#5669 F2-09). stdout is captured so Cargo's JSON
     artifact messages remain parseable.
     """
-    client = AsyncSoldrClient(AsyncSoldrOptions(program=str(soldr_bin), cwd=project))
+    client = make_client(AsyncSoldrOptions(program=str(soldr_bin), cwd=project))
     req = SoldrCargoRequest(
         SoldrCargoBuild(message_format="json-render-diagnostics"),
         deadline_secs=timeout,

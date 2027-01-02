@@ -214,18 +214,20 @@ def test_github_value_types_validate_repo_ids_and_workflow_names() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_git_manifest_workspace_trust_uses_exact_canonical_path_never_wildcard(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    spaced = tmp_path / "repo with spaces"
-    spaced.mkdir()
+class _NoResolvePath(Path):
+    """A real path whose `resolve` fails: `render` must defer canonicalisation."""
 
-    def _boom(self: Path, strict: bool = False) -> Path:
-        del self, strict
+    def resolve(self, strict: bool = False) -> Path:
+        del strict
         raise AssertionError("Path.resolve() must be deferred out of AsyncGitManifest")
 
-    monkeypatch.setattr(Path, "resolve", _boom)
+
+def test_git_manifest_workspace_trust_uses_exact_canonical_path_never_wildcard(
+    tmp_path: Path,
+) -> None:
+    spaced = _NoResolvePath(tmp_path, "repo with spaces")
+    spaced.mkdir()
+
     manifest = AsyncGitManifest(
         spaced,
         AsyncGitOptions(

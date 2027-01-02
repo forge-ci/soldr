@@ -55,9 +55,7 @@ def test_main_writes_cargo_shim_and_real_tool_env(tmp_path: Path, monkeypatch) -
         assert tool == "cargo"
         return str(real_cargo)
 
-    monkeypatch.setattr(module, "resolve_tool_async", fake_resolve_tool_async)
-
-    module.main()
+    module.main(resolver=fake_resolve_tool_async)
 
     assert f"SOLDR_REAL_CARGO={real_cargo}\n" == github_env.read_text(encoding="utf-8")
     assert f"{shim_dir}\n" == github_path.read_text(encoding="utf-8")

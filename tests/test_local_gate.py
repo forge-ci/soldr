@@ -20,16 +20,21 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
-from typing import NoReturn
-from unittest.mock import AsyncMock
 
 import pytest
-from conftest import git, load_script_module
+from conftest import git
 
 ROOT = Path(__file__).resolve().parent.parent
-GATE = load_script_module(ROOT / "ci" / "local_gate.py", "soldr_local_gate")
+# One module object shared with every test that imports `local_gate`: a second
+# copy would have its own `checks` default, which the refusal guard compares by identity.
+for _p in (ROOT / "ci",):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))  # pyright: ignore[reportSysPathMutation]
+
+import local_gate as gate  # noqa: E402  # pylint: disable=wrong-import-position
 
 # The marker sits at the HEAD of the fake child's output: a "durable" log
 # that kept only the tail would drop it while the bounded-console assertions
@@ -53,11 +58,23 @@ _PASSING_CHILD = (
 )
 
 
-def _stub_checks(*items: object) -> Callable[[str | None], list[object]]:
-    def _checks(_base_ref: str | None = None) -> list[object]:
+def _deps(**changes: object) -> gate.LocalGateDeps:
+    """The real collaborators with the named ones replaced by fakes."""
+    return replace(gate.LocalGateDeps(), **changes)
+
+
+def _stub_checks(*items: gate.Check) -> Callable[[str | None], list[gate.Check]]:
+    def _checks(_base_ref: str | None = None) -> list[gate.Check]:
         return list(items)
 
     return _checks
+
+
+def _git_dir_at(path: Path | None) -> Callable[[Path], Awaitable[Path | None]]:
+    async def _probe(_root: Path) -> Path | None:
+        return path
+
+    return _probe
 
 
 @pytest.fixture(autouse=True)
@@ -75,33 +92,40 @@ def _scrub_ambient_ci_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(key, raising=False)
 
 
-def _failing_check(name: str = "fake failing check", *, nonce: bool = False) -> object:
-    return GATE.Check(
+def _failing_check(
+    name: str = "fake failing check", *, nonce: bool = False
+) -> gate.Check:
+    return gate.Check(
         name,
         (sys.executable, "-c", _FAILING_CHILD),
-        GATE.Lane.GUARDS,
+        gate.Lane.GUARDS,
         tree_nonce=nonce,
     )
 
 
-def _raise_oserror(*_args: object, **_kwargs: object) -> NoReturn:
+def _no_temp_dir(_prefix: str) -> str:
     raise OSError("simulated unwritable temp directory")
 
 
+def _disk_full(_path: Path, _text: str) -> None:
+    raise OSError("disk full (ENOSPC)")
+
+
 def test_failed_check_persists_complete_output_and_prints_a_bounded_tail(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     git_dir = tmp_path / ".git"
     git_dir.mkdir()
-    monkeypatch.setattr(GATE, "_git_dir_async", AsyncMock(return_value=git_dir))
-    monkeypatch.setattr(GATE, "checks", _stub_checks(_failing_check()))
+    deps = _deps(
+        git_dir=_git_dir_at(git_dir), checks_for=_stub_checks(_failing_check())
+    )
 
-    code = GATE.main([])
+    code = gate.main([], deps=deps)
 
     captured = capsys.readouterr()
     out = captured.out
     assert code == 1  # exit behavior is unchanged
-    assert GATE.LOG_EXCERPT.tail_chars == TAIL_CHARS
+    assert gate.LOG_EXCERPT.tail_chars == TAIL_CHARS
     logs = sorted((git_dir / "local-gate" / "logs").rglob("*.log"))
     assert len(logs) == 1  # one durable file for the one failed check
     assert str(logs[0]) in out  # the exact path is echoed
@@ -114,15 +138,13 @@ def test_failed_check_persists_complete_output_and_prints_a_bounded_tail(
     assert "last 20000 of" in out  # the truncation is labeled, not silent
 
 
-def test_each_run_gets_its_own_log_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_each_run_gets_its_own_log_directory(tmp_path: Path) -> None:
     git_dir = tmp_path / ".git"
     git_dir.mkdir()
-    monkeypatch.setattr(GATE, "_git_dir_async", AsyncMock(return_value=git_dir))
+    deps = _deps(git_dir=_git_dir_at(git_dir))
 
-    first = GATE.prepare_log_dir()
-    second = GATE.prepare_log_dir()
+    first = gate.prepare_log_dir(deps)
+    second = gate.prepare_log_dir(deps)
 
     assert first is not None and second is not None
     assert first != second  # parallel gate runs cannot share a file path
@@ -131,23 +153,21 @@ def test_each_run_gets_its_own_log_directory(
 
 
 def test_git_dir_resolves_in_a_clone_and_a_linked_worktree(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Path, tmp_path: Path
 ) -> None:
     git(repo, "commit", "-q", "--allow-empty", "-m", "base")
-    monkeypatch.setattr(GATE, "ROOT", repo)
-    assert asyncio.run(GATE._git_dir_async()) == (repo / ".git").resolve()
+    assert asyncio.run(gate._git_dir_async(repo)) == (repo / ".git").resolve()
 
     linked = tmp_path / "linked"
     git(repo, "worktree", "add", "-q", "-b", "gate-log-wt", str(linked))
     assert (linked / ".git").is_file()  # the shape path arithmetic gets wrong
-    monkeypatch.setattr(GATE, "ROOT", linked)
 
-    linked_git_dir = asyncio.run(GATE._git_dir_async())
+    linked_git_dir = asyncio.run(gate._git_dir_async(linked))
     assert linked_git_dir is not None and linked_git_dir.is_dir()
     assert linked_git_dir != (repo / ".git").resolve()
     assert linked.name in linked_git_dir.parts  # .git/worktrees/<name>: per-worktree
 
-    log_dir = GATE.prepare_log_dir()
+    log_dir = gate.prepare_log_dir(_deps(root=linked))
     assert log_dir is not None
     assert log_dir.is_relative_to(linked_git_dir)
     probe = log_dir / "owned.log"
@@ -160,12 +180,11 @@ def test_a_missing_git_dir_degrades_to_a_temp_log_dir(
 ) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()
-    monkeypatch.setattr(GATE, "ROOT", plain)
     # GIT_DIR points nowhere, so the answer does not depend on whether some
     # ancestor of the temp directory happens to be a repository.
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "no-such-git-dir"))
 
-    log_dir = GATE.prepare_log_dir()
+    log_dir = gate.prepare_log_dir(_deps(root=plain))
 
     err = capsys.readouterr().err
     assert log_dir is not None and log_dir.is_dir()
@@ -178,13 +197,15 @@ def test_a_missing_git_dir_degrades_to_a_temp_log_dir(
 
 
 def test_an_unwritable_log_location_does_not_crash_the_gate(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(GATE, "_git_dir_async", AsyncMock(return_value=None))
-    monkeypatch.setattr(GATE.tempfile, "mkdtemp", _raise_oserror)
-    monkeypatch.setattr(GATE, "checks", _stub_checks(_failing_check()))
+    deps = _deps(
+        git_dir=_git_dir_at(None),
+        make_temp_dir=_no_temp_dir,
+        checks_for=_stub_checks(_failing_check()),
+    )
 
-    code = GATE.main([])
+    code = gate.main([], deps=deps)
 
     captured = capsys.readouterr()
     assert code == 1  # the failure still fails, with or without a log
@@ -200,14 +221,13 @@ def test_an_unwritable_log_location_does_not_crash_the_gate(
 
 
 def test_unwritable_log_preserves_middle_actionable_diagnostic_and_write_error(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """soldr#5453: when saving fails on verbose output whose first actionable error
     is buried after a noisy preamble, keep head, first actionable diagnostic, tail,
     command, and write error without pointing to a missing log path."""
     git_dir = tmp_path / ".git"
     git_dir.mkdir()
-    monkeypatch.setattr(GATE, "_git_dir_async", AsyncMock(return_value=git_dir))
 
     sentinel = "FIRST_LINE_SENTINEL: build started"
     buried_err = "error[E0308]: mismatched types in crates/soldr-cli/src/main.rs:42"
@@ -219,19 +239,18 @@ def test_unwritable_log_preserves_middle_actionable_diagnostic_and_write_error(
         f"sys.stdout.write('z' * {HEAD_CHARS} + '\\n')\n"
         "sys.exit(2)\n"
     )
-    check = GATE.Check(
+    check = gate.Check(
         "verbose failing check",
         (sys.executable, "-c", verbose_child),
-        GATE.Lane.GUARDS,
+        gate.Lane.GUARDS,
     )
-    monkeypatch.setattr(GATE, "checks", _stub_checks(check))
+    deps = _deps(
+        git_dir=_git_dir_at(git_dir),
+        checks_for=_stub_checks(check),
+        write_text=_disk_full,
+    )
 
-    def _fail_write_text(self: Path, *_args: object, **_kwargs: object) -> NoReturn:
-        raise OSError("disk full (ENOSPC)")
-
-    monkeypatch.setattr(Path, "write_text", _fail_write_text)
-
-    code = GATE.main([])
+    code = gate.main([], deps=deps)
 
     captured = capsys.readouterr()
     assert code == 1
@@ -267,14 +286,14 @@ def test_hosted_attestation_notice_surfaces_rejected_receipts_and_redacts_secret
     monkeypatch.setenv("GITHUB_SHA", head_sha)
     monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
-    passing = GATE.Check(
+    passing = gate.Check(
         "passing py-static check",
         (sys.executable, "-c", _PASSING_CHILD),
-        GATE.Lane.PY_STATIC,
+        gate.Lane.PY_STATIC,
     )
-    monkeypatch.setattr(GATE, "checks", _stub_checks(passing))
+    deps = _deps(checks_for=_stub_checks(passing))
 
-    code = GATE.main(["--lane", "lint"])
+    code = gate.main(["--lane", "lint"], deps=deps)
 
     out = capsys.readouterr().out
     summary = summary_file.read_text(encoding="utf-8")
@@ -293,29 +312,30 @@ def test_hosted_attestation_notice_surfaces_rejected_receipts_and_redacts_secret
 
 
 def test_a_nonce_proof_failure_persists_its_provenance(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     git_dir = tmp_path / ".git"
     git_dir.mkdir()
-    monkeypatch.setattr(GATE, "_git_dir_async", AsyncMock(return_value=git_dir))
-    monkeypatch.setattr(
-        GATE, "ROOT", tmp_path
-    )  # the nonce file lands in the throwaway tree
     # Runs, exits clean, never echoes the nonce: `_run` rewrites this into a
     # failure whose added provenance must reach the durable log as well.
     # zackees/ci.yml#414: a missing echo is NOT another worktree's blame --
     # the verdict names the exit code, suggests a rerun, and must never carry
     # the destructive "stop the other session's container" advice.
     child = "import sys\nsys.exit(0)\n"
-    check = GATE.Check(
+    check = gate.Check(
         "fake nonce check",
         (sys.executable, "-c", child),
-        GATE.Lane.TESTS,
+        gate.Lane.TESTS,
         tree_nonce=True,
     )
-    monkeypatch.setattr(GATE, "checks", _stub_checks(check))
+    # the nonce file lands in the throwaway tree
+    deps = _deps(
+        root=tmp_path,
+        git_dir=_git_dir_at(git_dir),
+        checks_for=_stub_checks(check),
+    )
 
-    code = GATE.main([])
+    code = gate.main([], deps=deps)
 
     out = capsys.readouterr().out
     assert code == 1  # the proof failure is a failure, as before
@@ -326,16 +346,16 @@ def test_a_nonce_proof_failure_persists_its_provenance(
     assert (
         "exited 0 without echoing a nonce" in body
     )  # the #414 rewrite reaches the log...
-    assert GATE.NONCE_MARKER in body  # ...with its expected/seen provenance
+    assert gate.NONCE_MARKER in body  # ...with its expected/seen provenance
     assert "zackees/ci.yml#414" in body
     assert "Stop or remove" not in body, (
         "no-echo must never blame another worktree's container"
     )
-    assert not (tmp_path / GATE.NONCE_FILE).exists()  # nonce cleanup unchanged
+    assert not (tmp_path / gate.NONCE_FILE).exists()  # nonce cleanup unchanged
 
 
 def test_a_different_nonce_keeps_the_other_worktree_blame(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """zackees/ci.yml#414: ONLY a runner that echoed a different nonce gets
     the wrong-worktree verdict with its (destructive, and here correct)
@@ -343,18 +363,20 @@ def test_a_different_nonce_keeps_the_other_worktree_blame(
 
     git_dir = tmp_path / ".git"
     git_dir.mkdir()
-    monkeypatch.setattr(GATE, "_git_dir_async", AsyncMock(return_value=git_dir))
-    monkeypatch.setattr(GATE, "ROOT", tmp_path)
-    child = f"print({GATE.NONCE_MARKER!r} + '{'0' * 32}')\n"
-    check = GATE.Check(
+    child = f"print({gate.NONCE_MARKER!r} + '{'0' * 32}')\n"
+    check = gate.Check(
         "fake other-tree check",
         (sys.executable, "-c", child),
-        GATE.Lane.TESTS,
+        gate.Lane.TESTS,
         tree_nonce=True,
     )
-    monkeypatch.setattr(GATE, "checks", _stub_checks(check))
+    deps = _deps(
+        root=tmp_path,
+        git_dir=_git_dir_at(git_dir),
+        checks_for=_stub_checks(check),
+    )
 
-    assert GATE.main([]) == 1
+    assert gate.main([], deps=deps) == 1
     body = sorted((git_dir / "local-gate" / "logs").rglob("*.log"))[0].read_text(
         encoding="utf-8"
     )
@@ -363,7 +385,7 @@ def test_a_different_nonce_keeps_the_other_worktree_blame(
 
 
 def test_a_failed_runner_reports_its_exit_code_and_suggests_a_rerun(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """zackees/ci.yml#414: the soldr 2026-10-22 case -- bosn setup died
     (reaped Docker output) before any test ran, no nonce was ever echoed,
@@ -372,18 +394,20 @@ def test_a_failed_runner_reports_its_exit_code_and_suggests_a_rerun(
 
     git_dir = tmp_path / ".git"
     git_dir.mkdir()
-    monkeypatch.setattr(GATE, "_git_dir_async", AsyncMock(return_value=git_dir))
-    monkeypatch.setattr(GATE, "ROOT", tmp_path)
     child = "import sys\nprint('bosn run: ensure of stack cook failed (job 602)')\nsys.exit(2)\n"
-    check = GATE.Check(
+    check = gate.Check(
         "fake dying runner",
         (sys.executable, "-c", child),
-        GATE.Lane.TESTS,
+        gate.Lane.TESTS,
         tree_nonce=True,
     )
-    monkeypatch.setattr(GATE, "checks", _stub_checks(check))
+    deps = _deps(
+        root=tmp_path,
+        git_dir=_git_dir_at(git_dir),
+        checks_for=_stub_checks(check),
+    )
 
-    assert GATE.main([]) == 1
+    assert gate.main([], deps=deps) == 1
     capsys.readouterr()
     body = sorted((git_dir / "local-gate" / "logs").rglob("*.log"))[0].read_text(
         encoding="utf-8"
@@ -398,19 +422,18 @@ def test_a_failed_runner_reports_its_exit_code_and_suggests_a_rerun(
 
 
 def test_successful_checks_write_no_logs_and_stay_concise(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     git_dir = tmp_path / ".git"
     git_dir.mkdir()
-    monkeypatch.setattr(GATE, "_git_dir_async", AsyncMock(return_value=git_dir))
-    check = GATE.Check(
+    check = gate.Check(
         "fake passing check",
         (sys.executable, "-c", _PASSING_CHILD),
-        GATE.Lane.GUARDS,
+        gate.Lane.GUARDS,
     )
-    monkeypatch.setattr(GATE, "checks", _stub_checks(check))
+    deps = _deps(git_dir=_git_dir_at(git_dir), checks_for=_stub_checks(check))
 
-    code = GATE.main([])
+    code = gate.main([], deps=deps)
 
     out = capsys.readouterr().out
     assert code == 0
@@ -425,7 +448,7 @@ def test_cli_base_ref_is_accepted_and_forwarded(
 ) -> None:
     """`soldr lint attest-plan` passes `--base-ref <sha>` to `ci/local_gate.py`."""
     base_sha = "0123456789abcdef0123456789abcdef01234567"
-    code = GATE.main(["--lane", "guards", "--base-ref", base_sha, "--list"])
+    code = gate.main(["--lane", "guards", "--base-ref", base_sha, "--list"])
 
     out = capsys.readouterr().out
     assert code == 0
@@ -444,7 +467,7 @@ def test_merge_group_retains_loc_ceiling_and_diff_ratchets(
     monkeypatch.delenv("SOLDR_SIGNED_MAIN_LINT", raising=False)
     monkeypatch.delenv("SOLDR_HOSTED_LINT_ATTESTATION", raising=False)
 
-    code = GATE.main(["--lane", "lint", "--list"])
+    code = gate.main(["--lane", "lint", "--list"])
 
     out = capsys.readouterr().out
     assert code == 0
@@ -475,14 +498,14 @@ def test_merge_group_threads_base_sha_from_env_and_event_payload(
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_file))
     monkeypatch.setenv("BASE_SHA", env_sha)
 
-    assert GATE.main(["--lane", "lint", "--list"]) == 0
+    assert gate.main(["--lane", "lint", "--list"]) == 0
     out_env = capsys.readouterr().out
     assert f"loc_ratchet.py --base-ref {env_sha}" in out_env
     assert f"swallowed_stdio_ratchet.py --base-ref {env_sha}" in out_env
     assert f"check_base_sha_script_compat.py --base-ref {env_sha}" in out_env
 
     monkeypatch.delenv("BASE_SHA", raising=False)
-    assert GATE.main(["--lane", "lint", "--list"]) == 0
+    assert gate.main(["--lane", "lint", "--list"]) == 0
     out_payload = capsys.readouterr().out
     assert f"loc_ratchet.py --base-ref {payload_sha}" in out_payload
     assert f"swallowed_stdio_ratchet.py --base-ref {payload_sha}" in out_payload
@@ -499,7 +522,7 @@ def test_loc_ceiling_runs_on_non_pr_events_without_base_ref(
     monkeypatch.delenv("SOLDR_SIGNED_MAIN_LINT", raising=False)
     monkeypatch.delenv("SOLDR_HOSTED_LINT_ATTESTATION", raising=False)
 
-    assert GATE.main(["--lane", "lint", "--list"]) == 0
+    assert gate.main(["--lane", "lint", "--list"]) == 0
     out = capsys.readouterr().out
     assert "loc_ceiling.py" in out
     assert "loc_ratchet.py" not in out
@@ -507,7 +530,7 @@ def test_loc_ceiling_runs_on_non_pr_events_without_base_ref(
 
 
 def test_python_and_ci_lints_use_soldr() -> None:
-    all_checks = {c.name: c.argv for c in GATE.checks()}
+    all_checks = {c.name: c.argv for c in gate.checks()}
     assert all_checks["Python lint"] == ("soldr", "lint", "--just-python", "--check")
     assert not any(
         tool in argv
@@ -531,22 +554,21 @@ def test_merge_group_passes_resolved_base_ref_into_checks_and_runs_cleanly(
     git_dir = tmp_path / ".git"
     git_dir.mkdir()
     monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
-    monkeypatch.setattr(GATE, "_git_dir_async", AsyncMock(return_value=git_dir))
 
     seen_base_refs: list[str | None] = []
-    passing = GATE.Check(
+    passing = gate.Check(
         "merge-group passing check",
         (sys.executable, "-c", _PASSING_CHILD),
-        GATE.Lane.GUARDS,
+        gate.Lane.GUARDS,
     )
 
-    def _recording_checks(base_ref: str | None = None) -> list[object]:
+    def _recording_checks(base_ref: str | None = None) -> list[gate.Check]:
         seen_base_refs.append(base_ref)
         return [passing]
 
-    monkeypatch.setattr(GATE, "checks", _recording_checks)
+    deps = _deps(git_dir=_git_dir_at(git_dir), checks_for=_recording_checks)
 
-    code = GATE.main([])
+    code = gate.main([], deps=deps)
 
     out = capsys.readouterr().out
     assert code == 0
@@ -568,7 +590,7 @@ def test_signed_main_lint_forwards_base_ref_to_push_rust_lint(
     monkeypatch.setenv("SOLDR_SIGNED_MAIN_LINT", "true")
 
     # Default fallback resolves HEAD^ and forwards --base-ref to push_rust_lint.py.
-    code = GATE.main(["--lane", "lint", "--list"])
+    code = gate.main(["--lane", "lint", "--list"])
     out = capsys.readouterr().out
     assert code == 0
     parent_sha = git(ROOT, "rev-parse", "HEAD^").strip()
@@ -579,28 +601,27 @@ def test_signed_main_lint_forwards_base_ref_to_push_rust_lint(
     event_file = tmp_path / "push-event.json"
     event_file.write_text(f'{{"before": "{grandparent_sha}"}}\n', encoding="utf-8")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_file))
-    assert GATE.main(["--lane", "lint", "--list"]) == 0
+    assert gate.main(["--lane", "lint", "--list"]) == 0
     out_before = capsys.readouterr().out
     assert f"ci/push_rust_lint.py --base-ref {grandparent_sha}" in out_before
 
     # All-zeros `before` (new branch / force-create) falls back safely to HEAD^.
     event_file.write_text(f'{{"before": "{"0" * 40}"}}\n', encoding="utf-8")
-    assert GATE.main(["--lane", "lint", "--list"]) == 0
+    assert gate.main(["--lane", "lint", "--list"]) == 0
     out_zeros = capsys.readouterr().out
     assert f"ci/push_rust_lint.py --base-ref {parent_sha}" in out_zeros
 
 
 def test_exclusive_check_prints_concise_push_rust_lint_summary_on_pass(
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """forge-ci/soldr#5798 Item #13: passing exclusive checks echo concise
     per-target timing/skip summaries from push_rust_lint.py instead of hiding
     a 20-minute black box behind one `ok` line."""
-    check = GATE.Check(
+    check = gate.Check(
         "Clippy and Dylint for all declared targets",
         ("uv", "run", "python", "ci/push_rust_lint.py"),
-        GATE.Lane.RUST,
+        gate.Lane.RUST,
         exclusive=True,
     )
     output = "\n".join(
@@ -613,13 +634,12 @@ def test_exclusive_check_prints_concise_push_rust_lint_summary_on_pass(
             "dylint x86_64-unknown-linux-gnu: exit 0 in 31.20s",
         ]
     )
-    monkeypatch.setattr(
-        GATE,
-        "_run",
-        lambda c: GATE.Result(c, 0, 49.6, output),
-    )
-    results: list[object] = []
-    GATE._run_exclusive_checks([check], results)
+
+    def _canned_run(c: gate.Check, _deps: gate.LocalGateDeps) -> gate.Result:
+        return gate.Result(c, 0, 49.6, output)
+
+    results: list[gate.Result] = []
+    gate._run_exclusive_checks([check], results, _deps(run_check=_canned_run))
     printed = capsys.readouterr().out
     assert "cross dylint: SKIPPED (soldr#3787)" in printed
     assert "push_rust_lint: running 9 check(s)" in printed
@@ -633,7 +653,7 @@ def test_merge_group_fallback_only_checks_host(
 ) -> None:
     monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
     assert (
-        GATE.main(["--lane", "lint", "--rust-lint-scope", "full_cross", "--list"]) == 0
+        gate.main(["--lane", "lint", "--rust-lint-scope", "full_cross", "--list"]) == 0
     )
     out = capsys.readouterr().out
     assert (
@@ -653,7 +673,7 @@ def test_hosted_rust_proof_is_cross_target_and_signed_main_uses_base_sha(
     monkeypatch.setenv("SOLDR_SIGNED_MAIN_LINT", "true")
     monkeypatch.setenv("BASE_SHA", base_sha)
     assert (
-        GATE.main(["--lane", "lint", "--rust-lint-scope", "host_only", "--list"]) == 0
+        gate.main(["--lane", "lint", "--rust-lint-scope", "host_only", "--list"]) == 0
     )
     out = capsys.readouterr().out
     assert (
@@ -665,16 +685,16 @@ def test_hosted_rust_proof_is_cross_target_and_signed_main_uses_base_sha(
 
 
 def test_policy_selector_and_guards_use_the_repo_pin() -> None:
-    checks = GATE.checks()
-    policy = GATE._select_lane_checks(
-        checks, GATE.parse_lane_selector("py-policy"), include_rust=False
+    checks = gate.checks()
+    policy = gate._select_lane_checks(
+        checks, gate.parse_lane_selector("py-policy"), include_rust=False
     )
     assert len(policy) == 1
     assert policy[0].argv == ("soldr", "lint", "--only", "py-policy")
     entry = next(check for check in checks if "lint-entrypoint" in check.argv)
-    assert entry.lane is GATE.Lane.GUARDS
+    assert entry.lane is gate.Lane.GUARDS
     for check in checks:
-        if check.lane in (GATE.Lane.GUARDS, GATE.Lane.PY_STATIC) and check.argv[:2] == (
+        if check.lane in (gate.Lane.GUARDS, gate.Lane.PY_STATIC) and check.argv[:2] == (
             "soldr",
             "lint",
         ):
@@ -689,17 +709,17 @@ def test_policy_selector_and_guards_use_the_repo_pin() -> None:
 
 
 def test_attestation_guards_cover_step_five_without_repeating_hosted_policy() -> None:
-    available = GATE.checks()
+    available = gate.checks()
     policy = ("soldr", "ci-test", "--stage", "policy")
-    for selector in (GATE.Lane.GUARDS, GATE.LaneSelector.ATTEST_GUARDS):
-        selected = GATE._select_lane_checks(available, selector, include_rust=False)
+    for selector in (gate.Lane.GUARDS, gate.LaneSelector.ATTEST_GUARDS):
+        selected = gate._select_lane_checks(available, selector, include_rust=False)
         assert [c.argv for c in selected].count(policy) == 1
-        pinned = [c for c in selected if c.name == GATE.PINNED_GATE_NAME]
+        pinned = [c for c in selected if c.name == gate.PINNED_GATE_NAME]
         # The current attest-plan has its own pinned CI step. A legacy
         # plan must still cover that check through the guard script.
-        assert len(pinned) == (1 if selector is GATE.Lane.GUARDS else 0)
-    hosted = GATE._select_lane_checks(
-        available, GATE.LaneSelector.LINT, include_rust=False
+        assert len(pinned) == (1 if selector is gate.Lane.GUARDS else 0)
+    hosted = gate._select_lane_checks(
+        available, gate.LaneSelector.LINT, include_rust=False
     )
     assert all(c.argv != policy for c in hosted)
 
@@ -711,7 +731,7 @@ def test_hosted_proof_follows_the_same_plan_as_driver_setup(
     for key in ("SOLDR_HOSTED_LINT_ATTESTATION", "SOLDR_SIGNED_MAIN_LINT"):
         monkeypatch.delenv(key, raising=False)
     assert (
-        GATE.main(
+        gate.main(
             [
                 "--lane",
                 "lint",
@@ -729,38 +749,37 @@ def test_hosted_proof_follows_the_same_plan_as_driver_setup(
     assert ("soldr lint --just-rust --check --host-only --only fmt" in out) is planned
 
 
-@pytest.mark.parametrize("failure", [None, "Python tests", GATE._SDIST_CHECK])
+@pytest.mark.parametrize("failure", [None, "Python tests", gate._SDIST_CHECK])
 def test_python_package_runs_both_checks_together_and_propagates_failure(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str | None
+    tmp_path: Path, failure: str | None
 ) -> None:
     rendezvous = threading.Barrier(2, timeout=5)
     expected = {
         check.name: check.argv
-        for check in GATE.checks()
-        if check.lane is GATE.Lane.PYTHON_TESTS or check.name == GATE._SDIST_CHECK
+        for check in gate.checks()
+        if check.lane is gate.Lane.PYTHON_TESTS or check.name == gate._SDIST_CHECK
     }
-    assert set(expected) == {"Python tests", GATE._SDIST_CHECK}
+    assert set(expected) == {"Python tests", gate._SDIST_CHECK}
     seen: list[str] = []
 
-    def run(check):
+    def run(check: gate.Check, _deps: gate.LocalGateDeps) -> gate.Result:
         assert check.argv == expected[check.name]
         seen.append(check.name)
         rendezvous.wait()
-        return GATE.Result(check, int(check.name == failure), 0.1, "")
+        return gate.Result(check, int(check.name == failure), 0.1, "")
 
-    monkeypatch.setattr(GATE, "_run", run)
-    monkeypatch.setattr(GATE, "_git_dir_async", AsyncMock(return_value=tmp_path))
-    result = GATE.main(["--lane", "python-package", "--jobs", "2"])
+    deps = _deps(run_check=run, git_dir=_git_dir_at(tmp_path))
+    result = gate.main(["--lane", "python-package", "--jobs", "2"], deps=deps)
     assert result == int(failure is not None)
     assert sorted(seen) == sorted(expected)
 
 
-@pytest.mark.parametrize("missing", ["Python tests", GATE._SDIST_CHECK])
+@pytest.mark.parametrize("missing", ["Python tests", gate._SDIST_CHECK])
 def test_python_package_rejects_missing_coverage(missing: str) -> None:
-    remaining = [check for check in GATE.checks() if check.name != missing]
+    remaining = [check for check in gate.checks() if check.name != missing]
     with pytest.raises(ValueError, match="requires PyZest and one sdist check"):
-        GATE._select_lane_checks(
-            remaining, GATE.LaneSelector.PYTHON_PACKAGE, include_rust=False
+        gate._select_lane_checks(
+            remaining, gate.LaneSelector.PYTHON_PACKAGE, include_rust=False
         )
 
 
@@ -768,18 +787,18 @@ def test_python_package_rejects_missing_coverage(missing: str) -> None:
 def test_sdist_runs_in_proof_and_python_fallback_not_hosted_lint(
     include_rust: bool,
 ) -> None:
-    available = GATE.checks()
-    guards = GATE._select_lane_checks(
-        available, GATE.Lane.GUARDS, include_rust=include_rust
+    available = gate.checks()
+    guards = gate._select_lane_checks(
+        available, gate.Lane.GUARDS, include_rust=include_rust
     )
-    packaging = [c for c in guards if c.name == GATE._SDIST_CHECK]
+    packaging = [c for c in guards if c.name == gate._SDIST_CHECK]
     assert len(packaging) == 1
-    lint = GATE._select_lane_checks(
-        available, GATE.LaneSelector.LINT, include_rust=include_rust
+    lint = gate._select_lane_checks(
+        available, gate.LaneSelector.LINT, include_rust=include_rust
     )
     assert packaging[0] not in lint
     assert {c.name for c in guards if c not in lint and c not in packaging} == {
-        GATE.DEPENDENCY_POLICY_NAME
+        gate.DEPENDENCY_POLICY_NAME
     }
 
 
@@ -789,7 +808,7 @@ def test_split_lint_preserves_hosted_checks(
 ) -> None:
     def checks(*options: str) -> list[str]:
         args = ["--lane", "lint", "--rust-lint-scope", "full_cross"]
-        assert GATE.main([*args, "--compile-proof", planned, "--list", *options]) == 0
+        assert gate.main([*args, "--compile-proof", planned, "--list", *options]) == 0
         return capsys.readouterr().out.splitlines()
 
     combined = checks()
@@ -799,3 +818,10 @@ def test_split_lint_preserves_hosted_checks(
     assert sorted(python + rust) == sorted(combined)
     with pytest.raises(SystemExit):
         checks("--just-python", "--just-rust")
+
+
+def test_a_test_can_never_launch_the_real_gate() -> None:
+    """The command is harmless, so even a broken guard starts nothing here."""
+    harmless = gate.Check("harmless", (sys.executable, "-c", "pass"), gate.Lane.GUARDS)
+    with pytest.raises(RuntimeError, match="tried to run the real local gate"):
+        gate._run(harmless, gate.LocalGateDeps())

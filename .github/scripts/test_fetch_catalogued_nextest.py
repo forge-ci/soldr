@@ -7,40 +7,58 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from _script_loader import load_sibling_script
+from toolchain_asset_query import ResolvedMetadata
 
 script = load_sibling_script("fetch_catalogued_nextest")
 
 
+class _RecordingResolve:
+    """`resolve_metadata` stand-in: returns the fixture and records each version asked for."""
+
+    def __init__(self, fixture: ResolvedMetadata) -> None:
+        self._fixture = fixture
+        self.versions: list[str] = []
+
+    def __call__(
+        self,
+        *,
+        tool: str,
+        origin: str | None,
+        tool_manifest_url_override: str | None,
+        platform: str,
+        arch: str,
+        extra: str | None,
+        version: str,
+    ) -> ResolvedMetadata:
+        self.versions.append(version)
+        return self._fixture
+
+
 class FetchNextestTests(unittest.TestCase):
     def test_catalogue_lookup_normalizes_bare_and_prefixed_versions(self) -> None:
-        fixture = {
-            "version": "0.9.140",
-            "filename": "cargo-nextest.zip",
-            "urls": ["https://example.test/cargo-nextest.zip"],
-            "sha256": "0" * 64,
-        }
+        fixture = ResolvedMetadata(
+            {
+                "version": "0.9.140",
+                "filename": "cargo-nextest.zip",
+                "urls": ["https://example.test/cargo-nextest.zip"],
+                "sha256": "0" * 64,
+            }
+        )
         for supplied in ["0.9.140", "v0.9.140", "cargo-nextest-0.9.140"]:
-            with (
-                self.subTest(supplied=supplied),
-                mock.patch.object(
-                    script, "resolve_metadata", return_value=fixture
-                ) as resolve,
-            ):
+            resolve = _RecordingResolve(fixture)
+            with self.subTest(supplied=supplied):
                 self.assertIs(
                     script.resolve_catalogued_metadata(
                         target="aarch64-pc-windows-msvc",
                         version=supplied,
                         origin="https://example.test",
+                        resolve=resolve,
                     ),
                     fixture,
                 )
-                self.assertEqual(
-                    resolve.call_args.kwargs["version"],
-                    "0.9.140",
-                )
+                self.assertEqual(resolve.versions, ["0.9.140"])
 
     def test_all_supported_targets_have_explicit_catalogue_mapping(self) -> None:
         targets = [

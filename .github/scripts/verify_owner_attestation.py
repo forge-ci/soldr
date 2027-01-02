@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Awaitable, Callable, Generator, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Generator, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
@@ -951,6 +951,10 @@ def _evaluate_v3_dag(
     return _V3DualOutcome(_V3DualState.FALLBACK_LEGACY)
 
 
+# `ci_lint.proof_v3.resolve_proofs`. A caller may pass one; CI never does.
+ResolveProofs = Callable[..., _DagResolutionLike]
+
+
 async def _try_verify_v3_dual(
     repo: Path,
     base: str,
@@ -962,6 +966,7 @@ async def _try_verify_v3_dual(
     base_anchor: object | None,
     external_receipts: Sequence[object],
     now: float | None,
+    resolve_proofs: ResolveProofs | None = None,
 ) -> _V3DualOutcome:
     try:
         proof_v3 = cast(_ProofV3Module, importlib.import_module("ci_lint.proof_v3"))
@@ -1003,7 +1008,10 @@ async def _try_verify_v3_dual(
                 repo, head, policy, req_domains, proof_v3
             )
         ):
-            fast_dag = proof_v3.resolve_proofs(
+            resolve = (
+                proof_v3.resolve_proofs if resolve_proofs is None else resolve_proofs
+            )
+            fast_dag = resolve(
                 repo,
                 base,
                 head,
@@ -1034,7 +1042,8 @@ async def _try_verify_v3_dual(
                 proof_v3,
                 now=now,
             )
-        dag = proof_v3.resolve_proofs(
+        resolve = proof_v3.resolve_proofs if resolve_proofs is None else resolve_proofs
+        dag = resolve(
             repo,
             base,
             head,
@@ -1278,6 +1287,7 @@ async def verify(
     base_anchor: object | None = None,
     external_receipts: Sequence[object] = (),
     now: float | None = None,
+    resolve_proofs: ResolveProofs | None = None,
 ) -> list[str]:
     """Failures for `head`; an empty list means that every required gate is proven.
 
@@ -1293,6 +1303,7 @@ async def verify(
             base_anchor=base_anchor,
             external_receipts=external_receipts,
             now=now,
+            resolve_proofs=resolve_proofs,
         )
     except AttributeError as exc:
         return [_missing_member_failure(exc)]
@@ -1308,6 +1319,7 @@ async def _verify_receipts(
     base_anchor: object | None,
     external_receipts: Sequence[object],
     now: float | None,
+    resolve_proofs: ResolveProofs | None = None,
 ) -> list[str]:
     # soldr#5798: defer legacy `python_attestation` / `python_test_attestation`
     # and `rust_attestation` imports via `_LazyLegacyDeps` until actually needed.
@@ -1322,6 +1334,7 @@ async def _verify_receipts(
         base_anchor=base_anchor,
         external_receipts=external_receipts,
         now=now,
+        resolve_proofs=resolve_proofs,
     )
     if v3_outcome.state is _V3DualState.SATISFIED:
         return []
@@ -1638,7 +1651,16 @@ def _write_verification_outputs(
             output.write(f"reason={reason_out}\n")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+# Writer verifier, read at call time. Misuse: a caller that passes a fake which
+# returns [] turns every writer PR green, so only tests may pass one.
+VerifyWriter = Callable[[Path, str, str], Coroutine[object, object, list[str]]]
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    verify_writer: VerifyWriter | None = None,
+) -> int:
     import asyncio
 
     args = sys.argv[1:] if argv is None else list(argv)
@@ -1656,7 +1678,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     trust = classify_contributor_trust(author_permission, is_fork=is_fork)
     try:
         if trust is ContributorTrust.WRITER:
-            failures = asyncio.run(verify(Path.cwd(), base_sha, head_sha))
+            writer_check = verify if verify_writer is None else verify_writer
+            failures = asyncio.run(writer_check(Path.cwd(), base_sha, head_sha))
         else:
             outcome = asyncio.run(
                 verify_contributor_pr(

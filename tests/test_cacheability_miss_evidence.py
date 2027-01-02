@@ -352,11 +352,10 @@ def test_the_explainer_runs_before_the_docker_check(
     assert "## warm report evidence" in out
     assert "publication_failure = 108" in out
 
-    monkeypatch.setattr(
-        cacheability,
-        "memory_pressure_lines",
-        lambda label: [f"## {label} memory pressure"],
+    pressure_seams = cacheability.CacheabilitySeams(
+        docker_available=fail_if_docker_checked,
+        memory_pressure_lines=lambda label: [f"## {label} memory pressure"],
     )
-    rc = cacheability.main(["--memory-pressure", "startup"], seams=seams)
+    rc = cacheability.main(["--memory-pressure", "startup"], seams=pressure_seams)
     assert rc == 0
     assert "## startup memory pressure" in capsys.readouterr().out

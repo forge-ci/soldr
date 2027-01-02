@@ -255,13 +255,19 @@ def test_emitted_v3_surfaces_and_dual_read_back(
             )
         ),
     )
-    monkeypatch.setattr(
-        push, "has_valid_v3_proof_async", AsyncMock(side_effect=lambda _r, _b, _s: True)
-    )
+    has_valid = AsyncMock(side_effect=lambda _r, _b, _s: True)
     assert (
-        push.read_back(tmp_path, sha, {"rust/all/ci-static"}, strict=True, base=base)
+        push.read_back(
+            tmp_path,
+            sha,
+            {"rust/all/ci-static"},
+            strict=True,
+            base=base,
+            has_valid_proof=has_valid,
+        )
         is True
     )
+    has_valid.assert_awaited_once()
 
 
 def test_prune_stale_attestation_trailers_drops_stale_and_undeclared_keeps_valid() -> (

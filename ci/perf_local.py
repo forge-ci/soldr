@@ -37,7 +37,7 @@ import hashlib
 import os
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -79,6 +79,9 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     VolumeInspectField,
     VolumeMount,
     VolumeName,
+)
+from _tools.async_docker_types import (  # noqa: E402  # pylint: disable=wrong-import-position
+    MountSource,
 )
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -376,9 +379,15 @@ def _ensure_builder() -> bool:
     return asyncio.run(_ensure_builder_async(_make_docker_client()))
 
 
-async def incremental_buildkit_gc_async(docker: AsyncDockerClient) -> None:
+async def incremental_buildkit_gc_async(
+    docker: AsyncDockerClient,
+    *,
+    builder_exists: Callable[
+        [AsyncDockerClient], Awaitable[bool]
+    ] = _builder_exists_async,
+) -> None:
     """Prune only soldr's BuildKit records; never touch Docker's default builder."""
-    if await _builder_exists_async(docker):
+    if await builder_exists(docker):
         result = await docker.buildx_prune(
             BuilderName(BUILDER_NAME), until="24h", force=True
         )
@@ -734,7 +743,7 @@ def _create_request(runner: Runner, image_id: str) -> DockerCreateRequest:
         labels=labels,
         bind_mounts=(
             BindMount(
-                source=str(runner.source_root.resolve()),
+                source=MountSource(str(runner.source_root.resolve())),
                 target=ContainerPath("/repo"),
                 read_only=True,
                 style=MountStyle.MOUNT_FLAG,

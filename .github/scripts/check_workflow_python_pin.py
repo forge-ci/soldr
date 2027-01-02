@@ -37,6 +37,7 @@ import argparse
 import pathlib
 import re
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -392,7 +393,7 @@ class CliArgs(NamedTuple):
     workflow_dir: pathlib.Path
 
 
-def parse_cli() -> CliArgs:
+def parse_cli(argv: Sequence[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--workflow-dir",
@@ -400,12 +401,12 @@ def parse_cli() -> CliArgs:
         default=WORKFLOW_DIR,
         help="directory of workflow YAML to check (default: .github/workflows)",
     )
-    raw = parser.parse_args()
+    raw = parser.parse_args(argv)
     return CliArgs(workflow_dir=raw.workflow_dir)
 
 
-def main() -> int:
-    args = parse_cli()
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_cli(argv)
 
     found = sorted(unpinned_jobs(args.workflow_dir))
 

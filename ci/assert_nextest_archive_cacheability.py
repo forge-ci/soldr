@@ -68,6 +68,9 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     VolumeMount,
     VolumeName,
 )
+from _tools.async_docker_types import (  # noqa: E402  # pylint: disable=wrong-import-position
+    MountSource,
+)
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
@@ -795,8 +798,8 @@ def memory_pressure_lines(
     return lines
 
 
-def emit_memory_pressure(label: str) -> int:
-    for line in memory_pressure_lines(label):
+def emit_memory_pressure(label: str, *, lines_for: Callable[[str], list[str]]) -> int:
+    for line in lines_for(label):
         print(line)
     return 0
 
@@ -1066,7 +1069,11 @@ async def run_harness_async(
         remove=True,
         init=True,
         interactive=True,
-        bind_mounts=(BindMount(source=str(REPO_ROOT), target=ContainerPath("/work")),),
+        bind_mounts=(
+            BindMount(
+                source=MountSource(str(REPO_ROOT)), target=ContainerPath("/work")
+            ),
+        ),
         volume_mounts=(
             VolumeMount(VolumeName(volumes[0]), ContainerPath("/work/target")),
             VolumeMount(VolumeName(volumes[1]), ContainerPath("/root/.cargo")),
@@ -1173,6 +1180,7 @@ class CacheabilitySeams:
     build_image: Callable[[str], int] = build_image
     run_harness: Callable[[str, list[str], PhaseTracker], HarnessOutcome] = run_harness
     remove_volumes: Callable[[list[str]], None] = remove_volumes
+    memory_pressure_lines: Callable[[str], list[str]] = memory_pressure_lines
 
 
 REAL_CACHEABILITY_SEAMS = CacheabilitySeams()
@@ -1229,7 +1237,9 @@ def main(argv: list[str], *, seams: CacheabilitySeams = REAL_CACHEABILITY_SEAMS)
         return emit_report_explanation(label, path)
     if args.memory_pressure is not None:
         # Same reason as above: inside the container, no Docker to reach.
-        return emit_memory_pressure(args.memory_pressure)
+        return emit_memory_pressure(
+            args.memory_pressure, lines_for=seams.memory_pressure_lines
+        )
     return _run_cacheability_main(args, seams)
 
 

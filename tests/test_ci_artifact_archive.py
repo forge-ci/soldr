@@ -8,10 +8,16 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TextIO
+from typing import Protocol, runtime_checkable
 
 import pytest
 from conftest import fake_tool_transport, load_script_module
+
+
+@runtime_checkable
+class _Writable(Protocol):
+    # A captured stdout: any file-like object with `write`.
+    def write(self, text: str, /) -> object: ...
 
 
 @dataclass(frozen=True)
@@ -94,9 +100,9 @@ def test_pack_prefers_soldr_archive_and_falls_back_on_legacy_driver(
     def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
         seen_commands.append(cmd)
         stdout = kwargs.get("stdout")
-        if hasattr(stdout, "write"):
-            assert isinstance(stdout, TextIO) or hasattr(stdout, "write")
-            stdout.write("soldr archive: wrote\n")  # type: ignore[union-attr]
+        if isinstance(stdout, _Writable):
+            assert isinstance(stdout, _Writable)
+            stdout.write("soldr archive: wrote\n")
         archive.write_bytes(b"compressed-bytes")
         return SimpleNamespace(returncode=0)
 
@@ -122,8 +128,8 @@ def test_pack_prefers_soldr_archive_and_falls_back_on_legacy_driver(
 
     def legacy_run(_cmd: list[str], **kwargs: object) -> SimpleNamespace:
         stdout = kwargs.get("stdout")
-        if hasattr(stdout, "write"):
-            stdout.write("error: unexpected argument '--zstd-level' found\n")  # type: ignore[union-attr]
+        if isinstance(stdout, _Writable):
+            stdout.write("error: unexpected argument '--zstd-level' found\n")
         return SimpleNamespace(
             returncode=2, stderr="error: unexpected argument '--zstd-level' found"
         )
@@ -135,10 +141,13 @@ def test_pack_prefers_soldr_archive_and_falls_back_on_legacy_driver(
         output.write_bytes(b"fallback-bytes")
 
     fake_tool_transport(monkeypatch, "soldr", lambda plan: legacy_run(list(plan.argv)))
-    monkeypatch.setattr(ci_artifact_archive, "_pack_with_tar_zstd", fake_tar_zstd)
     archive2 = tmp_path / "package2.tar.zst"
     ci_artifact_archive.pack(
-        stage_dir=stage, output=archive2, zstd_level=9, soldr_bin=fake_soldr
+        stage_dir=stage,
+        output=archive2,
+        zstd_level=9,
+        soldr_bin=fake_soldr,
+        tar_zstd=fake_tar_zstd,
     )
     assert fallback_called == [FallbackCall(stage_dir=stage, output=archive2, level=9)]
 

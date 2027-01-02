@@ -7,6 +7,7 @@ import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
+from typing import Protocol
 
 # Use typed Git client without an installed Python dependency.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -115,10 +116,20 @@ def workflow_text(repo_root: Path = REPO_ROOT) -> str:
     )
 
 
-async def verify_setup_soldr_pins(repo_root: Path = REPO_ROOT) -> None:
+class ReleaseSha(Protocol):
+    """`resolve_setup_soldr_release_sha`: the commit SHA of the latest release."""
+
+    async def __call__(self) -> str: ...
+
+
+async def verify_setup_soldr_pins(
+    repo_root: Path = REPO_ROOT,
+    *,
+    resolve_sha: ReleaseSha = resolve_setup_soldr_release_sha,
+) -> None:
     text = workflow_text(repo_root)
     refs = setup_soldr_refs(text)
-    current_release_sha = await resolve_setup_soldr_release_sha()
+    current_release_sha = await resolve_sha()
     errors: list[str] = []
 
     for old_sha in [

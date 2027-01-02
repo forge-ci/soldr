@@ -357,6 +357,7 @@ def _gh_clients(
     run: Runner | None = None,
     *,
     transport: AsyncCommandTransport | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> _GhClients:
     options = AsyncGhOptions(repo=RepoSlug.parse(repo))
     base_transport: AsyncCommandTransport
@@ -364,7 +365,7 @@ def _gh_clients(
     if transport is not None:
         base_transport = single = transport
     elif run is not None:
-        base_transport = _runner_to_transport(retrying(logged(run)))
+        base_transport = _runner_to_transport(retrying(logged(run), sleep=sleep))
         single = _runner_to_transport(logged(run))
     else:
         single = _logged_transport(default_async_transport)
@@ -402,9 +403,13 @@ async def ensure_tag(
     run: Runner | None = None,
     *,
     transport: AsyncCommandTransport | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> int:
-    """Create `tag` at `sha`, or accept it if it already points there."""
-    clients = _gh_clients(repo, run, transport=transport)
+    """Create `tag` at `sha`, or accept it if it already points there.
+
+    `sleep` waits between retries of a `run` callable; None is `time.sleep`.
+    """
+    clients = _gh_clients(repo, run, transport=transport, sleep=sleep)
     typed_tag = TagName(tag)
     try:
         probe = await clients.read.probe_tag_ref(typed_tag)

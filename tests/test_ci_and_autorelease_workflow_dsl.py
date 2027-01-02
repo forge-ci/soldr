@@ -15,7 +15,7 @@ import json
 import shutil
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Protocol, TypeVar, cast
 
@@ -35,9 +35,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import auto_release_workflow_spec as release_spec_mod  # noqa: E402
 import ci_plan as ci_plan_mod  # noqa: E402
 import ci_workflow_spec as ci_spec_mod  # noqa: E402
-import dev_build_gate as dev_gate_mod  # noqa: E402
 import release_plan as release_plan_mod  # noqa: E402
-import windows_e2e_policy as win_e2e_mod  # noqa: E402
 
 from soldr._process import run_captured  # noqa: E402
 
@@ -330,15 +328,74 @@ def test_typed_plan_serialization_matches_ci_lint_workflow_dsl_byte_for_byte(
             allow_smoke_dylint=True, allow_publish_npm=True
         ),
         release_plan_mod.PostPublishGatePlan(allow_completeness=True),
-        win_e2e_mod.WindowsE2ePlan(
-            run_windows_e2e=True, run_platform_e2e=True, summary="ci-full"
-        ),
-        dev_gate_mod.DevGatePlan(run_dev=True),
     )
     for sample in gate_samples:
         assert release_plan_mod.serialize_typed_plan(
             sample
         ) == dsl.serialize_typed_plan(sample)
+
+
+def test_planner_json_keys_are_exactly_the_declared_fields() -> None:
+    """Each serialized plan has one JSON key per declared field, so none can drop out."""
+    ci = ci_plan_mod.compute_ci_plan(
+        ci_plan_mod.CiPlanInput(
+            mode=ci_plan_mod.CiModeKind.MINIMAL,
+            event=ci_plan_mod.CiEventKind.PULL_REQUEST,
+            pr_action=ci_plan_mod.PrEventAction.OTHER,
+            ref="refs/pull/42/merge",
+            repo_private=False,
+            owner_verdict=ci_plan_mod.AttestationVerdict.VERIFIED,
+            gate_skip_lint=False,
+            docs_only=False,
+            rust_changed=True,
+            ui_changed=False,
+        )
+    )
+    rel = release_plan_mod.compute_plan(
+        release_plan_mod.ReleasePlanInput(
+            dry_run=False,
+            should_release=True,
+            should_publish_github_release=True,
+            should_publish_pypi=True,
+            should_publish_npm=True,
+            github_release_immutable=False,
+            promote_run_id="",
+            npm_release_ref="",
+            ref="refs/heads/main",
+            macos_arm64_runner="macos-15",
+        )
+    )
+    ci_keys = set(json.loads(ci_plan_mod.serialize_typed_plan(ci)))
+    assert ci_keys == {item.name for item in fields(ci)}
+    reasons_keys = set(json.loads(ci_plan_mod.serialize_typed_plan(ci.reasons)))
+    assert reasons_keys == {item.name for item in fields(ci.reasons)}
+    rel_keys = set(json.loads(release_plan_mod.serialize_typed_plan(rel)))
+    assert rel_keys == {item.name for item in fields(rel)}
+    gate_plans = (
+        release_plan_mod.PreSmokeGatePlan(allow_smoke=True),
+        release_plan_mod.PrePublishGatePlan(
+            pre_publish_ok=True,
+            allow_publish_github=True,
+            allow_publish_pypi_base=True,
+            allow_publish_npm_base=False,
+        ),
+        release_plan_mod.PostGithubGatePlan(allow_verify_github=True),
+        release_plan_mod.PostVerifyGatePlan(allow_publish_pypi=False),
+        release_plan_mod.PostPypiGatePlan(
+            allow_smoke_dylint=True, allow_publish_npm=True
+        ),
+        release_plan_mod.PostPublishGatePlan(allow_completeness=True),
+    )
+    assert len(gate_plans) == 6
+    assert set(json.loads(release_plan_mod.serialize_typed_plan(gate_plans[0]))) == {
+        "allow_smoke"
+    }
+    assert set(json.loads(release_plan_mod.serialize_typed_plan(gate_plans[1]))) == {
+        item.name for item in fields(gate_plans[1])
+    }
+    assert set(json.loads(release_plan_mod.serialize_typed_plan(gate_plans[4]))) == {
+        item.name for item in fields(gate_plans[4])
+    }
 
 
 def test_dsl_expressions_match_ci_lint_workflow_dsl_byte_for_byte() -> None:
@@ -500,7 +557,7 @@ def test_basedpyright_strict_rejects_typo_and_non_bool_gate_red_to_green(
     extra_paths: list[Path] = [SCRIPTS_DIR, REPO_ROOT / "src"]
     if dsl_module == "ci_lint.workflow_dsl":
         mod = pytest.importorskip("ci_lint.workflow_dsl")
-        mod_file = getattr(mod, "__file__", None)
+        mod_file = mod.__file__
         assert isinstance(mod_file, str)
         extra_paths.append(Path(mod_file).resolve().parents[1])
 

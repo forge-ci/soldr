@@ -36,6 +36,9 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     ImageRef,
     StdioMode,
 )
+from _tools.async_docker_types import (  # noqa: E402  # pylint: disable=wrong-import-position
+    MountSource,
+)
 from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
     normalized_release_version,
 )
@@ -82,7 +85,7 @@ def _smoke_request(*, expected: str, dist: Path) -> DockerRunRequest:
         env_vars=(DockerEnvVar("EXPECTED_VERSION", expected),),
         bind_mounts=(
             BindMount(
-                source=str(resolved_dist),
+                source=MountSource(str(resolved_dist)),
                 target=ContainerPath("/dist"),
                 read_only=True,
             ),

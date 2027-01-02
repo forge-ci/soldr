@@ -177,10 +177,18 @@ class DirectR2PartAttempt:
     error: str | None
 
 
+class _StreamResponse(Protocol):
+    status: int
+
+    def read(self, amt: int | None = None, /) -> bytes: ...
+
+    def close(self) -> None: ...
+
+
 @dataclass(frozen=True)
 class StreamAttempt:
     redirect_url: str | None
-    response: Any
+    response: _StreamResponse | None
 
 
 class ChecksumStatus(Enum):
@@ -779,14 +787,16 @@ def parse_cli_args(
 
 def _resolve_auth_token(
     args: _HandoffArgs | _FetchArgs | _PurgeArgs,
+    *,
+    exchange: Callable[[str], str] = exchange_github_oidc_token,
 ) -> str | None:
-    static_token = _optional_str(getattr(args, "token", None))
-    use_oidc = bool(getattr(args, "oidc", False)) or _default_use_oidc()
+    static_token = _optional_str(args.token)
+    use_oidc = args.oidc or _default_use_oidc()
     should_try_oidc = _oidc_env_available() and (use_oidc or not static_token)
     if not should_try_oidc:
         return static_token
     try:
-        return exchange_github_oidc_token(args.cache_url)
+        return exchange(args.cache_url)
     except Exception as exc:
         if static_token:
             safe_exc = _sanitize_diagnostic_detail(str(exc))
@@ -990,13 +1000,17 @@ def _upload_direct_r2_parts_concurrent(
     parts: tuple[DirectR2Part, ...],
     *,
     max_workers: int | None = None,
+    initial_backoff: float | None = None,
 ) -> list[DirectR2CompletedPart]:
     workers = DIRECT_R2.max_workers if max_workers is None else max_workers
     worker_count = max(1, min(workers, len(parts)))
     completed: list[DirectR2CompletedPart] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
         futures = [
-            pool.submit(_upload_direct_r2_part, tar_path, part) for part in parts
+            pool.submit(
+                _upload_direct_r2_part, tar_path, part, initial_backoff=initial_backoff
+            )
+            for part in parts
         ]
         try:
             for fut in concurrent.futures.as_completed(futures):
@@ -1057,6 +1071,7 @@ def _try_upload_direct_r2(
     file_digest: FileDigest,
     *,
     min_bytes: int | None = None,
+    initial_backoff: float | None = None,
 ) -> UploadResult | None:
     threshold = DIRECT_R2.min_bytes if min_bytes is None else min_bytes
     if threshold <= 0 or file_digest.size_bytes < threshold:
@@ -1064,7 +1079,9 @@ def _try_upload_direct_r2(
     session = _init_direct_r2_session(base, token, key, file_digest, ttl_secs)
     if session is None:
         return None
-    completed_parts = _upload_direct_r2_parts_concurrent(tar_path, session.parts)
+    completed_parts = _upload_direct_r2_parts_concurrent(
+        tar_path, session.parts, initial_backoff=initial_backoff
+    )
     return _complete_direct_r2_upload(
         base, token, key, session, completed_parts, file_digest
     )
@@ -1079,6 +1096,7 @@ def upload_direct_streaming(
     digest: FileDigest | None = None,
     *,
     direct_r2_min_bytes: int | None = None,
+    direct_r2_initial_backoff: float | None = None,
 ) -> UploadResult:
     file_digest = digest if digest is not None else sha256_file(tar_path)
     base = cache_url.rstrip("/")
@@ -1090,6 +1108,7 @@ def upload_direct_streaming(
         ttl_secs,
         file_digest,
         min_bytes=direct_r2_min_bytes,
+        initial_backoff=direct_r2_initial_backoff,
     )
     if direct_r2_res is not None:
         return direct_r2_res
@@ -1149,6 +1168,26 @@ def _normalize_native_path(base_dir: Path, raw_path: str) -> str:
     return raw_path
 
 
+class SupportsFlag(Protocol):
+    """`_native_subcommand_supports_flag`: does ``<native> <subcmd> --help`` list ``flag``."""
+
+    def __call__(self, native: str, subcmd: str, flag: str, /) -> bool: ...
+
+
+class WhichFn(Protocol):
+    """`shutil.which`: the path of a command on PATH, or None."""
+
+    def __call__(self, cmd: str, /) -> str | None: ...
+
+
+class HeadOpen(Protocol):
+    """`urllib.request.urlopen` as the HEAD checksum lookup calls it."""
+
+    def __call__(
+        self, req: urllib.request.Request, /, *, timeout: float
+    ) -> http.client.HTTPResponse: ...
+
+
 def _native_subcommand_supports_flag(native: str, subcmd: str, flag: str) -> bool:
     """Return True if ``<native> <subcmd> --help`` advertises ``flag``.
 
@@ -1178,11 +1217,10 @@ def _maybe_append_native_flag(
     flag: str,
     value: str,
     supported: bool | None = None,
+    supports_flag: SupportsFlag = _native_subcommand_supports_flag,
 ) -> None:
     can_forward = (
-        supported
-        if supported is not None
-        else _native_subcommand_supports_flag(native, subcmd, flag)
+        supported if supported is not None else supports_flag(native, subcmd, flag)
     )
     if can_forward:
         cmd += [flag, value]
@@ -1195,6 +1233,7 @@ def _build_native_handoff_cmd(
     supports_priority: bool | None = None,
     supports_compress: bool | None = None,
     token: str | None = None,
+    supports_flag: SupportsFlag = _native_subcommand_supports_flag,
 ) -> list[str]:
     cmd = [native, "handoff", "--key", args.key, "--cache-url", args.cache_url]
     base_dir = Path(args.base_dir) if args.base_dir else None
@@ -1208,20 +1247,30 @@ def _build_native_handoff_cmd(
         cmd += ["--path", norm_p]
     if args.daemon_url:
         cmd += ["--daemon-url", args.daemon_url]
-    resolved_token = (
-        token if token is not None else _optional_str(getattr(args, "token", None))
-    )
+    resolved_token = token if token is not None else _optional_str(args.token)
     if resolved_token:
         cmd += ["--token", resolved_token, "--fallback-direct"]
     if args.ttl_secs is not None:
         cmd += ["--ttl-secs", str(args.ttl_secs)]
-    priority = _optional_str(getattr(args, "priority", None)) or DEFAULT_PRIORITY
+    priority = _optional_str(args.priority) or DEFAULT_PRIORITY
     _maybe_append_native_flag(
-        cmd, native, "handoff", "--priority", priority, supported=supports_priority
+        cmd,
+        native,
+        "handoff",
+        "--priority",
+        priority,
+        supported=supports_priority,
+        supports_flag=supports_flag,
     )
-    compress = _optional_str(getattr(args, "compress", None)) or DEFAULT_COMPRESS
+    compress = _optional_str(args.compress) or DEFAULT_COMPRESS
     _maybe_append_native_flag(
-        cmd, native, "handoff", "--compress", compress, supported=supports_compress
+        cmd,
+        native,
+        "handoff",
+        "--compress",
+        compress,
+        supported=supports_compress,
+        supports_flag=supports_flag,
     )
     return cmd
 
@@ -1243,6 +1292,9 @@ def _run_native_cmd(cmd: list[str]) -> NativeRunResult:
         stdout=raw_stdout,
         elapsed_ms=elapsed_ms,
     )
+
+
+NativeRunner = Callable[[list[str]], NativeRunResult]
 
 
 def _parse_last_json_object(stdout: str) -> object:
@@ -1336,10 +1388,17 @@ def _parse_native_fetch_telemetry(stdout: str) -> NativeTelemetry:
 
 
 def _run_native_handoff(
-    native: str, args: _HandoffArgs, *, token: str | None = None
+    native: str,
+    args: _HandoffArgs,
+    *,
+    token: str | None = None,
+    run_native: NativeRunner = _run_native_cmd,
+    supports_flag: SupportsFlag = _native_subcommand_supports_flag,
 ) -> int:
-    cmd = _build_native_handoff_cmd(native, args, token=token)
-    res = _run_native_cmd(cmd)
+    cmd = _build_native_handoff_cmd(
+        native, args, token=token, supports_flag=supports_flag
+    )
+    res = run_native(cmd)
     if res.returncode == 0:
         default_mode = TransferMode.DAEMON if args.daemon_url else TransferMode.DIRECT
         telem = _parse_native_handoff_telemetry(res.stdout, default_mode)
@@ -1358,6 +1417,8 @@ def _try_daemon_handoff(
     ttl_secs: int | None,
     digest: FileDigest,
     priority: str = DEFAULT_PRIORITY,
+    *,
+    put: Callable[..., HttpResponse] = _stream_put_file,
 ) -> DaemonHandoffResult | None:
     handoff_url = f"{daemon_url.rstrip('/')}/v1/handoff/{key.lstrip('/')}"
     headers = {
@@ -1370,7 +1431,7 @@ def _try_daemon_handoff(
         headers["X-Artifact-Ttl-Secs"] = str(ttl_secs)
 
     try:
-        resp = _stream_put_file(
+        resp = put(
             handoff_url,
             tmp_tar,
             headers=headers,
@@ -1455,11 +1516,38 @@ def queue_local_archive(key: str, path: Path, digest: FileDigest) -> bool:
     return True
 
 
-def cmd_handoff(args: _HandoffArgs) -> int:
+@dataclass(frozen=True)
+class NativeProbes:
+    """Host lookups the native `forge-artifact` path makes; tests pass typed fakes.
+
+    The defaults are the real calls: PATH lookup, the `--help` flag probe and
+    the urlopen used for the HEAD checksum lookup.
+    """
+
+    which: WhichFn = shutil.which
+    supports_flag: SupportsFlag = _native_subcommand_supports_flag
+    head_open: HeadOpen = urllib.request.urlopen
+
+
+def cmd_handoff(
+    args: _HandoffArgs,
+    *,
+    run_native: NativeRunner = _run_native_cmd,
+    direct_r2_min_bytes: int | None = None,
+    direct_r2_initial_backoff: float | None = None,
+    probes: NativeProbes | None = None,
+) -> int:
+    probes = NativeProbes() if probes is None else probes
     token = _resolve_auth_token(args)
-    native = shutil.which("forge-artifact")
+    native = probes.which("forge-artifact")
     if native and not args.force_python:
-        return _run_native_handoff(native, args, token=token)
+        return _run_native_handoff(
+            native,
+            args,
+            token=token,
+            run_native=run_native,
+            supports_flag=probes.supports_flag,
+        )
 
     start = time.monotonic()
     with tempfile.NamedTemporaryFile(
@@ -1474,9 +1562,7 @@ def cmd_handoff(args: _HandoffArgs) -> int:
         )
         digest = sha256_file(tmp_tar)
         if args.daemon_url:
-            priority = (
-                _optional_str(getattr(args, "priority", None)) or DEFAULT_PRIORITY
-            )
+            priority = _optional_str(args.priority) or DEFAULT_PRIORITY
             daemon_res = _try_daemon_handoff(
                 args.daemon_url,
                 args.key,
@@ -1500,6 +1586,8 @@ def cmd_handoff(args: _HandoffArgs) -> int:
             tmp_tar,
             args.ttl_secs,
             digest=digest,
+            direct_r2_min_bytes=direct_r2_min_bytes,
+            direct_r2_initial_backoff=direct_r2_initial_backoff,
         )
         elapsed_ms = int((time.monotonic() - start) * 1000)
         print(
@@ -1540,11 +1628,19 @@ def _open_stream_once(
         raise RuntimeError(f"stream download HTTP {e.code}: {detail}") from e
 
 
+_OpenStreamOnce = Callable[
+    [urllib.request.OpenerDirector, str, str | None, int], StreamAttempt
+]
+
+
 def _stream_download(
     url: str,
     dest_file: Path,
     token: str | None,
     max_retries: int = 5,
+    *,
+    open_once: _OpenStreamOnce = _open_stream_once,
+    wait: Callable[[float], None] = time.sleep,
 ) -> DownloadResult:
     offset = 0
     hasher = hashlib.sha256()
@@ -1553,12 +1649,14 @@ def _stream_download(
     mode = "wb"
     while True:
         try:
-            attempt = _open_stream_once(opener, url, token, offset)
+            attempt = open_once(opener, url, token, offset)
             if attempt.redirect_url is not None:
                 return _download_plain(attempt.redirect_url, dest_file)
             resp = attempt.response
+            if resp is None:
+                raise RuntimeError("stream download gave neither a body nor a redirect")
             try:
-                if getattr(resp, "status", None) == 200 and offset > 0:
+                if resp.status == 200 and offset > 0:
                     offset = 0
                     hasher = hashlib.sha256()
                     mode = "wb"
@@ -1585,7 +1683,7 @@ def _stream_download(
             if attempts >= max_retries:
                 raise
             attempts += 1
-            time.sleep(0.25 * attempts)
+            wait(0.25 * attempts)
 
 
 _RETRYABLE_R2_GET_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -1759,12 +1857,10 @@ def _build_native_fetch_cmd(
     ]
     if args.extract:
         cmd.append("--extract")
-    resolved_token = (
-        token if token is not None else _optional_str(getattr(args, "token", None))
-    )
+    resolved_token = token if token is not None else _optional_str(args.token)
     if resolved_token:
         cmd += ["--token", resolved_token]
-    daemon_url = _optional_str(getattr(args, "daemon_url", None))
+    daemon_url = _optional_str(args.daemon_url)
     if daemon_url:
         _maybe_append_native_flag(
             cmd,
@@ -1783,11 +1879,12 @@ def _run_native_fetch(
     *,
     supports_daemon_url: bool | None = None,
     token: str | None = None,
+    run_native: NativeRunner = _run_native_cmd,
 ) -> int:
     cmd = _build_native_fetch_cmd(
         native, args, supports_daemon_url=supports_daemon_url, token=token
     )
-    res = _run_native_cmd(cmd)
+    res = run_native(cmd)
     if res.returncode == 0:
         telem = _parse_native_fetch_telemetry(res.stdout)
         if telem.checksum_status is ChecksumStatus.VERIFIED:
@@ -1903,15 +2000,19 @@ def _acquire_lease(
 
 
 def _lookup_head_sha256(
-    base: str, key: str, token: str | None
+    base: str,
+    key: str,
+    token: str | None,
+    probes: NativeProbes | None = None,
 ) -> ChecksumMetadataLookup:
+    probes = NativeProbes() if probes is None else probes
     req = urllib.request.Request(
         f"{base}/v1/artifacts/{key.lstrip('/')}",
         method="HEAD",
         headers={"Authorization": f"Bearer {token}"} if token else {},
     )
     try:
-        with urllib.request.urlopen(req, timeout=15.0) as resp:
+        with probes.head_open(req, timeout=15.0) as resp:
             expected_sha = _optional_str(resp.headers.get("X-Artifact-Sha256"))
             if expected_sha is not None:
                 return ChecksumMetadataLookup(
@@ -1950,9 +2051,7 @@ def _lookup_head_sha256(
 
 
 def _resolve_fetch_daemon_url(args: _FetchArgs) -> str | None:
-    if hasattr(args, "daemon_url"):
-        return _optional_str(args.daemon_url)
-    return _default_daemon_url()
+    return _optional_str(args.daemon_url)
 
 
 def _try_local_lan_fetch_and_extract(
@@ -2003,10 +2102,10 @@ def _download_from_lease(
     tmp_tar: Path,
     *,
     token: str | None = None,
+    probes: NativeProbes | None = None,
 ) -> DownloadResult:
-    resolved_token = (
-        token if token is not None else _optional_str(getattr(args, "token", None))
-    )
+    probes = NativeProbes() if probes is None else probes
+    resolved_token = token if token is not None else _optional_str(args.token)
     if lease.mode is TransferMode.LEASE_REDIRECT_R2:
         if lease.url is None:
             raise RuntimeError("redirect_r2 lease missing url")
@@ -2035,7 +2134,7 @@ def _download_from_lease(
                 source=ChecksumMetadataSource.LEASE_RESPONSE,
             )
         else:
-            lookup = _lookup_head_sha256(base, args.key, resolved_token)
+            lookup = _lookup_head_sha256(base, args.key, resolved_token, probes)
     else:
         raise RuntimeError(f"unknown lease mode: {_transfer_mode_wire(lease.mode)}")
 
@@ -2065,15 +2164,27 @@ def _dispatch_native_fetch(
     start: float,
     *,
     token: str | None = None,
+    run_native: NativeRunner = _run_native_cmd,
+    supports_flag: SupportsFlag = _native_subcommand_supports_flag,
 ) -> int:
     if daemon_url:
-        if _native_subcommand_supports_flag(native, "fetch", "--daemon-url"):
+        if supports_flag(native, "fetch", "--daemon-url"):
             return _run_native_fetch(
-                native, args, supports_daemon_url=True, token=token
+                native,
+                args,
+                supports_daemon_url=True,
+                token=token,
+                run_native=run_native,
             )
         if _try_local_lan_fetch_and_extract(daemon_url, args, start):
             return 0
-    return _run_native_fetch(native, args, supports_daemon_url=False, token=token)
+    return _run_native_fetch(
+        native,
+        args,
+        supports_daemon_url=False,
+        token=token,
+        run_native=run_native,
+    )
 
 
 _RUN_ATTEMPT_KEY = re.compile(r"^(?P<head>[^/]+/\d+/)(?P<attempt>\d+)(?P<tail>/.+)$")
@@ -2093,54 +2204,26 @@ def prior_attempt_keys(key: str) -> list[str]:
     return [f"{head}{n}{tail}" for n in range(attempt - 1, 0, -1)]
 
 
-def cmd_fetch(args: _FetchArgs) -> int:
-    fallbacks = (
-        prior_attempt_keys(args.key) if getattr(args, "prior_attempts", False) else []
-    )
-    if not fallbacks:
-        return _fetch_one(args)
-    keys = [args.key, *fallbacks]
-    for idx, key in enumerate(keys):
-        # Missing earlier attempts cannot appear later. In-flight 409s still wait.
-        attempt_args = _FetchArgs(
-            key=key,
-            out=args.out,
-            extract=args.extract,
-            daemon_url=_resolve_fetch_daemon_url(args),
-            cache_url=args.cache_url,
-            token=getattr(args, "token", None),
-            oidc=getattr(args, "oidc", False),
-            wait_secs=args.wait_secs if idx == 0 else 0,
-            force_python=args.force_python,
-            prior_attempts=args.prior_attempts,
-        )
-        last = idx == len(keys) - 1
-        try:
-            rc = _fetch_one(attempt_args)
-        except ChecksumMismatchError:
-            raise
-        except Exception as exc:
-            if last:
-                raise
-            safe_exc = _sanitize_diagnostic_detail(str(exc))
-            print(
-                f"[forge-artifact] fetch miss key={key} ({safe_exc}); "
-                "trying prior attempt"
-            )
-            continue
-        if rc == 0 or last:
-            return rc
-        print(f"[forge-artifact] fetch miss key={key} rc={rc}; trying prior attempt")
-    return 1
-
-
-def _fetch_one(args: _FetchArgs) -> int:
+def _fetch_one(
+    args: _FetchArgs,
+    run_native: NativeRunner = _run_native_cmd,
+    probes: NativeProbes | None = None,
+) -> int:
+    probes = NativeProbes() if probes is None else probes
     start = time.monotonic()
     daemon_url = _resolve_fetch_daemon_url(args)
-    native = shutil.which("forge-artifact")
+    native = probes.which("forge-artifact")
     if native and not args.force_python:
         token = _resolve_auth_token(args)
-        return _dispatch_native_fetch(native, daemon_url, args, start, token=token)
+        return _dispatch_native_fetch(
+            native,
+            daemon_url,
+            args,
+            start,
+            token=token,
+            run_native=run_native,
+            supports_flag=probes.supports_flag,
+        )
 
     if daemon_url and _try_local_lan_fetch_and_extract(daemon_url, args, start):
         return 0
@@ -2155,7 +2238,9 @@ def _fetch_one(args: _FetchArgs) -> int:
     ) as tf:
         tmp_tar = Path(tf.name)
     try:
-        dl = _download_from_lease(base, lease, args, tmp_tar, token=token)
+        dl = _download_from_lease(
+            base, lease, args, tmp_tar, token=token, probes=probes
+        )
         _finalize_fetched_tar(tmp_tar, out_path, args.extract)
         elapsed_ms = int((time.monotonic() - start) * 1000)
         checksum = dl.checksum or _evaluate_checksum(
@@ -2185,6 +2270,52 @@ def _fetch_one(args: _FetchArgs) -> int:
         return 0
     finally:
         tmp_tar.unlink(missing_ok=True)
+
+
+def cmd_fetch(
+    args: _FetchArgs,
+    *,
+    run_native: NativeRunner = _run_native_cmd,
+    fetch_one: Callable[[_FetchArgs, NativeRunner, NativeProbes], int] = _fetch_one,
+    probes: NativeProbes | None = None,
+) -> int:
+    probes = NativeProbes() if probes is None else probes
+    fallbacks = prior_attempt_keys(args.key) if args.prior_attempts else []
+    if not fallbacks:
+        return fetch_one(args, run_native, probes)
+    keys = [args.key, *fallbacks]
+    for idx, key in enumerate(keys):
+        # Missing earlier attempts cannot appear later. In-flight 409s still wait.
+        attempt_args = _FetchArgs(
+            key=key,
+            out=args.out,
+            extract=args.extract,
+            daemon_url=_resolve_fetch_daemon_url(args),
+            cache_url=args.cache_url,
+            token=args.token,
+            oidc=args.oidc,
+            wait_secs=args.wait_secs if idx == 0 else 0,
+            force_python=args.force_python,
+            prior_attempts=args.prior_attempts,
+        )
+        last = idx == len(keys) - 1
+        try:
+            rc = fetch_one(attempt_args, run_native, probes)
+        except ChecksumMismatchError:
+            raise
+        except Exception as exc:
+            if last:
+                raise
+            safe_exc = _sanitize_diagnostic_detail(str(exc))
+            print(
+                f"[forge-artifact] fetch miss key={key} ({safe_exc}); "
+                "trying prior attempt"
+            )
+            continue
+        if rc == 0 or last:
+            return rc
+        print(f"[forge-artifact] fetch miss key={key} rc={rc}; trying prior attempt")
+    return 1
 
 
 def purge_prefix(
@@ -2220,11 +2351,15 @@ def purge_prefix(
     return PurgePrefixResult(deleted=deleted, bytes_reclaimed=bytes_reclaimed)
 
 
-def cmd_purge_prefix(args: _PurgeArgs) -> int:
-    best_effort = bool(getattr(args, "best_effort", False))
+def cmd_purge_prefix(
+    args: _PurgeArgs,
+    *,
+    purge: Callable[[str, str, str | None], PurgePrefixResult] = purge_prefix,
+) -> int:
+    best_effort = args.best_effort
     try:
         token = _resolve_auth_token(args)
-        res = purge_prefix(args.cache_url, args.prefix, token)
+        res = purge(args.cache_url, args.prefix, token)
     except Exception as exc:
         if best_effort:
             safe_exc = _sanitize_diagnostic_detail(str(exc))

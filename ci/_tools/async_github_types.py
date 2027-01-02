@@ -240,16 +240,24 @@ class WorkflowInput:
 
 
 @dataclass(frozen=True)
-class CacheId:
-    """Validated positive GitHub Actions cache entry ID."""
+class _CacheIdFields:
+    """Generated ``__init__`` for `CacheId`; it stores whatever it is given."""
 
     value: str
 
-    def __post_init__(self) -> None:
-        raw = self.value.strip()
+
+@dataclass(frozen=True, init=False)
+class CacheId(_CacheIdFields):
+    """Validated positive GitHub Actions cache entry ID.
+
+    The constructor strips the ID before the generated base ``__init__`` stores it.
+    """
+
+    def __init__(self, value: str) -> None:
+        raw = value.strip()
         if not _CACHE_ID_RE.fullmatch(raw):
-            raise ValueError(f"invalid GitHub Actions cache ID: {self.value!r}")
-        object.__setattr__(self, "value", raw)
+            raise ValueError(f"invalid GitHub Actions cache ID: {value!r}")
+        super().__init__(raw)
 
 
 @dataclass(frozen=True)

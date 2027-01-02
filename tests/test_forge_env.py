@@ -9,12 +9,14 @@ version-scoping invariants.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import json
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -599,16 +601,14 @@ def test_hosted_main_push_uses_actions_cache_with_cook_off(
 
 def test_probe_crash_falls_back_to_hosted_safe_contract(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     mod = _load_script()
     github_env = tmp_path / "github-env"
 
-    def explode(*_args: object, **_kwargs: object) -> object:
+    def explode(*_args: object, **_kwargs: object) -> NoReturn:
         raise RuntimeError("boom during probe")
 
-    monkeypatch.setattr(mod, "_acquire_node_slot", explode)
     env = {
         "RUNNER_ENVIRONMENT": "self-hosted",
         "RUNNER_NAME": "dell-e640-1",
@@ -617,7 +617,11 @@ def test_probe_crash_falls_back_to_hosted_safe_contract(
         "GITHUB_ENV": str(github_env),
     }
     contract = mod.probe(
-        env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws"
+        env,
+        "x86_64-unknown-linux-gnu",
+        tmp_path / "rt",
+        tmp_path / "ws",
+        file_ops=dataclasses.replace(mod.FileOps(), acquire_node_slot=explode),
     )
     stdout = capsys.readouterr().out
     assert "::warning::" in stdout
@@ -885,7 +889,6 @@ def test_attach_replaces_read_only_slot_tree(
 def test_attach_interrupted_copy_leaves_slot_intact(
     restored_dylint: RestoredDylint,
     existing_slot: bool,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     restored, dest = restored_dylint.source, restored_dylint.destination
@@ -899,7 +902,6 @@ def test_attach_interrupted_copy_leaves_slot_intact(
         (staging / "partial").touch()
         raise InterruptedError("interrupted restore")
 
-    monkeypatch.setattr(mod.shutil, "copytree", interrupted_copy)
     assert (
         mod.main(
             [
@@ -910,7 +912,8 @@ def test_attach_interrupted_copy_leaves_slot_intact(
                 str(restored_dylint.runner_temp),
                 "--workspace",
                 str(restored_dylint.workspace),
-            ]
+            ],
+            file_ops=dataclasses.replace(mod.FileOps(), copytree=interrupted_copy),
         )
         == 0
     )
@@ -928,10 +931,10 @@ def test_attach_interrupted_copy_leaves_slot_intact(
 
 def test_attach_failed_promotion_restores_old_slot_tree(
     restored_dylint: RestoredDylint,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     restored, dest = restored_dylint.source, restored_dylint.destination
+    mod = _load_script()
     rename = Path.rename
 
     def fail_promotion(path: Path, target: Path) -> Path:
@@ -940,14 +943,16 @@ def test_attach_failed_promotion_restores_old_slot_tree(
             raise PermissionError("could not promote staged tree")
         return rename(path, target)
 
-    monkeypatch.setattr(Path, "rename", fail_promotion)
-    _load_script().attach_dylint(restored_dylint.runner_temp, restored_dylint.workspace)
+    mod.attach_dylint(
+        restored_dylint.runner_temp,
+        restored_dylint.workspace,
+        file_ops=dataclasses.replace(mod.FileOps(), rename=fail_promotion),
+    )
 
     assert "::warning::" in capsys.readouterr().out
     assert (dest / "out" / "artifact.o").read_text(encoding="utf-8") == "old"
     assert (dest / "stale").is_file()
     assert not restored.is_symlink()
-    mod = _load_script()
     mod.release(restored_dylint.runner_temp, success=True)
     assert not (dest.parent.parent / mod.WARM).exists()
 
@@ -1206,7 +1211,6 @@ def test_cancelled_job_preserves_valid_dylint_warm_seal(tmp_path: Path) -> None:
 
 def test_attach_tier2_refuses_to_overwrite_populated_node_cache_store(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """soldr#4741: attach --layer tier-2 must never wipe a populated daemon-state."""
@@ -1235,8 +1239,8 @@ def test_attach_tier2_refuses_to_overwrite_populated_node_cache_store(
             "shutil.copytree must not overwrite populated daemon-state"
         )
 
-    monkeypatch.setattr(mod.shutil, "copytree", forbid_copytree)
-    assert mod.attach_restored(ws, cache_root, "tier-2") is False
+    ops = dataclasses.replace(mod.FileOps(), copytree=forbid_copytree)
+    assert mod.attach_restored(ws, cache_root, "tier-2", file_ops=ops) is False
     out = capsys.readouterr().out
     assert "skipping" in out.lower()
     assert existing_index.read_text(encoding="utf-8") == "warm-node-store"
@@ -1600,7 +1604,7 @@ def test_tier2_attach_prunes_dead_zccache_versions_before_adopt(
 
 
 def test_tier2_attach_skips_copy_over_half_free_space(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """soldr#4805: the EXDEV copy fallback starts cold rather than filling tmpfs."""
     mod = _load_script()
@@ -1612,13 +1616,16 @@ def test_tier2_attach_skips_copy_over_half_free_space(
     existing.parent.mkdir(parents=True)
     existing.write_text("old", encoding="utf-8")
 
-    def exdev(self: Path, target: Path) -> Path:
+    def exdev(source: Path, target: Path) -> Path:
         raise OSError(18, "Invalid cross-device link")
 
-    monkeypatch.setattr(Path, "rename", exdev)
-    monkeypatch.setattr(mod, "_free_bytes", lambda _path: 1500)
+    ops = dataclasses.replace(
+        mod.FileOps(), rename=exdev, free_bytes=lambda _path: 1500
+    )
     assert (
-        mod.attach_restored(ws, cache_dir, "tier-2", zccache_versions=("1.15.28",))
+        mod.attach_restored(
+            ws, cache_dir, "tier-2", zccache_versions=("1.15.28",), file_ops=ops
+        )
         is False
     )
     out = capsys.readouterr().out
@@ -1628,9 +1635,7 @@ def test_tier2_attach_skips_copy_over_half_free_space(
     assert not (ws / mod.ACTIONS_CACHE_STAGE_ROOT).exists()
 
 
-def test_tier2_attach_copies_when_it_fits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_tier2_attach_copies_when_it_fits(tmp_path: Path) -> None:
     mod = _load_script()
     ws = tmp_path / "workspace"
     cache_dir = tmp_path / "soldr-cache"
@@ -1638,14 +1643,17 @@ def test_tier2_attach_copies_when_it_fits(
     _zccache_store(stage, {"v1.15.28": 1000})
     real_rename = Path.rename
 
-    def exdev_from_stage(self: Path, target: Path) -> Path:
-        if mod.ACTIONS_CACHE_STAGE_ROOT in self.parts:
+    def exdev_from_stage(source: Path, target: Path) -> Path:
+        if mod.ACTIONS_CACHE_STAGE_ROOT in source.parts:
             raise OSError(18, "Invalid cross-device link")
-        return real_rename(self, target)
+        return real_rename(source, target)
 
-    monkeypatch.setattr(Path, "rename", exdev_from_stage)
-    monkeypatch.setattr(mod, "_free_bytes", lambda _path: 2000)
-    assert mod.attach_restored(ws, cache_dir, "tier-2", zccache_versions=("1.15.28",))
+    ops = dataclasses.replace(
+        mod.FileOps(), rename=exdev_from_stage, free_bytes=lambda _path: 2000
+    )
+    assert mod.attach_restored(
+        ws, cache_dir, "tier-2", zccache_versions=("1.15.28",), file_ops=ops
+    )
     adopted = cache_dir / "cache" / "zccache" / "daemon-state" / "embedded-v1"
     assert (adopted / "v1.15.28" / "artifacts" / "obj").stat().st_size == 1000
 
@@ -2198,13 +2206,13 @@ def test_release_denied_deletion_reports_cleanup_failure_not_finished(
 
     real_rmtree = mod.shutil.rmtree
 
-    def deny_lease(path: Path, *args: object, **kwargs: object) -> None:
+    def deny_lease(path: Path, **kwargs: object) -> None:
         if Path(path) == lease:
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
-        real_rmtree(path, *args, **kwargs)
+        real_rmtree(path, **kwargs)
 
-    monkeypatch.setattr(mod.shutil, "rmtree", deny_lease)
-    result = mod.release(rt, success=True, env=_env.child_env(env))
+    ops = dataclasses.replace(mod.FileOps(), rmtree=deny_lease)
+    result = mod.release(rt, success=True, env=_env.child_env(env), file_ops=ops)
     out = capsys.readouterr().out
 
     assert result.status is mod.ReleaseStatus.CLEANUP_FAILED
@@ -2235,7 +2243,7 @@ def test_release_denied_deletion_reports_cleanup_failure_not_finished(
     # surface a warning instead of a clean green checkmark.
     (rt / mod.STATE_FILE).write_text(str(slot), encoding="utf-8")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
-    assert mod.main(["release", "--runner-temp", str(rt)]) == 1
+    assert mod.main(["release", "--runner-temp", str(rt)], file_ops=ops) == 1
 
 
 def test_release_ignores_already_absent_lease_path_cleanly(
@@ -2270,7 +2278,6 @@ def test_release_ignores_already_absent_lease_path_cleanly(
 
 def test_stale_lease_already_absent_during_acquire_succeeds_cleanly(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """soldr#5454: FileNotFoundError during stale-lease cleanup is benign."""
@@ -2288,20 +2295,23 @@ def test_stale_lease_already_absent_during_acquire_succeeds_cleanly(
 
     real_rmtree = mod.shutil.rmtree
 
-    def vanish_mid_cleanup(path: Path, *args: object, **kwargs: object) -> None:
+    def vanish_mid_cleanup(path: Path, **kwargs: object) -> None:
         if Path(path) == lease0:
             real_rmtree(path)
             raise FileNotFoundError(str(path))
-        real_rmtree(path, *args, **kwargs)
+        real_rmtree(path, **kwargs)
 
-    monkeypatch.setattr(mod.shutil, "rmtree", vanish_mid_cleanup)
     env = {
         "FORGE_NODE_CACHE": "1",
         "SOLDR_CACHE_DIR": str(shared_node),
         "GITHUB_ENV": str(tmp_path / "github-env"),
     }
     contract = mod.probe(
-        env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws"
+        env,
+        "x86_64-unknown-linux-gnu",
+        tmp_path / "rt",
+        tmp_path / "ws",
+        file_ops=dataclasses.replace(mod.FileOps(), rmtree=vanish_mid_cleanup),
     )
     out = capsys.readouterr().out
 
@@ -2312,7 +2322,6 @@ def test_stale_lease_already_absent_during_acquire_succeeds_cleanly(
 
 def test_stranded_stale_leases_distinguished_from_active_slot_contention(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """soldr#5454: distinguish denied stale-lease cleanup from busy slots."""
@@ -2333,12 +2342,12 @@ def test_stranded_stale_leases_distinguished_from_active_slot_contention(
 
     real_rmtree = mod.shutil.rmtree
 
-    def deny_all_leases(path: Path, *args: object, **kwargs: object) -> None:
+    def deny_all_leases(path: Path, **kwargs: object) -> None:
         if Path(path).name == mod.LEASE:
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
-        real_rmtree(path, *args, **kwargs)
+        real_rmtree(path, **kwargs)
 
-    monkeypatch.setattr(mod.shutil, "rmtree", deny_all_leases)
+    ops = dataclasses.replace(mod.FileOps(), rmtree=deny_all_leases)
     summary_all = tmp_path / "summary-all.md"
     env_all = {
         "FORGE_NODE_CACHE": "1",
@@ -2353,6 +2362,7 @@ def test_stranded_stale_leases_distinguished_from_active_slot_contention(
         mod.RunnerTempDir(tmp_path / "rt-all"),
         mod.WorkspaceDir(tmp_path / "ws-all"),
         trust=mod.Trust.TRUSTED,
+        file_ops=ops,
     )
     out_all = capsys.readouterr().out
     assert acq_all.slot is None
@@ -2373,7 +2383,11 @@ def test_stranded_stale_leases_distinguished_from_active_slot_contention(
     # Probe falls back to actions/cache without failing the job, preserving
     # distinct FORGE_REASON instead of falsely saying slots-busy.
     contract_all = mod.probe(
-        env_all, "x86_64-unknown-linux-gnu", tmp_path / "rt-p1", tmp_path / "ws-p1"
+        env_all,
+        "x86_64-unknown-linux-gnu",
+        tmp_path / "rt-p1",
+        tmp_path / "ws-p1",
+        file_ops=ops,
     )
     assert contract_all.cache_mode is mod.CacheMode.ACTIONS
     assert "slots-lease-cleanup-failed" in contract_all.reason
@@ -2395,6 +2409,7 @@ def test_stranded_stale_leases_distinguished_from_active_slot_contention(
         mod.RunnerTempDir(tmp_path / "rt-mixed"),
         mod.WorkspaceDir(tmp_path / "ws-mixed"),
         trust=mod.Trust.TRUSTED,
+        file_ops=ops,
     )
     out_mixed = capsys.readouterr().out
     assert acq_mixed.slot is None
@@ -2426,6 +2441,7 @@ def test_stranded_stale_leases_distinguished_from_active_slot_contention(
         mod.RunnerTempDir(tmp_path / "rt-busy"),
         mod.WorkspaceDir(tmp_path / "ws-busy"),
         trust=mod.Trust.TRUSTED,
+        file_ops=ops,
     )
     out_busy = capsys.readouterr().out
     assert acq_busy.slot is None
@@ -2437,7 +2453,6 @@ def test_stranded_stale_leases_distinguished_from_active_slot_contention(
 
 def test_stranded_slot_warns_while_acquiring_later_healthy_slot(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """soldr#5454: if slot-0 is stranded, emit warning for slot-0 and acquire slot-1."""
@@ -2454,19 +2469,22 @@ def test_stranded_slot_warns_while_acquiring_later_healthy_slot(
 
     real_rmtree = mod.shutil.rmtree
 
-    def deny_slot0(path: Path, *args: object, **kwargs: object) -> None:
+    def deny_slot0(path: Path, **kwargs: object) -> None:
         if Path(path) == lease0:
             raise OSError(errno.EROFS, "Read-only file system", str(path))
-        real_rmtree(path, *args, **kwargs)
+        real_rmtree(path, **kwargs)
 
-    monkeypatch.setattr(mod.shutil, "rmtree", deny_slot0)
     env = {
         "FORGE_NODE_CACHE": "1",
         "SOLDR_CACHE_DIR": str(shared_node),
         "GITHUB_ENV": str(tmp_path / "gh-env"),
     }
     contract = mod.probe(
-        env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws"
+        env,
+        "x86_64-unknown-linux-gnu",
+        tmp_path / "rt",
+        tmp_path / "ws",
+        file_ops=dataclasses.replace(mod.FileOps(), rmtree=deny_slot0),
     )
     out = capsys.readouterr().out
     assert contract.cache_mode is mod.CacheMode.NODE
@@ -2823,8 +2841,10 @@ def test_stage_dylint_trees_materializes_symlinks_and_guards_empty_or_non_main(
         link = ws_tight / "target" / "dylint" / tree
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(slot / "dylint-trees" / tree, target_is_directory=True)
-    monkeypatch.setattr(mod, "_copy_fits", lambda _src, _dst: False)
+    tight_ops = dataclasses.replace(
+        mod.FileOps(), copy_fits=lambda _src, _dst, _free: False
+    )
     capsys.readouterr()
-    assert mod.stage_save_dylint_trees(ws_tight) is False
+    assert mod.stage_save_dylint_trees(ws_tight, file_ops=tight_ops) is False
     for tree in ("libraries", "target"):
         assert (ws_tight / "target" / "dylint" / tree).is_symlink()

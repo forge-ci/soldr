@@ -7,6 +7,7 @@ import shutil
 import stat
 import sys
 from pathlib import Path
+from typing import Protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # pyright: ignore[reportSysPathMutation]
@@ -120,16 +121,25 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
+class ResolveTool(Protocol):
+    """`resolve_tool_async`: the real path of a tool the shim forwards to."""
+
+    async def __call__(
+        self, tool: str, /, *, client: AsyncBootstrapToolsClient | None = None
+    ) -> str: ...
+
+
 async def install_shims_async(
     shim_dir: Path,
     soldr_path: str,
     tools: list[str],
     *,
     client: AsyncBootstrapToolsClient | None = None,
+    resolver: ResolveTool = resolve_tool_async,
 ) -> None:
     shim_dir.mkdir(parents=True, exist_ok=True)
     for tool in tools:
-        real_tool = await resolve_tool_async(tool, client=client)
+        real_tool = await resolver(tool, client=client)
         _write_env(tool_env_name(tool), real_tool)
 
         if _is_windows():
@@ -151,18 +161,28 @@ def install_shims(
     asyncio.run(install_shims_async(shim_dir, soldr_path, tools, client=client))
 
 
-async def main_async(client: AsyncBootstrapToolsClient | None = None) -> None:
+async def main_async(
+    client: AsyncBootstrapToolsClient | None = None,
+    *,
+    resolver: ResolveTool = resolve_tool_async,
+) -> None:
     tools = parse_requested_tools(_env.get(EnvKey.SETUP_SOLDR_TOOL_SHIMS, "false"))
     if not tools:
         return
 
     soldr_path = _env.require(EnvKey.SETUP_SOLDR_PATH)
     shim_dir = Path(_env.require(EnvKey.SETUP_SOLDR_SHIM_DIR))
-    await install_shims_async(shim_dir, soldr_path, tools, client=client)
+    await install_shims_async(
+        shim_dir, soldr_path, tools, client=client, resolver=resolver
+    )
 
 
-def main(client: AsyncBootstrapToolsClient | None = None) -> None:
-    asyncio.run(main_async(client=client))
+def main(
+    client: AsyncBootstrapToolsClient | None = None,
+    *,
+    resolver: ResolveTool = resolve_tool_async,
+) -> None:
+    asyncio.run(main_async(client=client, resolver=resolver))
 
 
 if __name__ == "__main__":

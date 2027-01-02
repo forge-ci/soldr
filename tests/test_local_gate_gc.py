@@ -372,12 +372,11 @@ def test_prepare_host_locks_current_sandbox_and_prunes_stale_siblings(
     monkeypatch.setenv("PATH", str(fake_bin))
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
     monkeypatch.setenv("SOLDR_LOCAL_GATE_MIN_AGE_SECS", "0")
-    monkeypatch.setattr(WS, "absolute_git_dir_async", AsyncMock(return_value=git_dir))
 
     saved_env = _env.snapshot()
     run = None
     try:
-        run = WS.prepare_host(repo_dir)
+        run = WS.prepare_host(repo_dir, git_dir=AsyncMock(return_value=git_dir))
         assert run.lock is not None
         assert run.lock.path.is_file()
         assert run.target.is_dir()

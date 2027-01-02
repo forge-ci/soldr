@@ -733,14 +733,19 @@ def _parse_cli_args(argv: list[str] | None) -> _CliArgs:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    api_call: Callable[[str, str], object] | None = None,
+) -> int:
+    """`api_call` is read at call time; CI passes none and gets the real REST call."""
     args = _parse_cli_args(argv)
     env = _env.snapshot()
     summary = run_cancellation(
         env,
         dry_run=args.dry_run,
         policy=args.policy,
-        api_call=api,
+        api_call=api if api_call is None else api_call,
     )
     emit_diagnostics(summary, env)
     return summary.exit_code

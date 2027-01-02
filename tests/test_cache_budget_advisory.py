@@ -77,9 +77,7 @@ def test_over_budget_on_main_prunes_to_budget_warns_and_exits_zero(
     fixture = lru_over_budget(tmp_path)
     manifest, listing = fixture.manifest, fixture.listing
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        guard, "run_gh", AsyncMock(side_effect=fake_live_gh(listing, calls))
-    )
+    fake_gh = AsyncMock(side_effect=fake_live_gh(listing, calls))
     code = guard.main(
         [
             "--manifest",
@@ -90,7 +88,8 @@ def test_over_budget_on_main_prunes_to_budget_warns_and_exits_zero(
             event,
             "--ref",
             "refs/heads/main",
-        ]
+        ],
+        gh=fake_gh,
     )
     out = capsys.readouterr().out
     assert code == 0, out
@@ -108,11 +107,10 @@ def test_prune_over_budget_is_bounded_per_run(tmp_path, monkeypatch, capsys) -> 
         for i in range(1, 6)
     ]
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        guard, "run_gh", AsyncMock(side_effect=fake_live_gh(listing, calls))
-    )
+    fake_gh = AsyncMock(side_effect=fake_live_gh(listing, calls))
     code = guard.main(
-        ["--manifest", str(manifest), "--prune-over-budget", "--max-deletes", "2"]
+        ["--manifest", str(manifest), "--prune-over-budget", "--max-deletes", "2"],
+        gh=fake_gh,
     )
     out = capsys.readouterr().out
     assert code == 0, out
@@ -124,9 +122,7 @@ def test_read_only_mode_warns_and_never_deletes(tmp_path, monkeypatch, capsys) -
     fixture = lru_over_budget(tmp_path)
     manifest, listing = fixture.manifest, fixture.listing
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        guard, "run_gh", AsyncMock(side_effect=fake_live_gh(listing, calls))
-    )
+    fake_gh = AsyncMock(side_effect=fake_live_gh(listing, calls))
     code = guard.main(
         [
             "--manifest",
@@ -135,7 +131,8 @@ def test_read_only_mode_warns_and_never_deletes(tmp_path, monkeypatch, capsys) -
             "pull_request",
             "--ref",
             "refs/pull/7/merge",
-        ]
+        ],
+        gh=fake_gh,
     )
     out = capsys.readouterr().out
     assert code == 0, out

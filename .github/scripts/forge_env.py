@@ -728,6 +728,7 @@ def _remove_lease_dir(
     slot: NodeSlotDir,
     *,
     operation: LeaseOperation,
+    ops: FileOps,
 ) -> LeaseCleanupResult:
     """Remove ``slot / .lease`` cleanly, distinguishing absent from OS error."""
     lease = slot / LEASE
@@ -735,7 +736,7 @@ def _remove_lease_dir(
         if lease.is_symlink() or lease.is_file():
             lease.unlink()
         else:
-            shutil.rmtree(lease)
+            ops.rmtree(lease)
     except FileNotFoundError:
         return LeaseCleanupResult(
             status=LeaseCleanupStatus.ALREADY_ABSENT,
@@ -798,7 +799,7 @@ def _retry_absent_lease(slot: NodeSlotDir, lease: Path) -> LeaseAttempt | None:
 
 
 def _handle_existing_lease(
-    slot: NodeSlotDir, lease: Path, now: float
+    slot: NodeSlotDir, lease: Path, now: float, ops: FileOps
 ) -> LeaseAttempt | None:
     """Resolve an existing ``.lease``; return ``None`` iff the slot was claimed."""
     try:
@@ -818,6 +819,7 @@ def _handle_existing_lease(
     cleanup = _remove_lease_dir(
         slot,
         operation=LeaseOperation.STALE_LEASE_CLEANUP,
+        ops=ops,
     )
     if cleanup.status is LeaseCleanupStatus.FAILED:
         return LeaseAttempt(
@@ -847,7 +849,7 @@ def _handle_existing_lease(
     return None
 
 
-def _try_lease(slot: NodeSlotDir, owner: str, now: float) -> LeaseAttempt:
+def _try_lease(slot: NodeSlotDir, owner: str, now: float, ops: FileOps) -> LeaseAttempt:
     lease = slot / LEASE
     try:
         slot.mkdir(parents=True, exist_ok=True)
@@ -856,7 +858,7 @@ def _try_lease(slot: NodeSlotDir, owner: str, now: float) -> LeaseAttempt:
     try:
         lease.mkdir()
     except FileExistsError:
-        blocked = _handle_existing_lease(slot, lease, now)
+        blocked = _handle_existing_lease(slot, lease, now, ops)
         if blocked is not None:
             return blocked
     except OSError as exc:
@@ -965,12 +967,12 @@ def _emit_release_cleanup_failure(
     )
 
 
-def _link(link: Path, dest: Path) -> None:
+def _link(link: Path, dest: Path, ops: FileOps) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     if link.is_symlink() or link.is_file():
         link.unlink()
     elif link.exists():
-        shutil.rmtree(link)
+        ops.rmtree(link)
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(dest, target_is_directory=True)
 
@@ -1024,14 +1026,13 @@ def _onerror_cleanup(
         _retry_read_only_cleanup(remove, entry, exc_info)
 
 
-def _discard_tree(path: Path) -> None:
+def _discard_tree(path: Path, ops: FileOps) -> None:
     try:
         if path.is_symlink():
             path.unlink()
         else:
             # onerror works across Python 3.10+ (including runner system Python).
-            # pylint: disable-next=deprecated-argument
-            shutil.rmtree(path, onerror=_onerror_cleanup)  # pyright: ignore[reportDeprecated]
+            ops.rmtree(path, onerror=_onerror_cleanup)
     except FileNotFoundError:
         pass
     except OSError as exc:
@@ -1141,7 +1142,7 @@ def _dylint_cache_hit(slot: NodeSlotDir) -> bool:
         return False
 
 
-def _replace_dylint_tree(source: Path | None, dest: Path) -> None:
+def _replace_dylint_tree(source: Path | None, dest: Path, ops: FileOps) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     suffix = uuid4().hex
     incoming = dest.with_name(f".{dest.name}-{suffix}.incoming")
@@ -1151,34 +1152,47 @@ def _replace_dylint_tree(source: Path | None, dest: Path) -> None:
         if source is None:
             incoming.mkdir()
         else:
-            shutil.copytree(source, incoming, symlinks=True)
+            ops.copytree(source, incoming, symlinks=True)
         if dest.is_symlink() or dest.exists():
-            dest.rename(previous)
+            ops.rename(dest, previous)
             keep_previous = True
         try:
-            incoming.rename(dest)
+            ops.rename(incoming, dest)
         except (Exception, KeyboardInterrupt):
             if keep_previous:
-                previous.rename(dest)
+                ops.rename(previous, dest)
                 keep_previous = False
             raise
         keep_previous = False
     finally:
-        _discard_tree(incoming)
+        _discard_tree(incoming, ops)
         if keep_previous:
             print(f"::warning::forge_env: previous Dylint tree retained at {previous}")
         else:
-            _discard_tree(previous)
+            _discard_tree(previous, ops)
 
 
-def attach_dylint(runner_temp: Path, workspace: Path, *, reuse: bool = False) -> bool:
+def attach_dylint(
+    runner_temp: Path,
+    workspace: Path,
+    *,
+    reuse: bool = False,
+    file_ops: FileOps | None = None,
+) -> bool:
     return _attach_dylint_typed(
-        RunnerTempDir(runner_temp), WorkspaceDir(workspace), reuse=reuse
+        RunnerTempDir(runner_temp),
+        WorkspaceDir(workspace),
+        reuse=reuse,
+        ops=_file_ops(file_ops),
     )
 
 
 def _attach_dylint_typed(
-    runner_temp: RunnerTempDir, workspace: WorkspaceDir, *, reuse: bool = False
+    runner_temp: RunnerTempDir,
+    workspace: WorkspaceDir,
+    *,
+    ops: FileOps,
+    reuse: bool = False,
 ) -> bool:
     try:
         state = runner_temp / STATE_FILE
@@ -1200,13 +1214,13 @@ def _attach_dylint_typed(
                 if path.is_symlink():
                     path.unlink()
                 restored = path if (both_populated and path.is_dir()) else None
-                _replace_dylint_tree(restored, dest)
-                _link(path, dest)
+                _replace_dylint_tree(restored, dest, ops)
+                _link(path, dest, ops)
         else:
             for tree in DYLINT_TREES:
                 path = restored_root / tree
                 dest = slot / "dylint-trees" / tree
-                _link(path, dest)
+                _link(path, dest, ops)
         (runner_temp / DYLINT_ATTACHED).touch()
         return True
     except KeyboardInterrupt:
@@ -1219,10 +1233,13 @@ def _attach_dylint_typed(
 
 
 def _reuse_dylint(
-    slot: NodeSlotDir, runner_temp: RunnerTempDir, workspace: WorkspaceDir
+    slot: NodeSlotDir,
+    runner_temp: RunnerTempDir,
+    workspace: WorkspaceDir,
+    ops: FileOps,
 ) -> bool:
     warm = _dylint_cache_hit(slot)
-    if warm and _attach_dylint_typed(runner_temp, workspace, reuse=True):
+    if warm and _attach_dylint_typed(runner_temp, workspace, reuse=True, ops=ops):
         return True
     # Only drop .warm when the inventory check failed or attach failed; intact
     # trees remain sealed across cancelled/timed-out jobs (soldr#4741).
@@ -1234,7 +1251,9 @@ def _reuse_dylint(
     return False
 
 
-def _acquire_leased_slot(root: Path, env: Mapping[str, str]) -> SlotAcquisition:
+def _acquire_leased_slot(
+    root: Path, env: Mapping[str, str], ops: FileOps
+) -> SlotAcquisition:
     """Acquire one of ``SLOTS`` leased cache directories under ``root``."""
     owner = (
         f"{_env_key(env, EnvKey.GITHUB_RUN_ID, '?')}/"
@@ -1245,7 +1264,7 @@ def _acquire_leased_slot(root: Path, env: Mapping[str, str]) -> SlotAcquisition:
     slot: NodeSlotDir | None = None
     for i in range(SLOTS):
         candidate = NodeSlotDir(root / f"slot-{i}")
-        attempt = _try_lease(candidate, owner, now)
+        attempt = _try_lease(candidate, owner, now, ops)
         recorded.append(attempt)
         if attempt.status is LeaseAttemptStatus.ACQUIRED:
             slot = candidate
@@ -1325,7 +1344,9 @@ def _acquire_node_slot(
     trust: Trust,
     mountinfo_path: Path = Path("/proc/self/mountinfo"),
     skip_dylint: bool = False,
+    file_ops: FileOps | None = None,
 ) -> SlotAcquisition:
+    ops = _file_ops(file_ops)
     cache_enabled = enabled(env)
     full_runner_slot = cache_enabled and all(
         _env_key(env, key) for key in RUNNER_CACHE_DIRS
@@ -1367,7 +1388,7 @@ def _acquire_node_slot(
         reason = "node-pr-zccache-clone" if pr_clone_slot else "node-runner-slot"
         print(f"forge_env: using runner slot {slot}")
     else:
-        leased = _acquire_leased_slot(root, env)
+        leased = _acquire_leased_slot(root, env, ops)
         if leased.slot is None:
             return leased
         slot = leased.slot
@@ -1381,7 +1402,7 @@ def _acquire_node_slot(
     warm = (
         _dylint_cache_hit(slot)
         if skip_dylint
-        else _reuse_dylint(slot, runner_temp, workspace)
+        else _reuse_dylint(slot, runner_temp, workspace, ops)
     )
     return SlotAcquisition(
         slot=slot,
@@ -1570,6 +1591,7 @@ def _probe_impl(
     *,
     mountinfo_path: Path = Path("/proc/self/mountinfo"),
     skip_dylint: bool = False,
+    ops: FileOps,
 ) -> ForgeContract:
     upstream_version = env.get("FORGE_ENV_VERSION", "").strip()
     if upstream_version and upstream_version != CONTRACT_VERSION:
@@ -1597,7 +1619,7 @@ def _probe_impl(
         outcome=SlotAcquisitionOutcome.DISABLED,
     )
     if not cache_disabled and forge_ci and trust is not Trust.FORK:
-        slot_acq = _acquire_node_slot(
+        slot_acq = ops.acquire_node_slot(
             env,
             target,
             runner_temp,
@@ -1605,6 +1627,7 @@ def _probe_impl(
             trust=trust,
             mountinfo_path=mountinfo_path,
             skip_dylint=skip_dylint,
+            file_ops=ops,
         )
 
     if cache_disabled:
@@ -1783,6 +1806,7 @@ def probe(
     *,
     mountinfo_path: Path = Path("/proc/self/mountinfo"),
     skip_dylint: bool = False,
+    file_ops: FileOps | None = None,
 ) -> ForgeContract:
     """Probe the runner once, emit the contract, and never fail the job."""
     rt = RunnerTempDir(runner_temp)
@@ -1795,6 +1819,7 @@ def probe(
             ws,
             mountinfo_path=mountinfo_path,
             skip_dylint=skip_dylint,
+            ops=_file_ops(file_ops),
         )
     # Any probe error must fall back to the hosted-safe contract rather than
     # breaking the job or guessing ``node`` (soldr#4653).
@@ -1940,13 +1965,16 @@ def _is_live_version_dir(name: str, versions: Sequence[str]) -> bool:
     return False
 
 
-def prune_dead_zccache_versions(root: Path, versions: Sequence[str]) -> list[Path]:
+def prune_dead_zccache_versions(
+    root: Path, versions: Sequence[str], *, file_ops: FileOps | None = None
+) -> list[Path]:
     """Remove every ``v<X.Y.Z>`` tree under ``root`` not named in ``versions``.
 
     Same rule as ``measure_zccache_working_set.py --prune-dead-version-dirs``
     but keyed on the expected version rather than atime, because nothing has
     touched a freshly restored tree yet. Unversioned paths are kept.
     """
+    ops = _file_ops(file_ops)
     pruned: list[Path] = []
     if root.is_symlink() or not root.is_dir():
         return pruned
@@ -1958,7 +1986,7 @@ def prune_dead_zccache_versions(root: Path, versions: Sequence[str]) -> list[Pat
                 keep.append(name)
                 continue
             if not _is_live_version_dir(name, versions):
-                _discard_tree(path)
+                _discard_tree(path, ops)
                 pruned.append(path)
         # Never descend into version trees: nested names are store content.
         dirnames[:] = keep
@@ -1979,8 +2007,8 @@ def has_live_zccache_version(root: Path, versions: Sequence[str]) -> bool:
     return False
 
 
-def _prune_report(root: Path, versions: Sequence[str], when: str) -> None:
-    pruned = prune_dead_zccache_versions(root, versions)
+def _prune_report(root: Path, versions: Sequence[str], when: str, ops: FileOps) -> None:
+    pruned = prune_dead_zccache_versions(root, versions, file_ops=ops)
     if pruned:
         names = ", ".join(sorted({path.name for path in pruned}))
         live = ", ".join(f"v{version}" for version in versions)
@@ -2011,10 +2039,10 @@ def _free_bytes(path: Path) -> int:
     return shutil.disk_usage(probe_dir).free
 
 
-def _copy_fits(source: Path, dest: Path) -> bool:
+def _copy_fits(source: Path, dest: Path, free_bytes: Callable[[Path], int]) -> bool:
     """False (with a loud warning) when the copy would eat over half the free space."""
     size = tree_bytes(source)
-    free = _free_bytes(dest.parent)
+    free = free_bytes(dest.parent)
     if size <= free * ADOPT_COPY_MAX_FREE_FRACTION:
         return True
     print(
@@ -2025,7 +2053,28 @@ def _copy_fits(source: Path, dest: Path) -> bool:
     return False
 
 
-def _adopt_directory(source: Path, dest: Path) -> bool:
+@dataclass(frozen=True)
+class FileOps:
+    """The filesystem and lease calls the runner-cache code makes.
+
+    Each field defaults to the real function. Tests pass a copy with one field
+    replaced by a typed fake (``dataclasses.replace``), so no test patches a
+    module attribute or a class method by name.
+    """
+
+    acquire_node_slot: Callable[..., SlotAcquisition] = _acquire_node_slot
+    copy_fits: Callable[[Path, Path, Callable[[Path], int]], bool] = _copy_fits
+    free_bytes: Callable[[Path], int] = _free_bytes
+    copytree: Callable[..., object] = shutil.copytree
+    rmtree: Callable[..., None] = shutil.rmtree
+    rename: Callable[[Path, Path], Path] = Path.rename
+
+
+def _file_ops(file_ops: FileOps | None) -> FileOps:
+    return FileOps() if file_ops is None else file_ops
+
+
+def _adopt_directory(source: Path, dest: Path, ops: FileOps) -> bool:
     """Atomically replace ``dest`` with ``source``, keeping ``dest`` a real dir.
 
     Returns False, leaving ``dest`` untouched and discarding ``source``, when a
@@ -2038,28 +2087,28 @@ def _adopt_directory(source: Path, dest: Path) -> bool:
     keep_previous = False
     try:
         try:
-            source.rename(incoming)
+            ops.rename(source, incoming)
         except OSError:
-            if not _copy_fits(source, dest):
-                _discard_tree(source)
+            if not ops.copy_fits(source, dest, ops.free_bytes):
+                _discard_tree(source, ops)
                 return False
-            shutil.copytree(source, incoming, symlinks=True)
-            _discard_tree(source)
+            ops.copytree(source, incoming, symlinks=True)
+            _discard_tree(source, ops)
         if dest.is_symlink() or dest.exists():
-            dest.rename(previous)
+            ops.rename(dest, previous)
             keep_previous = True
         try:
-            incoming.rename(dest)
+            ops.rename(incoming, dest)
         except (Exception, KeyboardInterrupt):
             if keep_previous:
-                previous.rename(dest)
+                ops.rename(previous, dest)
                 keep_previous = False
             raise
         keep_previous = False
     finally:
-        _discard_tree(incoming)
+        _discard_tree(incoming, ops)
         if not keep_previous:
-            _discard_tree(previous)
+            _discard_tree(previous, ops)
     return True
 
 
@@ -2069,12 +2118,14 @@ def attach_restored(
     layer: str | CacheLayer,
     *,
     zccache_versions: Sequence[str] = (),
+    file_ops: FileOps | None = None,
 ) -> bool:
     """Adopt workspace-relative Actions cache payload into ``FORGE_CACHE_ROOT``.
 
     For ``tier-2`` with known ``zccache_versions``, dead version trees are
     pruned from the stage first so they are never copied in (soldr#4805).
     """
+    ops = _file_ops(file_ops)
     resolved_layer = parse_cache_layer(layer)
     domain = CacheDomainDir(cache_root)
     ws = WorkspaceDir(workspace)
@@ -2092,10 +2143,10 @@ def attach_restored(
                 )
                 continue
             if resolved_layer is CacheLayer.TIER_2 and zccache_versions:
-                _prune_report(src, zccache_versions, "before adopt")
-            if _adopt_directory(src, dst):
+                _prune_report(src, zccache_versions, "before adopt", ops)
+            if _adopt_directory(src, dst, ops):
                 moved = True
-    cleanup_stage(ws)
+    cleanup_stage(ws, file_ops=ops)
     return moved
 
 
@@ -2113,6 +2164,7 @@ def stage_save(
     layer: str | CacheLayer,
     *,
     zccache_versions: Sequence[str] = (),
+    file_ops: FileOps | None = None,
 ) -> bool:
     """Stage a ``FORGE_CACHE_ROOT`` subtree at its workspace-relative path for save.
 
@@ -2120,6 +2172,7 @@ def stage_save(
     pruned from the stage, and nothing is staged when no live tree remains,
     so a generation without the running version is never saved (soldr#4805).
     """
+    ops = _file_ops(file_ops)
     resolved_layer = parse_cache_layer(layer)
     domain = CacheDomainDir(cache_root)
     ws = WorkspaceDir(workspace)
@@ -2130,20 +2183,20 @@ def stage_save(
         dst = stage_root / mapping.stage_rel
         if not src.is_dir():
             continue
-        _discard_tree(dst)
+        _discard_tree(dst, ops)
         dst.parent.mkdir(parents=True, exist_ok=True)
         # soldr#5191: the stage is read once by actions/cache, so hardlink
         # instead of holding a second full copy (5.7 GiB) in the RAM workspace.
-        shutil.copytree(src, dst, symlinks=True, copy_function=_link_or_copy)
+        ops.copytree(src, dst, symlinks=True, copy_function=_link_or_copy)
         if resolved_layer is CacheLayer.TIER_2 and zccache_versions:
-            _prune_report(dst, zccache_versions, "before save")
+            _prune_report(dst, zccache_versions, "before save", ops)
             if not has_live_zccache_version(dst, zccache_versions):
                 live = ", ".join(f"v{version}" for version in zccache_versions)
                 print(
                     f"::warning::forge_env: no live zccache ({live}) tree in "
                     f"{src}; not saving tier-2 (soldr#4805)"
                 )
-                _discard_tree(dst)
+                _discard_tree(dst, ops)
                 continue
         staged = True
     return staged
@@ -2163,7 +2216,9 @@ class _StagedDylintTree:
     temp_path: Path
 
 
-def stage_save_dylint_trees(workspace: Path) -> bool:
+def stage_save_dylint_trees(
+    workspace: Path, *, file_ops: FileOps | None = None
+) -> bool:
     """Verify and materialize ``target/dylint/{libraries,target}`` for one-shot save.
 
     soldr#5798: ensures both trees are populated (never saving empty or half-
@@ -2171,6 +2226,7 @@ def stage_save_dylint_trees(workspace: Path) -> bool:
     directories in place so ``actions/cache/save`` archives actual payloads
     instead of dangling host-slot symlinks while leaving the node slot intact.
     """
+    ops = _file_ops(file_ops)
     dylint_root = workspace / "target" / "dylint"
     resolved_sources: list[_ResolvedDylintTree] = []
     for tree in DYLINT_TREES:
@@ -2196,14 +2252,14 @@ def stage_save_dylint_trees(workspace: Path) -> bool:
         return True
 
     for entry in symlinks:
-        if not _copy_fits(entry.resolved_path, entry.workspace_path):
+        if not ops.copy_fits(entry.resolved_path, entry.workspace_path, ops.free_bytes):
             return False
 
     staged_temps: list[_StagedDylintTree] = []
     try:
         for entry in symlinks:
             tmp = entry.workspace_path.with_name(f".{entry.name}-{uuid4().hex}.stage")
-            shutil.copytree(
+            ops.copytree(
                 entry.resolved_path, tmp, symlinks=True, copy_function=_link_or_copy
             )
             staged_temps.append(
@@ -2211,19 +2267,19 @@ def stage_save_dylint_trees(workspace: Path) -> bool:
             )
         for staged in staged_temps:
             staged.workspace_path.unlink()
-            staged.temp_path.rename(staged.workspace_path)
+            ops.rename(staged.temp_path, staged.workspace_path)
         return True
     except OSError as exc:
         print(
             f"::warning::forge_env: could not materialize dylint-trees for save: {exc}"
         )
         for staged in staged_temps:
-            _discard_tree(staged.temp_path)
+            _discard_tree(staged.temp_path, ops)
         return False
 
 
 def _stage_dylint_trees_for_cli(
-    workspace: WorkspaceDir, env: Mapping[str, str]
+    workspace: WorkspaceDir, env: Mapping[str, str], ops: FileOps
 ) -> bool:
     trust = parse_trust(_env_key(env, ForgeEnvKey.FORGE_TRUST))
     if trust is Trust.FORK:
@@ -2234,14 +2290,14 @@ def _stage_dylint_trees_for_cli(
     ref = _env_key(env, EnvKey.GITHUB_REF).strip()
     if ref and not _is_main_ref(ref):
         return False
-    return stage_save_dylint_trees(workspace)
+    return stage_save_dylint_trees(workspace, file_ops=ops)
 
 
-def cleanup_stage(workspace: Path) -> None:
+def cleanup_stage(workspace: Path, *, file_ops: FileOps | None = None) -> None:
     """Remove the temporary workspace-relative Actions cache staging directory."""
     stage_root = workspace / ACTIONS_CACHE_STAGE_ROOT
     if stage_root.exists() or stage_root.is_symlink():
-        _discard_tree(stage_root)
+        _discard_tree(stage_root, _file_ops(file_ops))
 
 
 def check_freshness(env: Mapping[str, str]) -> list[FreshnessRecord]:
@@ -2323,13 +2379,15 @@ def release(
     *,
     success: bool = False,
     env: Mapping[str, str] | None = None,
+    file_ops: FileOps | None = None,
 ) -> ReleaseResult:
+    ops = _file_ops(file_ops)
     rt = RunnerTempDir(runner_temp)
     fallback = rt / FALLBACK_STATE_FILE
     if fallback.is_file():
         domain = CacheDomainDir(Path(fallback.read_text(encoding="utf-8").strip()))
         if domain.is_absolute() and domain.parent.name == ".soldr-host-ci":
-            _discard_tree(domain)
+            _discard_tree(domain, ops)
         if not domain.exists():
             fallback.unlink()
     state = rt / STATE_FILE
@@ -2349,6 +2407,7 @@ def release(
         lease_cleanup = _remove_lease_dir(
             slot,
             operation=LeaseOperation.RELEASE_LEASE_CLEANUP,
+            ops=ops,
         )
         attached.unlink(missing_ok=True)
         state.unlink(missing_ok=True)
@@ -2465,6 +2524,7 @@ def _run_attach(
     args: _CliArgs,
     env: Mapping[str, str],
     workspace: WorkspaceDir,
+    ops: FileOps,
 ) -> None:
     if args.layer is None:
         parser.error("attach needs --layer")
@@ -2473,13 +2533,16 @@ def _run_attach(
             mode = parse_cache_mode(env.get("FORGE_CACHE_MODE", ""))
             if mode is not None and mode is not CacheMode.NODE:
                 return
-            _attach_dylint_typed(_resolve_runner_temp(args.runner_temp, env), workspace)
+            _attach_dylint_typed(
+                _resolve_runner_temp(args.runner_temp, env), workspace, ops=ops
+            )
         case CacheLayer.TIER_2 | CacheLayer.DYLINT_DRIVER:
             attach_restored(
                 workspace,
                 _resolve_cache_root(args.soldr_cache_dir, env),
                 args.layer,
                 zccache_versions=expected_zccache_versions(env, workspace),
+                file_ops=ops,
             )
         case _:
             _assert_never(args.layer)
@@ -2490,12 +2553,13 @@ def _run_stage(
     args: _CliArgs,
     env: Mapping[str, str],
     workspace: WorkspaceDir,
+    ops: FileOps,
 ) -> None:
     if args.cleanup:
-        cleanup_stage(workspace)
+        cleanup_stage(workspace, file_ops=ops)
         return
     if args.layer is CacheLayer.DYLINT_TREES:
-        staged = _stage_dylint_trees_for_cli(workspace, env)
+        staged = _stage_dylint_trees_for_cli(workspace, env, ops)
     elif args.layer is None or args.layer not in ACTIONS_CACHE_LAYERS:
         parser.error(
             "stage needs --layer tier-2|dylint-driver|dylint-trees (or --cleanup)"
@@ -2506,6 +2570,7 @@ def _run_stage(
             _resolve_cache_root(args.soldr_cache_dir, env),
             args.layer,
             zccache_versions=expected_zccache_versions(env, workspace),
+            file_ops=ops,
         )
     github_output = _env_key(env, EnvKey.GITHUB_OUTPUT).strip()
     if github_output:
@@ -2564,7 +2629,7 @@ def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str]) -> _CliArgs
     )
 
 
-def _run_release(args: _CliArgs, env: Mapping[str, str]) -> int:
+def _run_release(args: _CliArgs, env: Mapping[str, str], ops: FileOps) -> int:
     job_status = parse_job_status(
         env.get("FORGE_JOB_STATUS") or env.get("FORGE_NODE_CACHE_JOB_STATUS", "")
     )
@@ -2572,14 +2637,16 @@ def _run_release(args: _CliArgs, env: Mapping[str, str]) -> int:
         _resolve_runner_temp(args.runner_temp, env),
         success=(job_status is JobStatus.SUCCESS),
         env=_env.child_env(env),
+        file_ops=ops,
     )
     return 1 if release_result.status is ReleaseStatus.CLEANUP_FAILED else 0
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, file_ops: FileOps | None = None) -> int:
     parser = _build_parser()
     args = parse_cli_args(parser, argv)
     env = _env.snapshot()
+    ops = _file_ops(file_ops)
     # Default `--workspace` to `Path.cwd()` (not `GITHUB_WORKSPACE`): jobs like
     # `cook-size-gate.yml` check out soldr into a subdirectory and invoke
     # `scope-version` with `working-directory: soldr`.
@@ -2592,6 +2659,7 @@ def main(argv: list[str]) -> int:
                 _resolve_runner_temp(args.runner_temp, env, allow_default=True),
                 workspace,
                 skip_dylint=args.skip_dylint,
+                file_ops=ops,
             )
         case ForgeAction.SELECT:
             select(env)
@@ -2602,13 +2670,13 @@ def main(argv: list[str]) -> int:
         case ForgeAction.SCOPE_VERSION:
             scope_version(env, workspace)
         case ForgeAction.RELEASE:
-            return _run_release(args, env)
+            return _run_release(args, env, ops)
         case ForgeAction.CLEANUP_STAGE:
-            cleanup_stage(workspace)
+            cleanup_stage(workspace, file_ops=ops)
         case ForgeAction.ATTACH:
-            _run_attach(parser, args, env, workspace)
+            _run_attach(parser, args, env, workspace, ops)
         case ForgeAction.STAGE:
-            _run_stage(parser, args, env, workspace)
+            _run_stage(parser, args, env, workspace, ops)
         case _:
             _assert_never(args.action)
     return 0

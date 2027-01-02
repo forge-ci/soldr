@@ -205,7 +205,6 @@ def test_explain_bounds_six_slow_fetches_to_remaining_deadline_with_fake_clock(
 ):
     """soldr#5448: six slow log fetches must never exceed the shared monotonic deadline."""
     now = [100.0]
-    monkeypatch.setattr(REASONS.time, "monotonic", lambda: now[0])
 
     jobs = [
         {
@@ -236,6 +235,7 @@ def test_explain_bounds_six_slow_fetches_to_remaining_deadline_with_fake_clock(
         deadline=130.0,
         cleanup_headroom=10.0,
         per_request_timeout=15.0,
+        clock=lambda: now[0],
     )
     assert len(explanations) == 6
     assert len(observed_timeouts) == 2

@@ -561,6 +561,12 @@ async def check_emitted(
     return False
 
 
+class HasValidProof(Protocol):
+    """`has_valid_v3_proof_async`: is `head_sha` validly attested under v3 `Ci-Proof:`."""
+
+    async def __call__(self, root: Path, base: str, head_sha: str, /) -> bool: ...
+
+
 async def read_back_async(
     root: Path,
     sha: str,
@@ -568,6 +574,7 @@ async def read_back_async(
     *,
     strict: bool,
     base: str | None = None,
+    has_valid_proof: HasValidProof = has_valid_v3_proof_async,
 ) -> bool | None:
     """Check emitted gates (dual v1/v2 `Ci-Attestation:` + v3 `Ci-Proof:`);
     `None` means a required attestation is missing.
@@ -580,7 +587,7 @@ async def read_back_async(
         if await check_emitted(root, sha, required, strict=strict):
             return True
     except ValueError as exc:
-        if base is not None and await has_valid_v3_proof_async(root, base, sha):
+        if base is not None and await has_valid_proof(root, base, sha):
             print(
                 f"prooft: verified compact Ci-Proof v3 on {sha[:12]}",
                 flush=True,
@@ -588,7 +595,7 @@ async def read_back_async(
             return True
         print(f"prooft: {exc}; nothing was pushed", file=sys.stderr)
         return None
-    if base is not None and await has_valid_v3_proof_async(root, base, sha):
+    if base is not None and await has_valid_proof(root, base, sha):
         print(f"prooft: verified compact Ci-Proof v3 on {sha[:12]}", flush=True)
         return True
     return False
@@ -601,8 +608,18 @@ def read_back(
     *,
     strict: bool,
     base: str | None = None,
+    has_valid_proof: HasValidProof = has_valid_v3_proof_async,
 ) -> bool | None:
-    return asyncio.run(read_back_async(root, sha, required, strict=strict, base=base))
+    return asyncio.run(
+        read_back_async(
+            root,
+            sha,
+            required,
+            strict=strict,
+            base=base,
+            has_valid_proof=has_valid_proof,
+        )
+    )
 
 
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -673,6 +690,20 @@ def run_lanes(steps: Iterable[Any], root: Path, *, env: EnvMap | None = None) ->
     return asyncio.run(run_lanes_async(steps, root, env=_env.child_env(env)))
 
 
+class ProcessRun(Protocol):
+    """The `subprocess.run` call shape used to publish and to run the Rust-unchanged lint."""
+
+    def __call__(
+        self,
+        command: list[str],
+        /,
+        *,
+        cwd: Path,
+        check: bool,
+        env: Mapping[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[bytes]: ...
+
+
 async def _execute_required_lanes(
     repo: Any,
     policy: Any,
@@ -683,6 +714,7 @@ async def _execute_required_lanes(
     remote: str,
     base_name: str,
     rust_unchanged: bool,
+    run_process: ProcessRun = subprocess.run,
 ) -> int:
     child_env = _env.snapshot()
     if child_env.get_key(EnvKey.SOLDR_PUSH_REMOTE) is None:
@@ -690,7 +722,7 @@ async def _execute_required_lanes(
     if child_env.get_key(EnvKey.SOLDR_PUSH_BASE) is None:
         child_env.set_key(EnvKey.SOLDR_PUSH_BASE, base_name)
     if rust_unchanged:
-        return subprocess.run(
+        return run_process(
             [sys.executable, "ci/push_lint.py"],
             cwd=repo.root,
             env=child_env,
@@ -710,10 +742,11 @@ def _publish_steps(
     head_sha: str,
     branch: str,
     remote: str,
+    run_process: ProcessRun = subprocess.run,
 ) -> None:
     for step in steps:
         if step.stage == "push":
-            subprocess.run(
+            run_process(
                 runner._pinned_push(step.argv, head_sha), cwd=repo.root, check=True
             )
         elif step.stage == "pr":
@@ -739,7 +772,7 @@ def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArg
     )
 
 
-async def _main_async(argv: list[str]) -> int:
+async def _main_async(argv: list[str], run_process: ProcessRun) -> int:
     from attest_sla import (
         AttestExecutionMode,
         AttestStageTiming,
@@ -829,6 +862,7 @@ async def _main_async(argv: list[str]) -> int:
             remote=args.remote,
             base_name=args.base,
             rust_unchanged=rust_unchanged,
+            run_process=run_process,
         )
         lane_secs = time.monotonic() - started_lanes
         if code:
@@ -897,12 +931,12 @@ async def _main_async(argv: list[str]) -> int:
         return 1
     if complete:
         runner.record_lint(repo, head.tree)
-    _publish_steps(repo, runner, steps, head.sha, branch, args.remote)
+    _publish_steps(repo, runner, steps, head.sha, branch, args.remote, run_process)
     return 0
 
 
-def main(argv: list[str]) -> int:
-    return asyncio.run(_main_async(argv))
+def main(argv: list[str], *, run_process: ProcessRun = subprocess.run) -> int:
+    return asyncio.run(_main_async(argv, run_process))
 
 
 if __name__ == "__main__":

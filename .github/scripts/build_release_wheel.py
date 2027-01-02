@@ -20,10 +20,10 @@ import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
-from typing import NamedTuple, cast
+from typing import NamedTuple, Protocol, cast
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -246,6 +246,26 @@ def resolve_toolchain_rustc(driver: Path, env: Mapping[str, str]) -> Path:
     return asyncio.run(resolve_toolchain_rustc_async(driver, env))
 
 
+class ResolveRustc(Protocol):
+    """`resolve_toolchain_rustc_async`: the pinned rustc, looked up through `driver`."""
+
+    async def __call__(
+        self,
+        driver: Path,
+        env: Mapping[str, str],
+        /,
+        *,
+        transport: AsyncCommandTransport | None = None,
+    ) -> Path: ...
+
+
+class HookDeps(NamedTuple):
+    """The two lookups `run_hook` makes before the wheel build; defaults are real."""
+
+    soldr_driver: Callable[[Mapping[str, str]], Path] = resolve_soldr_driver
+    toolchain_rustc: ResolveRustc = resolve_toolchain_rustc_async
+
+
 def with_toolchain_shims(
     base: Mapping[str, str], shim_dir: Path, rustc: Path
 ) -> MappingProxyType[str, str]:
@@ -298,12 +318,14 @@ async def run_hook(
     soldr_transport: AsyncCommandTransport | None = None,
     uv_transport: AsyncCommandTransport | None = None,
     maturin_transport: AsyncCommandTransport | None = None,
+    deps: HookDeps | None = None,
 ) -> None:
+    deps = HookDeps() if deps is None else deps
     command = shlex.split(hook)
     if command != ["python", "-m", "build", "--wheel"]:
         raise ValueError(f"unexpected setup-soldr target wheel hook: {hook!r}")
     target_env = build_environment(target, base_env)
-    driver = resolve_soldr_driver(target_env)
+    driver = deps.soldr_driver(target_env)
     host_env = source_build_environment(target_env)
     soldr = AsyncSoldrClient(
         AsyncSoldrOptions(program=str(driver)), transport=soldr_transport
@@ -314,9 +336,7 @@ async def run_hook(
         env=_env.child_env(host_env),
         stdio_mode=StdioMode.INHERIT,
     )
-    rustc = await resolve_toolchain_rustc_async(
-        driver, host_env, transport=soldr_transport
-    )
+    rustc = await deps.toolchain_rustc(driver, host_env, transport=soldr_transport)
     host_env = with_toolchain_shims(host_env, SOLDR_TOOLCHAIN_SHIMS, rustc)
     uv = AsyncUvClient(transport=uv_transport)
     await uv.venv(

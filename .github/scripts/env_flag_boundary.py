@@ -29,6 +29,7 @@ import ast
 import asyncio
 import re
 import sys
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -96,9 +97,13 @@ def in_scope(path: Path) -> bool:
     return text.endswith(".rs") and text not in EXEMPT
 
 
-def boundary_sources() -> list[Path]:
-    """Every hand-written workspace Rust source file, repo-relative."""
-    return sorted(path for path in SOURCE_ROOT.glob("**/*.rs") if path.is_file())
+def boundary_sources(source_root: Path | None = None) -> list[Path]:
+    """Every hand-written workspace Rust source file, repo-relative.
+
+    `source_root` defaults to `SOURCE_ROOT`, read at call time.
+    """
+    root = SOURCE_ROOT if source_root is None else source_root
+    return sorted(path for path in root.glob("**/*.rs") if path.is_file())
 
 
 @dataclass(frozen=True)
@@ -109,10 +114,10 @@ class BoundaryViolation:
     details: tuple[str, ...]
 
 
-def violations() -> list[BoundaryViolation]:
+def violations(source_root: Path | None = None) -> list[BoundaryViolation]:
     """One record per workspace file that parses a flag locally."""
     found: list[BoundaryViolation] = []
-    for path in boundary_sources():
+    for path in boundary_sources(source_root):
         if not in_scope(path):
             continue
         try:
@@ -295,7 +300,16 @@ def _parse_cli_args(
     return _CliArgs(report_python=raw.report_python)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    python_scan: Callable[[Path], Coroutine[object, object, PythonFindingsByFile]]
+    | None = None,
+    rust_scan: Callable[[], list[BoundaryViolation]] | None = None,
+) -> int:
+    """The scanners are read at call time; CI passes neither and gets the real ones."""
+    scan_py = scan_python if python_scan is None else python_scan
+    scan_rs = violations if rust_scan is None else rust_scan
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
         "--report-python",
@@ -304,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = _parse_cli_args(parser, argv)
 
-    py_found = asyncio.run(scan_python(REPO_ROOT))
+    py_found = asyncio.run(scan_py(REPO_ROOT))
 
     if args.report_python:
         for path, hits in sorted(py_found.items()):
@@ -312,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{path}:{hit.line}: {hit.detail}")
         return 0
 
-    rust_found = violations()
+    rust_found = scan_rs()
     if rust_found or py_found:
         return _report_failures(rust_found, py_found)
     print("env-flag boundary: zero Rust violations; zero Python violations")

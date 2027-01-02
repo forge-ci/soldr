@@ -141,16 +141,14 @@ def test_rejects_missing_channel_or_nonabsolute_rustc(channel: str, rustc: str) 
         HELPER.provision_objcopy(Path("soldr"), channel=channel, rustc=Path(rustc))
 
 
-def test_cli_reports_component_failure(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    def fail(*_args: Any, **_kwargs: Any) -> None:
+def test_cli_reports_component_failure(capsys: pytest.CaptureFixture[str]) -> None:
+    def fail(_soldr: Path, *, channel: str, rustc: Path) -> Path:
         raise subprocess.CalledProcessError(1, ["soldr"])
 
-    monkeypatch.setattr(HELPER, "provision_objcopy", fail)
     assert (
         HELPER.main(
-            ["--soldr", "soldr", "--channel", "1.98.1", "--rustc", "/abs/rustc"]
+            ["--soldr", "soldr", "--channel", "1.98.1", "--rustc", "/abs/rustc"],
+            provision=fail,
         )
         == 1
     )

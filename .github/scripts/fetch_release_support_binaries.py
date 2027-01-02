@@ -35,7 +35,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable, Mapping, NamedTuple, cast
+from typing import Any, Callable, Mapping, NamedTuple, Protocol, cast
 from urllib.parse import urljoin
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -447,6 +447,14 @@ def write_source_commit(github_env: Path, tool: str, release_version: str) -> No
         handle.write(f"{variable}=soldr-toolchain:{release_version}\n")
 
 
+class ExtractArchive(Protocol):
+    """`extract_archive`: unpack one verified support archive into `extract_dir`."""
+
+    def __call__(
+        self, archive: Path, extract_dir: Path, target: str, driver: Path, /
+    ) -> None: ...
+
+
 def fetch_tool(
     *,
     client: HttpClient,
@@ -458,6 +466,7 @@ def fetch_tool(
     driver: Path,
     issue_url: str,
     github_env: Path,
+    extract: ExtractArchive = extract_archive,
 ) -> None:
     """Download, verify, extract, and stage one tool for the requested target."""
     release_version = version if version.startswith("v") else f"v{version}"
@@ -500,7 +509,7 @@ def fetch_tool(
         )
         extract_dir = temporary / "extract"
         extract_dir.mkdir()
-        extract_archive(archive, extract_dir, target, driver)
+        extract(archive, extract_dir, target, driver)
         binary_name = f"{tool}{binary_suffix(target)}"
         matches = [path for path in extract_dir.rglob(binary_name) if path.is_file()]
         if not matches:

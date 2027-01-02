@@ -361,11 +361,23 @@ class OutputEntry:
     value: str
 
 
+class _FrozenFlag(Protocol):
+    frozen: bool
+
+
+class _HasDataclassParams(Protocol):
+    # The stdlib sets this on every dataclass; the type checker does not model it.
+    __dataclass_params__: _FrozenFlag
+
+
 def _is_frozen_dataclass_instance(obj: object) -> bool:
     if not dataclasses.is_dataclass(obj) or isinstance(obj, type):
         return False
-    params = getattr(type(obj), "__dataclass_params__", None)
-    return bool(getattr(params, "frozen", False))
+    try:
+        params = cast(_HasDataclassParams, type(obj)).__dataclass_params__
+    except AttributeError:
+        return False
+    return bool(params.frozen)
 
 
 def to_plan_json_value(value: object) -> JsonValue:
@@ -382,11 +394,9 @@ def to_plan_json_value(value: object) -> JsonValue:
         seq = cast(Sequence[object], value)
         return [to_plan_json_value(item) for item in seq]
     if _is_frozen_dataclass_instance(value):
-        assert dataclasses.is_dataclass(value) and not isinstance(value, type)
-        out: dict[str, JsonValue] = {}
-        for field in dataclasses.fields(value):
-            out[field.name] = to_plan_json_value(getattr(value, field.name))
-        return out
+        # The instance's own attributes, in declaration order. Each value is
+        # converted here, so a nested non-frozen dataclass is still rejected.
+        return {key: to_plan_json_value(item) for key, item in vars(value).items()}
     raise TypeError(
         f"unsupported typed-plan value of type {type(value).__name__!r}; "
         "use frozen @dataclass, Enum, bool, int, float, str, None, list, or tuple"

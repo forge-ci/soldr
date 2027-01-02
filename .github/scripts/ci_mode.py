@@ -9,7 +9,7 @@ import json
 import re
 import sys
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from enum import Enum
@@ -485,7 +485,7 @@ class CliArgs(NamedTuple):
     github_output: str
 
 
-def parse_cli() -> CliArgs:
+def parse_cli(argv: Sequence[str] | None = None) -> CliArgs:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-name", default=_env.get(EnvKey.GITHUB_EVENT_NAME, ""))
     parser.add_argument("--event-path", default=_env.get(EnvKey.GITHUB_EVENT_PATH, ""))
@@ -493,7 +493,7 @@ def parse_cli() -> CliArgs:
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--checked-out-sha", default="")
     parser.add_argument("--github-output", default=_env.get(EnvKey.GITHUB_OUTPUT, ""))
-    raw = parser.parse_args()
+    raw = parser.parse_args(argv)
     return CliArgs(
         event_name=raw.event_name,
         event_path=raw.event_path,
@@ -504,8 +504,19 @@ def parse_cli() -> CliArgs:
     )
 
 
-def main() -> int:
-    args = parse_cli()
+# The lookup is read at call time, so a caller may pass a typed fake. CI passes none.
+AuthorPermissionLookup = Callable[[object, str, str], str | None]
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    lookup_permission: AuthorPermissionLookup | None = None,
+) -> int:
+    args = parse_cli(argv)
+    lookup = (
+        lookup_author_permission if lookup_permission is None else lookup_permission
+    )
     checked_out_sha = args.checked_out_sha
     if not checked_out_sha:
         checked_out_sha = asyncio.run(
@@ -513,7 +524,7 @@ def main() -> int:
         ).value
     event = json.loads(Path(args.event_path).read_text(encoding="utf-8"))
     permission = (
-        lookup_author_permission(
+        lookup(
             event,
             _env.get(EnvKey.GITHUB_REPOSITORY, ""),
             _env.get(EnvKey.GITHUB_TOKEN, ""),

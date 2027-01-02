@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import http.server
 import importlib.util
@@ -15,8 +14,10 @@ import tarfile
 import threading
 import time
 import urllib.error
-from dataclasses import asdict, dataclass, replace
+import urllib.request
+from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any, NoReturn
 
 import pytest
 import yaml
@@ -41,6 +42,57 @@ assert SPEC and SPEC.loader
 MOD = importlib.util.module_from_spec(SPEC)
 sys.modules["forge_artifact_transfer"] = MOD
 SPEC.loader.exec_module(MOD)
+
+
+# Typed stand-in for the `--help` flag probe: no native flag is advertised.
+def _no_native_flags(_native: str, _subcmd: str, _flag: str) -> bool:
+    return False
+
+
+# The CLI entry points read declared fields, so tests build the typed
+# argument tuples with the same defaults the argparse parser would supply.
+def make_handoff_args(**fields: Any) -> Any:
+    defaults = MOD._HandoffArgs(
+        key="",
+        paths=[],
+        base_dir=None,
+        daemon_url=None,
+        cache_url="https://artifacts.forge-ci.com",
+        token=None,
+        oidc=False,
+        ttl_secs=None,
+        priority="normal",
+        compress="auto",
+        force_python=False,
+    )
+    return defaults._replace(**fields)
+
+
+def make_fetch_args(**fields: Any) -> Any:
+    defaults = MOD._FetchArgs(
+        key="",
+        out="",
+        extract=False,
+        daemon_url=None,
+        cache_url="https://artifacts.forge-ci.com",
+        token=None,
+        oidc=False,
+        wait_secs=90,
+        force_python=False,
+        prior_attempts=False,
+    )
+    return defaults._replace(**fields)
+
+
+def make_purge_args(**fields: Any) -> Any:
+    defaults = MOD._PurgeArgs(
+        cache_url="https://artifacts.forge-ci.com",
+        prefix="",
+        token=None,
+        oidc=False,
+        best_effort=False,
+    )
+    return defaults._replace(**fields)
 
 
 def test_default_daemon_url_env_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -221,7 +273,7 @@ def test_direct_upload_and_daemon_handoff_and_stalled_stream_and_r2_redirect_fet
         base_url = f"http://127.0.0.1:{port}"
 
         # Handoff 1: direct upload
-        ho_direct = argparse.Namespace(
+        ho_direct = make_handoff_args(
             key=key,
             paths=[str(dist / "bin.dat")],
             base_dir=str(dist),
@@ -242,7 +294,7 @@ def test_direct_upload_and_daemon_handoff_and_stalled_stream_and_r2_redirect_fet
 
         # Handoff 2: streaming PUT /v1/handoff/{key} to host daemon with high priority
         daemon_key = "soldr/999/1/daemon.tar"
-        ho_daemon = argparse.Namespace(
+        ho_daemon = make_handoff_args(
             key=daemon_key,
             paths=[str(dist / "bin.dat")],
             base_dir=str(dist),
@@ -272,7 +324,7 @@ def test_direct_upload_and_daemon_handoff_and_stalled_stream_and_r2_redirect_fet
 
         # Fetch 1: stalled live stream lease
         out1 = tmp_path / "out1"
-        fe1 = argparse.Namespace(
+        fe1 = make_fetch_args(
             key=key,
             out=str(out1),
             extract=True,
@@ -294,7 +346,7 @@ def test_direct_upload_and_daemon_handoff_and_stalled_stream_and_r2_redirect_fet
 
         # Fetch 2: direct R2 redirect
         out2 = tmp_path / "out2"
-        fe2 = argparse.Namespace(
+        fe2 = make_fetch_args(
             key=key,
             out=str(out2),
             extract=True,
@@ -329,11 +381,8 @@ def test_native_handoff_normalizes_base_dir_paths_and_emits_telemetry(
     (dist / "foo-tests.tar.zst").write_bytes(b"zst")
     monkeypatch.chdir(tmp_path)
     # Deterministic regardless of whether the host has forge-artifact v0.3/v0.4.
-    monkeypatch.setattr(
-        MOD, "_native_subcommand_supports_flag", lambda _n, _s, _f: False
-    )
 
-    args = argparse.Namespace(
+    args = make_handoff_args(
         key="soldr/1/1/foo.tar",
         base_dir="dist",
         paths=[
@@ -348,7 +397,9 @@ def test_native_handoff_normalizes_base_dir_paths_and_emits_telemetry(
         ttl_secs=86400,
         force_python=False,
     )
-    cmd = MOD._build_native_handoff_cmd("/usr/local/bin/forge-artifact", args)
+    cmd = MOD._build_native_handoff_cmd(
+        "/usr/local/bin/forge-artifact", args, supports_flag=_no_native_flags
+    )
     assert cmd == [
         "/usr/local/bin/forge-artifact",
         "handoff",
@@ -393,8 +444,12 @@ def test_native_handoff_normalizes_base_dir_paths_and_emits_telemetry(
         print(payload)
         return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=42)
 
-    monkeypatch.setattr(MOD, "_run_native_cmd", fake_run_daemon)
-    assert MOD._run_native_handoff("/usr/local/bin/forge-artifact", args) == 0
+    assert (
+        MOD._run_native_handoff(
+            "/usr/local/bin/forge-artifact", args, run_native=fake_run_daemon
+        )
+        == 0
+    )
     assert len(recorded_cmds) == 1
     out = capsys.readouterr().out
     assert (
@@ -415,8 +470,12 @@ def test_native_handoff_normalizes_base_dir_paths_and_emits_telemetry(
         print(payload)
         return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=99)
 
-    monkeypatch.setattr(MOD, "_run_native_cmd", fake_run_direct)
-    assert MOD._run_native_handoff("/usr/local/bin/forge-artifact", args) == 0
+    assert (
+        MOD._run_native_handoff(
+            "/usr/local/bin/forge-artifact", args, run_native=fake_run_direct
+        )
+        == 0
+    )
     out_direct = capsys.readouterr().out
     assert (
         "[forge-artifact] action=handoff mode=direct "
@@ -429,7 +488,7 @@ def test_native_fetch_emits_structured_telemetry(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    args = argparse.Namespace(
+    args = make_fetch_args(
         key="soldr/1/1/foo.tar",
         out=str(tmp_path / "artifact"),
         extract=True,
@@ -453,8 +512,12 @@ def test_native_fetch_emits_structured_telemetry(
         print(payload)
         return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=150)
 
-    monkeypatch.setattr(MOD, "_run_native_cmd", fake_stream)
-    assert MOD._run_native_fetch("/usr/local/bin/forge-artifact", args) == 0
+    assert (
+        MOD._run_native_fetch(
+            "/usr/local/bin/forge-artifact", args, run_native=fake_stream
+        )
+        == 0
+    )
     out_stream = capsys.readouterr().out
     assert (
         "[forge-artifact] action=fetch mode=stream-spool "
@@ -474,8 +537,10 @@ def test_native_fetch_emits_structured_telemetry(
         print(payload)
         return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=210)
 
-    monkeypatch.setattr(MOD, "_run_native_cmd", fake_r2)
-    assert MOD._run_native_fetch("/usr/local/bin/forge-artifact", args) == 0
+    assert (
+        MOD._run_native_fetch("/usr/local/bin/forge-artifact", args, run_native=fake_r2)
+        == 0
+    )
     out_r2 = capsys.readouterr().out
     assert (
         "[forge-artifact] action=fetch mode=redirect-r2 "
@@ -495,8 +560,12 @@ def test_native_fetch_emits_structured_telemetry(
         print(payload)
         return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=12)
 
-    monkeypatch.setattr(MOD, "_run_native_cmd", fake_lan)
-    assert MOD._run_native_fetch("/usr/local/bin/forge-artifact", args) == 0
+    assert (
+        MOD._run_native_fetch(
+            "/usr/local/bin/forge-artifact", args, run_native=fake_lan
+        )
+        == 0
+    )
     out_lan = capsys.readouterr().out
     assert (
         "[forge-artifact] action=fetch mode=local-lan "
@@ -513,7 +582,7 @@ def test_native_priority_and_daemon_url_forwarding_probes_help(
     (dist / "package.tar.zst").write_bytes(b"pkg")
     monkeypatch.chdir(tmp_path)
 
-    ho_args = argparse.Namespace(
+    ho_args = make_handoff_args(
         key="soldr/1/1/foo.tar",
         base_dir="dist",
         paths=["dist/package.tar.zst"],
@@ -544,7 +613,7 @@ def test_native_priority_and_daemon_url_forwarding_probes_help(
     assert "--compress" not in cmd_v04
 
     # Fetch --daemon-url forwarding follows the same v0.3 vs v0.4 probe
-    fe_args = argparse.Namespace(
+    fe_args = make_fetch_args(
         key="soldr/1/1/foo.tar",
         out=str(tmp_path / "artifact"),
         extract=True,
@@ -661,14 +730,14 @@ def test_local_lan_fetch_fast_path_hit_and_fallbacks(
     t.start()
     try:
         base_url = f"http://127.0.0.1:{port}"
-        monkeypatch.setenv("FORGE_ARTIFACT_UPLOADER_URL", base_url)
 
-        # Case 1: 200 OK local-lan hit via env var; never touches /v1/lease/
+        # Case 1: 200 OK local-lan hit via daemon_url; never touches /v1/lease/
         out_hit = tmp_path / "out_hit"
-        fe_hit = argparse.Namespace(
+        fe_hit = make_fetch_args(
             key=key,
             out=str(out_hit),
             extract=True,
+            daemon_url=base_url,
             cache_url=base_url,
             token="dl-tok",
             wait_secs=5,
@@ -689,7 +758,7 @@ def test_local_lan_fetch_fast_path_hit_and_fallbacks(
         # Case 2: 404 miss on /v1/local/{key} falls through seamlessly to cache
         lan_mode["state"] = "miss"
         out_miss = tmp_path / "out_miss"
-        fe_miss = argparse.Namespace(
+        fe_miss = make_fetch_args(
             key=key,
             out=str(out_miss),
             extract=True,
@@ -708,7 +777,7 @@ def test_local_lan_fetch_fast_path_hit_and_fallbacks(
         # Case 3: SHA-256 mismatch on /v1/local/{key} falls back cleanly to cache
         lan_mode["state"] = "bad_sha"
         out_bad = tmp_path / "out_bad"
-        fe_bad = argparse.Namespace(
+        fe_bad = make_fetch_args(
             key=key,
             out=str(out_bad),
             extract=True,
@@ -784,7 +853,7 @@ def test_native_compress_forwarding_and_v04_fallback(
     )
     assert parsed_zstd.compress == "zstd"
 
-    ho_args = argparse.Namespace(
+    ho_args = make_handoff_args(
         key="soldr/1/1/foo.tar",
         base_dir="dist",
         paths=["dist/package.tar"],
@@ -814,7 +883,7 @@ def test_native_compress_forwarding_and_v04_fallback(
     )
     assert cmd_v05[-2:] == ["--compress", "auto"]
 
-    ho_none = argparse.Namespace(**{**vars(ho_args), "compress": "none"})
+    ho_none = ho_args._replace(compress="none")
     cmd_none = MOD._build_native_handoff_cmd(
         "/usr/local/bin/forge-artifact",
         ho_none,
@@ -856,10 +925,7 @@ def test_direct_r2_handoff_telemetry_normalization(
         assert telem.mode is MOD.TransferMode.DIRECT_R2, payload
         assert telem.size_bytes == payload["size_bytes"]
 
-    monkeypatch.setattr(
-        MOD, "_native_subcommand_supports_flag", lambda _n, _s, _f: False
-    )
-    args = argparse.Namespace(
+    args = make_handoff_args(
         key="soldr/80/1/r2.tar",
         base_dir=None,
         paths=["a.bin"],
@@ -877,8 +943,15 @@ def test_direct_r2_handoff_telemetry_normalization(
         print(payload)
         return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=77)
 
-    monkeypatch.setattr(MOD, "_run_native_cmd", fake_run_r2)
-    assert MOD._run_native_handoff("/usr/local/bin/forge-artifact", args) == 0
+    assert (
+        MOD._run_native_handoff(
+            "/usr/local/bin/forge-artifact",
+            args,
+            run_native=fake_run_r2,
+            supports_flag=_no_native_flags,
+        )
+        == 0
+    )
     out = capsys.readouterr().out
     assert (
         "[forge-artifact] action=handoff mode=direct-r2 "
@@ -1042,7 +1115,7 @@ def test_exchange_github_oidc_token_and_resolution_fallback(
         dist = tmp_path / "dist"
         dist.mkdir()
         (dist / "a.bin").write_bytes(b"payload")
-        ho_auto = argparse.Namespace(
+        ho_auto = make_handoff_args(
             key="soldr/1/1/auto.tar",
             paths=[str(dist / "a.bin")],
             base_dir=str(dist),
@@ -1058,15 +1131,13 @@ def test_exchange_github_oidc_token_and_resolution_fallback(
 
         # FORGE_ARTIFACT_USE_OIDC=1 prefers OIDC over static token
         monkeypatch.setenv("FORGE_ARTIFACT_USE_OIDC", "1")
-        ho_env = argparse.Namespace(**{**vars(ho_auto), "token": static_secret})
+        ho_env = ho_auto._replace(token=static_secret)
         assert MOD.cmd_handoff(ho_env) == 0
         assert state.auth_headers[-1] == f"Bearer {fo1_secret}"
 
         # When OIDC fails and static token is set, gracefully fall back and never leak tokens
         state.fail_exchange = True
-        ho_fallback = argparse.Namespace(
-            **{**vars(ho_auto), "token": static_secret, "oidc": True}
-        )
+        ho_fallback = ho_auto._replace(token=static_secret, oidc=True)
         assert MOD.cmd_handoff(ho_fallback) == 0
         assert state.auth_headers[-1] == f"Bearer {static_secret}"
         captured = capsys.readouterr()
@@ -1231,11 +1302,9 @@ def test_native_fetch_receives_oidc_resolved_token(
         monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", f"{base_url}/gh-oidc")
         monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", state.expected_req_token)
         monkeypatch.delenv("FORGE_ARTIFACT_USE_OIDC", raising=False)
-        monkeypatch.setattr(
-            MOD.shutil, "which", lambda _name: "/usr/local/bin/forge-artifact"
-        )
-        monkeypatch.setattr(
-            MOD, "_native_subcommand_supports_flag", lambda _n, _s, _f: False
+        probes = MOD.NativeProbes(
+            which=lambda _name: "/usr/local/bin/forge-artifact",
+            supports_flag=_no_native_flags,
         )
         captured_cmds: list[list[str]] = []
 
@@ -1244,8 +1313,7 @@ def test_native_fetch_receives_oidc_resolved_token(
             payload = json.dumps({"mode": "r2_direct", "size_bytes": 123})
             return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=10)
 
-        monkeypatch.setattr(MOD, "_run_native_cmd", fake_native_fetch)
-        fe_args = argparse.Namespace(
+        fe_args = make_fetch_args(
             key="soldr/1/1/x.tar",
             out=str(tmp_path / "out"),
             extract=True,
@@ -1256,7 +1324,7 @@ def test_native_fetch_receives_oidc_resolved_token(
             wait_secs=30,
             force_python=False,
         )
-        assert MOD.cmd_fetch(fe_args) == 0
+        assert MOD.cmd_fetch(fe_args, run_native=fake_native_fetch, probes=probes) == 0
         assert len(captured_cmds) == 1
         tok_idx = captured_cmds[0].index("--token")
         assert captured_cmds[0][tok_idx + 1] == fo1_secret
@@ -1526,15 +1594,12 @@ def test_python_direct_r2_multipart_upload_no_auth_on_presigned_and_telemetry(
     srv, state = running.server, running.state
     state.fail_part_once.add(2)  # Force retry + backoff on part 2
     try:
-        monkeypatch.setattr(MOD, "DIRECT_R2", replace(MOD.DIRECT_R2, min_bytes=1024))
-        monkeypatch.setattr(MOD, "DIRECT_R2_INITIAL_BACKOFF_SECS", 0.01)
-
         dist = tmp_path / "dist"
         dist.mkdir()
         (dist / "large.bin").write_bytes(b"direct-r2-multipart-payload!" * 600)
 
         key = "soldr/90/1/hosted-bundle.tar"
-        ho_args = argparse.Namespace(
+        ho_args = make_handoff_args(
             key=key,
             paths=[str(dist / "large.bin")],
             base_dir=str(dist),
@@ -1544,7 +1609,12 @@ def test_python_direct_r2_multipart_upload_no_auth_on_presigned_and_telemetry(
             ttl_secs=7200,
             force_python=True,
         )
-        assert MOD.cmd_handoff(ho_args) == 0
+        assert (
+            MOD.cmd_handoff(
+                ho_args, direct_r2_min_bytes=1024, direct_r2_initial_backoff=0.01
+            )
+            == 0
+        )
 
         # Zero bytes went through Render relay PUT /v1/upload
         assert state.relay_uploads == []
@@ -1605,7 +1675,6 @@ def test_python_direct_r2_fallbacks_relay_chunked_and_http_unsupported(
     running = _start_direct_r2_server(init_mode="relay_chunked", part_size=4096)
     srv, state = running.server, running.state
     try:
-        monkeypatch.setattr(MOD, "DIRECT_R2", replace(MOD.DIRECT_R2, min_bytes=1024))
         tar_path = tmp_path / "payload.tar"
         payload = b"fallback-payload" * 200
         tar_path.write_bytes(payload)
@@ -1614,7 +1683,12 @@ def test_python_direct_r2_fallbacks_relay_chunked_and_http_unsupported(
             state.init_mode = init_mode
             key = f"soldr/90/{idx}/fb.tar"
             res = MOD.upload_direct_streaming(
-                state.base_url, "up-tok", key, tar_path, ttl_secs=3600
+                state.base_url,
+                "up-tok",
+                key,
+                tar_path,
+                ttl_secs=3600,
+                direct_r2_min_bytes=1024,
             )
             assert res.mode is MOD.TransferMode.DIRECT
             assert res.size_bytes == len(payload)
@@ -1626,19 +1700,20 @@ def test_python_direct_r2_fallbacks_relay_chunked_and_http_unsupported(
 
         # Below DIRECT_R2.min_bytes skips /v1/direct-r2/init completely
         init_count_before = len(state.init_requests)
-        monkeypatch.setattr(
-            MOD, "DIRECT_R2", replace(MOD.DIRECT_R2, min_bytes=len(payload) + 1)
-        )
         res_small = MOD.upload_direct_streaming(
-            state.base_url, "up-tok", "soldr/90/small.tar", tar_path, ttl_secs=3600
+            state.base_url,
+            "up-tok",
+            "soldr/90/small.tar",
+            tar_path,
+            ttl_secs=3600,
+            direct_r2_min_bytes=len(payload) + 1,
         )
         assert res_small.mode is MOD.TransferMode.DIRECT
         assert len(state.init_requests) == init_count_before
 
         # End-to-end cmd_handoff with relay_chunked emits mode=direct
-        monkeypatch.setattr(MOD, "DIRECT_R2", replace(MOD.DIRECT_R2, min_bytes=1024))
         state.init_mode = "relay_chunked"
-        ho = argparse.Namespace(
+        ho = make_handoff_args(
             key="soldr/90/relay/ho.tar",
             paths=[str(tar_path)],
             base_dir=str(tmp_path),
@@ -1648,7 +1723,7 @@ def test_python_direct_r2_fallbacks_relay_chunked_and_http_unsupported(
             ttl_secs=3600,
             force_python=True,
         )
-        assert MOD.cmd_handoff(ho) == 0
+        assert MOD.cmd_handoff(ho, direct_r2_min_bytes=1024) == 0
         out = capsys.readouterr().out.strip()
         assert "action=handoff mode=direct key=soldr/90/relay/ho.tar" in out
     finally:
@@ -1916,23 +1991,22 @@ def test_prior_attempt_keys_walk_back_to_attempt_one() -> None:
     assert MOD.prior_attempt_keys("other/key.tar") == []
 
 
-def test_fetch_prior_attempts_falls_back_to_earlier_attempt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_fetch_prior_attempts_falls_back_to_earlier_attempt() -> None:
     tried: list[str] = []
 
-    def fake_fetch_one(args: argparse.Namespace) -> int:
+    def fake_fetch_one(args: Any, _run_native: object, _probes: object) -> int:
         key = args.key
         tried.append(f"{key}@{args.wait_secs}")
         if key.endswith("/2/a.tar"):
             raise RuntimeError("lease failed HTTP 404: not found")
         return 0 if key.endswith("/1/a.tar") else 1
 
-    monkeypatch.setattr(MOD, "_fetch_one", fake_fetch_one)
-    args = MOD._build_parser().parse_args(
-        ["fetch", "--key", "soldr/9/3/a.tar", "--out", "o", "--prior-attempts"]
+    args = MOD.parse_cli_args(
+        MOD._build_parser(),
+        ["fetch", "--key", "soldr/9/3/a.tar", "--out", "o", "--prior-attempts"],
     )
-    assert MOD.cmd_fetch(args) == 0
+    assert isinstance(args, MOD._FetchArgs)
+    assert MOD.cmd_fetch(args, fetch_one=fake_fetch_one) == 0
     assert tried == [
         "soldr/9/3/a.tar@90",
         "soldr/9/2/a.tar@0",
@@ -1941,18 +2015,19 @@ def test_fetch_prior_attempts_falls_back_to_earlier_attempt(
 
     # Without the flag only the exact key is tried.
     tried.clear()
-    args.prior_attempts = False
-    assert MOD.cmd_fetch(args) == 1
+    args = args._replace(prior_attempts=False)
+    assert MOD.cmd_fetch(args, fetch_one=fake_fetch_one) == 1
     assert tried == ["soldr/9/3/a.tar@90"]
 
     # All attempts missing: the last error propagates.
     tried.clear()
-    monkeypatch.setattr(
-        MOD, "_fetch_one", lambda a: (_ for _ in ()).throw(RuntimeError("404"))
-    )
-    args.prior_attempts = True
+
+    def always_missing(_a: Any, _run_native: object, _probes: object) -> int:
+        raise RuntimeError("404")
+
+    args = args._replace(prior_attempts=True)
     with pytest.raises(RuntimeError, match="404"):
-        MOD.cmd_fetch(args)
+        MOD.cmd_fetch(args, fetch_one=always_missing)
 
 
 def test_target_run_fetch_opts_into_prior_attempts() -> None:
@@ -2088,7 +2163,7 @@ def test_local_lan_missing_checksum_header_never_emits_sha256_ok_true(
         base_url = f"http://127.0.0.1:{srv.server_address[1]}"
         key = "soldr/5451/1/lan-no-hdr.tar"
         out_dir = tmp_path / "out_lan"
-        args = argparse.Namespace(
+        args = make_fetch_args(
             key=key,
             out=str(out_dir),
             extract=True,
@@ -2133,7 +2208,7 @@ def test_redirect_r2_absent_lease_digest_reports_unavailable_and_redacts_signed_
         base_url = f"http://127.0.0.1:{srv.server_address[1]}"
         key = "soldr/5451/1/r2-no-sha.tar"
         out_dir = tmp_path / "out_r2"
-        args = argparse.Namespace(
+        args = make_fetch_args(
             key=key,
             out=str(out_dir),
             extract=True,
@@ -2192,7 +2267,7 @@ def test_stream_lease_head_metadata_verified_missing_header_and_failed_lookup(
 
         # Case 1: HEAD returns matching X-Artifact-Sha256 -> VERIFIED (sha256_ok=true)
         out_ok = tmp_path / "out_ok"
-        args_ok = argparse.Namespace(
+        args_ok = make_fetch_args(
             key=key,
             out=str(out_ok),
             extract=True,
@@ -2210,8 +2285,7 @@ def test_stream_lease_head_metadata_verified_missing_header_and_failed_lookup(
         # Case 2: HEAD returns 200 without X-Artifact-Sha256 -> UNAVAILABLE_METADATA
         state.head_sha = None
         out_no_hdr = tmp_path / "out_no_hdr"
-        args_no_hdr = argparse.Namespace(**vars(args_ok))
-        args_no_hdr.out = str(out_no_hdr)
+        args_no_hdr = args_ok._replace(out=str(out_no_hdr))
         assert MOD.cmd_fetch(args_no_hdr) == 0
         cap_no_hdr = capsys.readouterr()
         assert "sha256_ok=true" not in cap_no_hdr.out
@@ -2223,8 +2297,7 @@ def test_stream_lease_head_metadata_verified_missing_header_and_failed_lookup(
         # Case 3: HEAD fails HTTP 503 -> UNAVAILABLE_METADATA (head_lookup_failed)
         state.head_status = 503
         out_503 = tmp_path / "out_503"
-        args_503 = argparse.Namespace(**vars(args_ok))
-        args_503.out = str(out_503)
+        args_503 = args_ok._replace(out=str(out_503))
         assert MOD.cmd_fetch(args_503) == 0
         cap_503 = capsys.readouterr()
         combined_503 = cap_503.out + cap_503.err
@@ -2237,24 +2310,23 @@ def test_stream_lease_head_metadata_verified_missing_header_and_failed_lookup(
             assert secret not in combined_503
 
         # Case 4: HEAD raises URLError containing signed URL & bearer token -> redacted!
-        def leaky_head_urlopen(req: object, timeout: float = 15.0) -> object:
+        def leaky_head_urlopen(
+            req: urllib.request.Request, *, timeout: float
+        ) -> NoReturn:
             raise urllib.error.URLError(
                 "failed https://r2.example.com/obj?X-Amz-Signature=LEAKSIG "
                 "Authorization: Bearer fo1.leaked_bearer_999"
             )
 
-        orig_urlopen = MOD.urllib.request.urlopen
-
-        def patched_urlopen(req: object, *a: object, **kw: object) -> object:
-            if getattr(req, "method", None) == "HEAD":
-                return leaky_head_urlopen(req)
-            return orig_urlopen(req, *a, **kw)
-
-        monkeypatch.setattr(MOD.urllib.request, "urlopen", patched_urlopen)
         out_err = tmp_path / "out_err"
-        args_err = argparse.Namespace(**vars(args_ok))
-        args_err.out = str(out_err)
-        assert MOD.cmd_fetch(args_err) == 0
+        args_err = args_ok._replace(out=str(out_err))
+        assert (
+            MOD.cmd_fetch(
+                args_err,
+                probes=MOD.NativeProbes(head_open=leaky_head_urlopen),
+            )
+            == 0
+        )
         cap_err = capsys.readouterr()
         combined_err = cap_err.out + cap_err.err
         assert "sha256_ok=true" not in cap_err.out
@@ -2285,7 +2357,7 @@ def test_checksum_mismatch_is_hard_failure_and_not_masked_by_prior_attempts(
         base_url = f"http://127.0.0.1:{srv.server_address[1]}"
         key = "soldr/5451/2/mismatch.tar"
         token = "fo1.secret_mismatch_tok"
-        args = argparse.Namespace(
+        args = make_fetch_args(
             key=key,
             out=str(tmp_path / "out_mismatch"),
             extract=True,
@@ -2346,7 +2418,7 @@ def test_local_lan_mismatch_diagnostic_preserves_fallback_and_redacts_secrets(
         key = "soldr/5451/1/lan-mismatch.tar"
         token = "fo1.secret_lan_mismatch_tok"
         out_dir = tmp_path / "out_lan_fb"
-        args = argparse.Namespace(
+        args = make_fetch_args(
             key=key,
             out=str(out_dir),
             extract=True,
@@ -2382,7 +2454,7 @@ def test_native_fetch_missing_sha256_never_emits_sha256_ok_true(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """soldr#5451: native fetch telemetry without sha256 reports unavailable_metadata."""
-    args = argparse.Namespace(
+    args = make_fetch_args(
         key="soldr/5451/1/native-no-sha.tar",
         out=str(tmp_path / "artifact"),
         extract=True,
@@ -2404,8 +2476,12 @@ def test_native_fetch_missing_sha256_never_emits_sha256_ok_true(
         print(payload)
         return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=11)
 
-    monkeypatch.setattr(MOD, "_run_native_cmd", fake_unverified)
-    assert MOD._run_native_fetch("/usr/local/bin/forge-artifact", args) == 0
+    assert (
+        MOD._run_native_fetch(
+            "/usr/local/bin/forge-artifact", args, run_native=fake_unverified
+        )
+        == 0
+    )
     captured = capsys.readouterr()
     assert "sha256_ok=true" not in captured.out
     assert "sha256_status=unavailable_metadata" in captured.out
@@ -2457,14 +2533,13 @@ def test_stream_download_resets_file_and_sha256_on_http_200_retry(
         seen_offsets.append(offset)
         return MOD.StreamAttempt(redirect_url=None, response=next(responses))
 
-    monkeypatch.setattr(MOD, "_open_stream_once", fake_open_stream_once)
-    monkeypatch.setattr(MOD.time, "sleep", lambda _s: None)
-
     result = MOD._stream_download(
         "https://artifacts.forge-ci.com/v1/stream/test.tar",
         dest_file,
         token="fo1.test",
         max_retries=2,
+        open_once=fake_open_stream_once,
+        wait=lambda _s: None,
     )
     assert seen_offsets == [0, len(partial_prefix)]
     assert dest_file.read_bytes() == full_payload
@@ -2484,49 +2559,54 @@ def test_fallback_and_purge_stderr_logs_redact_secrets(
     leaky_msg = f"failed for {signed_url} Bearer {bearer_tok} {secret_tok}"
 
     # 1. _resolve_auth_token OIDC fallback
-    monkeypatch.setattr(MOD, "_oidc_env_available", lambda: True)
-    monkeypatch.setattr(MOD, "_default_use_oidc", lambda: True)
-    monkeypatch.setattr(
-        MOD,
-        "exchange_github_oidc_token",
-        lambda _url: (_ for _ in ()).throw(RuntimeError(leaky_msg)),
-    )
-    auth_args = argparse.Namespace(
+    # OIDC env present so the exchange is attempted; the exchange is injected and fails.
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://token.invalid/oidc")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "oidc-request-token")
+    auth_args = make_fetch_args(
         token="fo1.static_fallback_tok",
         oidc=True,
         cache_url="https://artifacts.forge-ci.com",
     )
-    assert MOD._resolve_auth_token(auth_args) == "fo1.static_fallback_tok"
+    assert (
+        MOD._resolve_auth_token(
+            auth_args,
+            exchange=lambda _url: (_ for _ in ()).throw(RuntimeError(leaky_msg)),
+        )
+        == "fo1.static_fallback_tok"
+    )
 
     # 2. _try_daemon_handoff fallback
     tar_path = tmp_path / "sample.tar"
     tar_path.write_bytes(b"payload")
     digest = MOD.sha256_file(tar_path)
-    monkeypatch.setattr(
-        MOD,
-        "_stream_put_file",
-        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError(leaky_msg)),
-    )
     assert (
         MOD._try_daemon_handoff(
-            "http://127.0.0.1:7891", "soldr/test.tar", tar_path, 60, digest
+            "http://127.0.0.1:7891",
+            "soldr/test.tar",
+            tar_path,
+            60,
+            digest,
+            put=lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError(leaky_msg)),
         )
         is None
     )
 
     # 3. cmd_purge_prefix --best-effort fallback
-    monkeypatch.setattr(MOD, "_resolve_auth_token", lambda _a: "fo1.purge_tok")
-    monkeypatch.setattr(
-        MOD,
-        "purge_prefix",
-        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError(leaky_msg)),
-    )
-    purge_args = argparse.Namespace(
+    monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_URL", raising=False)
+    monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", raising=False)
+    purge_args = make_purge_args(
         cache_url="https://artifacts.forge-ci.com",
         prefix="soldr/5565/",
+        token="fo1.purge_tok",
         best_effort=True,
     )
-    assert MOD.cmd_purge_prefix(purge_args) == 0
+    assert (
+        MOD.cmd_purge_prefix(
+            purge_args,
+            purge=lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError(leaky_msg)),
+        )
+        == 0
+    )
 
     err = capsys.readouterr().err
     for secret in (secret_tok, bearer_tok, "SIGSECRET5565"):

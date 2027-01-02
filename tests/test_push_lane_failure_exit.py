@@ -47,6 +47,17 @@ class _Commit:
     message: str
 
 
+@dataclass(frozen=True)
+class _Options:
+    """The fields `./push` sets; a real dataclass so `dataclasses.replace` works."""
+
+    base: str
+    remote: str
+    pr: bool
+    push: bool
+    dry_run: bool = False
+
+
 @dataclass
 class _Git:
     """`amend_message` is only allowed in tests that expect a trailer prune."""
@@ -100,14 +111,46 @@ class _Repo:
         return self.bundle
 
 
+class _Process:
+    """Stands in for `subprocess.run` on the two `./push` paths: lanes and publish.
+
+    Records each argv. `lane_code` is the exit code of `prooft run`; any other
+    command exits 0. Like `check=True`, a failing command raises.
+    """
+
+    def __init__(self) -> None:
+        self.lane_code = 0
+        self.calls: list[list[str]] = []
+
+    def __call__(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path,
+        check: bool,
+        env: object = None,
+    ) -> SimpleNamespace:
+        self.calls.append(list(argv))
+        code = self.lane_code if argv[:2] == ["prooft", "run"] else 0
+        if check and code:
+            raise subprocess.CalledProcessError(code, argv)
+        return SimpleNamespace(returncode=code)
+
+
+@pytest.fixture
+def process() -> _Process:
+    return _Process()
+
+
 def _install_fakes(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    process: _Process,
     *,
     lane_code: int,
     emitted: set[str],
-) -> list[list[str]]:
-    calls: list[list[str]] = []
+) -> None:
+    process.lane_code = lane_code
     bundle = _Bundle(v=1, attestations=[{"gate": g} for g in sorted(emitted)])
     repo = _Repo(
         root=tmp_path,
@@ -122,15 +165,8 @@ def _install_fakes(
     def plan(policy, opts, *, branch, base):
         return [lane, push] if opts.push else [lane]
 
-    def run(argv, **kwargs):
-        calls.append(list(argv))
-        code = lane_code if argv[:2] == ["prooft", "run"] else 0
-        if kwargs.get("check") and code:
-            raise subprocess.CalledProcessError(code, argv)
-        return SimpleNamespace(returncode=code)
-
     runner = SimpleNamespace(
-        Options=lambda **kw: SimpleNamespace(**kw),
+        Options=_Options,
         Refused=RuntimeError,
         plan=plan,
         record_lint=lambda repo, tree: None,
@@ -150,18 +186,11 @@ def _install_fakes(
     }
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
-    monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.delenv("PUSH_REQUIRE_ATTESTATION", raising=False)
-    return calls
 
 
-def _load(monkeypatch: pytest.MonkeyPatch):
-    mod = load_script_module("ci/push_prooft.py", "push_lane_failure_exit")
-    # replace() needs a dataclass; the fake Options is a namespace.
-    monkeypatch.setattr(
-        mod, "replace", lambda obj, **kw: SimpleNamespace(**{**vars(obj), **kw})
-    )
-    return mod
+def _load():
+    return load_script_module("ci/push_prooft.py", "push_lane_failure_exit")
 
 
 def _patch_python_gate(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,39 +198,39 @@ def _patch_python_gate(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_lane_that_attests_nothing_fails_push(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, process: _Process
 ) -> None:
     # prooft run exits 0 but the read-back shows the rust gate missing.
-    calls = _install_fakes(monkeypatch, tmp_path, lane_code=0, emitted=set())
+    _install_fakes(monkeypatch, tmp_path, process, lane_code=0, emitted=set())
     _patch_python_gate(monkeypatch)
-    mod = _load(monkeypatch)
-    assert mod.main([]) != 0
-    assert ["git", "push"] not in calls, "must not publish an unattested commit"
+    mod = _load()
+    assert mod.main([], run_process=process) != 0
+    assert ["git", "push"] not in process.calls, "must not publish an unattested commit"
 
 
 def test_failed_lane_fails_push(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, process: _Process
 ) -> None:
-    calls = _install_fakes(monkeypatch, tmp_path, lane_code=1, emitted=set())
+    _install_fakes(monkeypatch, tmp_path, process, lane_code=1, emitted=set())
     _patch_python_gate(monkeypatch)
-    mod = _load(monkeypatch)
-    assert mod.main([]) != 0
-    assert ["git", "push"] not in calls
+    mod = _load()
+    assert mod.main([], run_process=process) != 0
+    assert ["git", "push"] not in process.calls
 
 
 def test_complete_attestation_pushes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, process: _Process
 ) -> None:
     emitted = {
         "rust/x86_64-unknown-linux-gnu/dylint",
         "python/all/unchanged",
         "python/all/pytest",
     }
-    calls = _install_fakes(monkeypatch, tmp_path, lane_code=0, emitted=emitted)
+    _install_fakes(monkeypatch, tmp_path, process, lane_code=0, emitted=emitted)
     _patch_python_gate(monkeypatch)
-    mod = _load(monkeypatch)
-    assert mod.main([]) == 0
-    assert ["git", "push"] in calls
+    mod = _load()
+    assert mod.main([], run_process=process) == 0
+    assert ["git", "push"] in process.calls
 
 
 @pytest.mark.parametrize(
@@ -220,6 +249,7 @@ def test_complete_attestation_pushes(
 def test_failed_emit_refuses_to_push_and_prints_truthful_summary(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    process: _Process,
     capsys: pytest.CaptureFixture[str],
     stdout: str,
     stderr: str,
@@ -228,7 +258,7 @@ def test_failed_emit_refuses_to_push_and_prints_truthful_summary(
 ) -> None:
     """soldr#5453: failed proof emission exits non-zero, never pushes, and prints
     sanitized cause, SHA, and safe diagnostic command."""
-    calls = _install_fakes(monkeypatch, tmp_path, lane_code=0, emitted=set())
+    _install_fakes(monkeypatch, tmp_path, process, lane_code=0, emitted=set())
     _patch_python_gate(monkeypatch)
     monkeypatch.setitem(
         sys.modules,
@@ -239,12 +269,12 @@ def test_failed_emit_refuses_to_push_and_prints_truthful_summary(
             )
         ),
     )
-    mod = _load(monkeypatch)
+    mod = _load()
 
-    code = mod.main([])
+    code = mod.main([], run_process=process)
 
     assert code == 1
-    assert ["git", "push"] not in calls
+    assert ["git", "push"] not in process.calls
     err = capsys.readouterr().err
     assert expected_snippet in err
     assert SHA[:12] in err
@@ -254,13 +284,13 @@ def test_failed_emit_refuses_to_push_and_prints_truthful_summary(
 
 
 def test_prune_amends_head_once_when_it_carries_a_stale_trailer(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, process: _Process
 ) -> None:
     """The trailer prune that the tests above never reach with a stale trailer:
     the stale trailer is removed and `amend_message` runs exactly once."""
-    _install_fakes(monkeypatch, tmp_path, lane_code=0, emitted=set())
+    _install_fakes(monkeypatch, tmp_path, process, lane_code=0, emitted=set())
     _patch_python_gate(monkeypatch)
-    mod = _load(monkeypatch)
+    mod = _load()
     stale = (
         'Ci-Attestation: {"gate":"rust/x86_64-unknown-linux-gnu/dylint",'
         f'"tree":"{STALE_TREE}","parents":["{PARENT}"]}}'
@@ -288,7 +318,7 @@ def test_prune_amends_head_once_when_it_carries_a_stale_trailer(
 
 
 @pytest.fixture(autouse=True)
-def _mock_prooft(monkeypatch):
+def _mock_prooft(monkeypatch, process: _Process):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "ci"))
     __import__("_tools.async_prooft")
 
@@ -298,7 +328,7 @@ def _mock_prooft(monkeypatch):
                 list(plan.argv), cwd=plan.cwd, timeout=plan.policy.deadline_secs
             )
         if plan.argv[1] == "run":
-            return subprocess.run(list(plan.argv), cwd=plan.cwd, check=False)
+            return process(list(plan.argv), cwd=plan.cwd, check=False)
         raise AssertionError(f"unexpected prooft request: {plan.argv}")
 
     fake_tool_transport(monkeypatch, "prooft", run)

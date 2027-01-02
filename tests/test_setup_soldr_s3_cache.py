@@ -632,13 +632,12 @@ def test_prune_deletes_least_recently_used_until_under_budget(s3, monkeypatch) -
             return 200, {}, _json.dumps(listing).encode()
         return 204, {}, b""
 
-    monkeypatch.setattr(s3, "urllib_transport", fake_transport)
     env = {
         "SOLDR_GITHUB_REPOSITORY": "o/r",
         "SOLDR_GITHUB_TOKEN": "t",
         "INPUT_GH_CACHE_BUDGET": "1000",
     }
-    assert s3.cmd_prune(env) == 0
+    assert s3.cmd_prune(env, transport=fake_transport) == 0
     deleted = [tail for method, tail in calls if method == "DELETE"]
     # 2400 bytes against a 1000-byte budget: oldest two go, newest stays.
     assert deleted == ["1", "2"]
@@ -666,13 +665,12 @@ def test_prune_reports_a_failed_deletion(s3, monkeypatch) -> None:
             return 200, {}, _json.dumps(listing).encode()
         return 403, {}, b"{}"
 
-    monkeypatch.setattr(s3, "urllib_transport", fake_transport)
     env = {
         "SOLDR_GITHUB_REPOSITORY": "o/r",
         "SOLDR_GITHUB_TOKEN": "t",
         "INPUT_GH_CACHE_BUDGET": "1000",
     }
-    assert s3.cmd_prune(env) == 1
+    assert s3.cmd_prune(env, transport=fake_transport) == 1
 
 
 def test_placement_prefers_github_when_it_fits(s3) -> None:
@@ -770,7 +768,6 @@ def test_cli_wipe_seeds_l2_and_gates_sweep(
     (root / "soldr").mkdir(parents=True)
     (root / "soldr" / "marker").write_text("warm")
     t = FakeTransport(s3)
-    monkeypatch.setattr(s3.Config, "client", lambda self: _client(s3, t))
     env = {
         "INPUT_S3_BUCKET": "bkt",
         "INPUT_S3_ENDPOINT": "nyc3.digitaloceanspaces.com",
@@ -786,12 +783,12 @@ def test_cli_wipe_seeds_l2_and_gates_sweep(
     }
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.delenv("GITHUB_ENV", raising=False)
-    assert s3.cmd_restore(env) == 0
+    assert s3.cmd_restore(env, make_client=lambda _cfg: _client(s3, t)) == 0
     # A stale object from another family member appears after restore (old).
     t.objects["build/stale.tar.zst"] = StoredObject(b"x" * 100, NOW - timedelta(days=9))
     env[s3.STATE_ENV] = str(tmp_path / "setup-soldr-s3-state.json")
     env["SOLDR_S3_EVENT_NAME"] = event
-    assert s3.cmd_save(env) == 0
+    assert s3.cmd_save(env, make_client=lambda _cfg: _client(s3, t)) == 0
     assert (
         tmp_path / "setup-soldr-l2" / "setup" / "setup-soldr-v0-linux-x64-d1.tar.zst"
     ).is_file()

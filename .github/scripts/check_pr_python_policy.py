@@ -19,7 +19,7 @@ import importlib
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
@@ -93,8 +93,21 @@ class _RatchetResultLike(Protocol):
     loose: tuple[_FileCountLike, ...]
 
 
+class _RenderRatchet(Protocol):
+    def __call__(
+        self,
+        findings: list[_PyFindingLike],
+        result: _RatchetResultLike,
+        files: list[_FileCountLike],
+        path: Path | None,
+        /,
+    ) -> None: ...
+
+
 class _PyLintModule(Protocol):
     DEFAULT_RULES: tuple[str, ...]
+    # Optional in the pinned checkout; read inside a try so a missing one falls back.
+    _render_ratchet_report: _RenderRatchet
 
     def scan(
         self, root: Path, rules: tuple[str, ...], paths: list[str]
@@ -106,6 +119,13 @@ class _PyLintModule(Protocol):
         baseline: list[_FileCountLike],
         rules: tuple[str, ...],
     ) -> _RatchetResultLike: ...
+
+    def renderer(self) -> _RenderRatchet | None:
+        """The pinned renderer, or None when that checkout predates it."""
+        try:
+            return self._render_ratchet_report
+        except AttributeError:
+            return None
 
 
 class _GlobsModule(Protocol):
@@ -467,19 +487,7 @@ def check_pr_python_policy(
         findings = py_lint.scan(tmp_root, py_lint.DEFAULT_RULES, rel_paths)
 
     result = py_lint.ratchet(findings, [], py_lint.DEFAULT_RULES)
-    render_fn = cast(
-        Callable[
-            [
-                list[_PyFindingLike],
-                _RatchetResultLike,
-                list[_FileCountLike],
-                Path | None,
-            ],
-            None,
-        ]
-        | None,
-        getattr(py_lint, "_render_ratchet_report", None),
-    )
+    render_fn = _PyLintModule.renderer(py_lint)
     if render_fn is not None:
         render_fn(findings, result, [], None)
     else:

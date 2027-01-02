@@ -37,6 +37,7 @@ import sys
 import tempfile
 import time
 import tomllib
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -113,7 +114,7 @@ PY = ("uv", "run", "--no-project", "--python", "3.13")
 
 def python_workers(cpu_count: int | None = None) -> int:
     """Bounded automatic PyZest worker count for `python-tests` (soldr#5634): min(cpu_count, 16)."""
-    available = getattr(os, "process_cpu_count", os.cpu_count)
+    available = os.process_cpu_count if sys.version_info >= (3, 13) else os.cpu_count
     cores = cpu_count if cpu_count is not None else (available() or 1)
     return max(1, min(cores, 16))
 
@@ -759,7 +760,7 @@ class HostedAttestationNotice:
     regenerate_cmd: str
 
 
-async def _git_dir_async() -> Path | None:
+async def _git_dir_async(root: Path = ROOT) -> Path | None:
     """The repository's real git directory, resolved by git itself.
 
     `ROOT / ".git"` is a directory only in a primary checkout: in a linked
@@ -767,7 +768,7 @@ async def _git_dir_async() -> Path | None:
     the right place to keep gate state. None when git cannot answer or names
     no existing directory -- not a repository, or git is absent.
     """
-    return await AsyncGitClient(ROOT).git_dir()
+    return await AsyncGitClient(root).git_dir()
 
 
 async def _head_sha_async() -> str:
@@ -777,10 +778,10 @@ async def _head_sha_async() -> str:
         return ""
 
 
-async def _prepare_log_dir_detail_async() -> PreparedLogDir:
+async def _prepare_log_dir_detail_async(deps: LocalGateDeps) -> PreparedLogDir:
     run_id = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(3)}"
     reason = "no git directory resolved"
-    git_dir = await _git_dir_async()
+    git_dir = await deps.git_dir(deps.root)
     if git_dir is not None:
         try:
             run_dir = git_dir / "local-gate" / "logs" / run_id
@@ -789,7 +790,7 @@ async def _prepare_log_dir_detail_async() -> PreparedLogDir:
         except OSError as exc:
             reason = f"cannot write under {git_dir}/local-gate/logs ({exc})"
     try:
-        fallback = Path(tempfile.mkdtemp(prefix="soldr-local-gate-logs-"))
+        fallback = Path(deps.make_temp_dir("soldr-local-gate-logs-"))
     except OSError as exc:
         err = f"{reason}; no temp dir either ({exc})"
         print(
@@ -804,11 +805,11 @@ async def _prepare_log_dir_detail_async() -> PreparedLogDir:
     return PreparedLogDir(path=fallback)
 
 
-def _prepare_log_dir_detail() -> PreparedLogDir:
-    return asyncio.run(_prepare_log_dir_detail_async())
+def _prepare_log_dir_detail(deps: LocalGateDeps) -> PreparedLogDir:
+    return asyncio.run(_prepare_log_dir_detail_async(deps))
 
 
-def prepare_log_dir() -> Path | None:
+def prepare_log_dir(deps: LocalGateDeps | None = None) -> Path | None:
     """This run's directory for complete failed-check logs (soldr#3564).
 
     The preferred location is `<git-dir>/local-gate/logs/<run-id>/`: durable,
@@ -820,11 +821,11 @@ def prepare_log_dir() -> Path | None:
     fixed here, so the gate reports where it cannot write one rather than
     crashing over its own diagnostics.
     """
-    return _prepare_log_dir_detail().path
+    return _prepare_log_dir_detail(deps or LocalGateDeps()).path
 
 
 def _persist_failed_log_detail(
-    prepared: PreparedLogDir, result: Result
+    prepared: PreparedLogDir, result: Result, deps: LocalGateDeps
 ) -> PersistedLog:
     if prepared.path is None:
         return PersistedLog(
@@ -848,7 +849,7 @@ def _persist_failed_log_detail(
     )
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(header + result.output, encoding="utf-8")
+        deps.write_text(path, header + result.output)
     except OSError as exc:
         err = f"cannot persist {path} ({exc})"
         print(f"local gate: warning: {err}", file=sys.stderr)
@@ -865,7 +866,8 @@ def persist_failed_log(log_dir: Path, result: Result) -> Path | None:
     diagnosable. None when the write fails -- a missing log is warned about,
     never allowed to change the gate's exit code.
     """
-    return _persist_failed_log_detail(PreparedLogDir(path=log_dir), result).path
+    deps = LocalGateDeps()
+    return _persist_failed_log_detail(PreparedLogDir(path=log_dir), result, deps).path
 
 
 def _first_actionable_excerpt(
@@ -935,14 +937,14 @@ def format_failure_lines(result: Result, persisted: PersistedLog) -> tuple[str, 
     return tuple(lines)
 
 
-async def _print_failures_async(failed: list[Result]) -> None:
+async def _print_failures_async(failed: list[Result], deps: LocalGateDeps) -> None:
     """Report every failed check: its exact durable log path when saved, or a
     bounded head + tail excerpt with the write error when saving fails (soldr#3564, #5453)."""
-    prepared = (
-        await _prepare_log_dir_detail_async() if failed else PreparedLogDir(path=None)
-    )
+    prepared = PreparedLogDir(path=None)
+    if failed:
+        prepared = await _prepare_log_dir_detail_async(deps)
     for result in failed:
-        persisted = _persist_failed_log_detail(prepared, result)
+        persisted = _persist_failed_log_detail(prepared, result, deps)
         for line in format_failure_lines(result, persisted):
             print(line)
 
@@ -986,12 +988,31 @@ def _nonce_verdict(expected: str, seen: list[str], exit_code: int) -> str:
     )
 
 
-def _run(check: Check) -> Result:
+# Loaded in every test process, and never by the gate itself.
+TEST_RUNNER_MODULE = "pytest"
+
+
+def _refuse_real_gate_in_tests(deps: LocalGateDeps) -> None:
+    """Stop a test from launching the real checks.
+
+    The real checks include the whole Python suite, so a test that reaches them
+    starts itself again without end. That took a 128-thread host down on
+    2027-01-01, after two tests stopped replacing the check list.
+    """
+    if deps.checks_for is checks and TEST_RUNNER_MODULE in sys.modules:
+        raise RuntimeError(
+            "a test tried to run the real local gate; "
+            "pass deps=LocalGateDeps(checks_for=...) with fake checks"
+        )
+
+
+def _run(check: Check, deps: LocalGateDeps) -> Result:
+    _refuse_real_gate_in_tests(deps)
     if not check.tree_nonce:
         return _run_plain(check)
     nonce = secrets.token_hex(16)
-    path = ROOT / NONCE_FILE
-    path.write_text(nonce + "\n", encoding="utf-8")
+    path = deps.root / NONCE_FILE
+    deps.write_text(path, nonce + "\n")
     try:
         result = _run_plain(check)
     finally:
@@ -1005,6 +1026,20 @@ def _run(check: Check) -> Result:
         result.seconds,
         result.output + f"\nlocal gate: {_nonce_verdict(nonce, seen, result.code)}",
     )
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+
+
+@dataclass(frozen=True)
+class LocalGateDeps:
+    root: Path = ROOT
+    checks_for: Callable[[str | None], list[Check]] = checks
+    git_dir: Callable[[Path], Awaitable[Path | None]] = _git_dir_async
+    make_temp_dir: Callable[[str], str] = lambda prefix: tempfile.mkdtemp(prefix=prefix)
+    write_text: Callable[[Path, str], None] = _write_text
+    run_check: Callable[[Check, LocalGateDeps], Result] = _run
 
 
 def _run_plain(check: Check) -> Result:
@@ -1038,13 +1073,13 @@ def _not_applicable(result: Result) -> bool:
     return result.check.optional and result.code == NOT_APPLICABLE
 
 
-async def _fetch_base_async() -> None:
+async def _fetch_base_async(deps: LocalGateDeps) -> None:
     """The diff ratchets need the base branch; fetch it, never fatally. Its
     output is captured to a file and forwarded only on failure, not
     swallowed (soldr#3389) and not piped (zackees/ci.yml PY-003)."""
     ref = _base_ref().removeprefix("origin/")
     try:
-        proc = await AsyncGitRemoteClient(ROOT).fetch_ref(
+        proc = await AsyncGitRemoteClient(deps.root).fetch_ref(
             RemoteName("origin"), RefSpec(ref)
         )
     except (AsyncGitError, ValueError) as exc:
@@ -1065,10 +1100,11 @@ async def report_results_async(
     lane: Lane | LaneSelector,
     start: float,
     hosted_attestation: bool,
+    deps: LocalGateDeps | None = None,
 ) -> int:
     skipped = [r for r in results if _not_applicable(r)]
     failed = [r for r in results if r.code != 0 and not _not_applicable(r)]
-    await _print_failures_async(failed)
+    await _print_failures_async(failed, deps or LocalGateDeps())
     total = time.monotonic() - start
     failed_part = (
         f", failed: {', '.join(r.check.name for r in failed)}" if failed else ""
@@ -1087,30 +1123,23 @@ async def report_results_async(
     return NOT_APPLICABLE if results and len(skipped) == len(results) else 0
 
 
-def report_results(
-    results: list[Result],
-    lane: Lane | LaneSelector,
-    start: float,
-    hosted_attestation: bool,
-) -> int:
-    return asyncio.run(report_results_async(results, lane, start, hosted_attestation))
-
-
 async def lint_base_async(
     base_ref: str | None,
     *,
     signed_main: bool,
     event: GitHubEvent = GitHubEvent.NONE,
+    deps: LocalGateDeps | None = None,
 ) -> str | None:
     if base_ref is not None:
         return base_ref
+    root = (deps or LocalGateDeps()).root
     if signed_main:
         if env_base := _env.get(EnvKey.BASE_SHA, "").strip():
             return env_base
-        if before := await resolve_push_before_sha(ROOT):
+        if before := await resolve_push_before_sha(root):
             return before
         try:
-            return await AsyncGitClient(ROOT).rev_parse(Revision("HEAD^"))
+            return await AsyncGitClient(root).rev_parse(Revision("HEAD^"))
         except AsyncGitError as exc:
             raise ValueError(exc.detail) from exc
     if event is GitHubEvent.MERGE_GROUP:
@@ -1119,7 +1148,7 @@ async def lint_base_async(
         if merge_base := resolve_merge_group_base_sha():
             return merge_base
         try:
-            return await AsyncGitClient(ROOT).rev_parse(Revision("HEAD^"))
+            return await AsyncGitClient(root).rev_parse(Revision("HEAD^"))
         except AsyncGitError:
             return "HEAD~1"
     return None
@@ -1148,7 +1177,9 @@ def _print_exclusive_pass_summary(output: str) -> None:
             print(f"  {line}", flush=True)
 
 
-def _run_exclusive_checks(exclusive: list[Check], results: list[Result]) -> None:
+def _run_exclusive_checks(
+    exclusive: list[Check], results: list[Result], deps: LocalGateDeps
+) -> None:
     if not exclusive:
         return
     if any(r.code != 0 and not _not_applicable(r) for r in results):
@@ -1159,7 +1190,7 @@ def _run_exclusive_checks(exclusive: list[Check], results: list[Result]) -> None
         )
         return
     for check in exclusive:
-        result = _run(check)
+        result = deps.run_check(check, deps)
         results.append(result)
         status = (
             "n/a "
@@ -1358,8 +1389,12 @@ def _step_summary(part: LintPart, results: list[Result], start: float) -> None:
 
 
 async def main_async(
-    argv: list[str] | None = None, *, base_ref: str | None = None
+    argv: list[str] | None = None,
+    *,
+    base_ref: str | None = None,
+    deps: LocalGateDeps | None = None,
 ) -> int:
+    deps = deps or LocalGateDeps()
     args = parse_cli_args(gate_parser(__doc__), argv)
     if args.prune:
         return _prune_sandboxes()
@@ -1375,9 +1410,9 @@ async def main_async(
     arg_base_ref = args.base_ref
     effective_base_ref = base_ref if base_ref is not None else arg_base_ref
     base_ref = await lint_base_async(
-        effective_base_ref, signed_main=signed_main, event=event
+        effective_base_ref, signed_main=signed_main, event=event, deps=deps
     )
-    available = checks(base_ref) if base_ref else checks()
+    available = deps.checks_for(base_ref if base_ref else None)
     rust_lint_scope = args.rust_lint_scope
     # CI passes the planned scope explicitly. Every unproven Rust change
     # must run the full target matrix even without a writer attestation.
@@ -1442,7 +1477,7 @@ async def main_async(
         ) as summary:
             summary.write(format_hosted_attestation_summary(notice))
     if base_ref is None and any(c.needs_base for c in selected):
-        await _fetch_base_async()
+        await _fetch_base_async(deps)
 
     start = time.monotonic()
     parallel = sorted(
@@ -1451,23 +1486,29 @@ async def main_async(
     jobs = args.jobs
     results: list[Result] = []
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        for future in as_completed([pool.submit(_run, c) for c in parallel]):
+        futures = [pool.submit(deps.run_check, c, deps) for c in parallel]
+        for future in as_completed(futures):
             result = future.result()
             results.append(result)
             print(
                 f"{'ok  ' if result.code == 0 else 'FAIL'} {result.seconds:6.1f}s  {result.check.name}",
                 flush=True,
             )
-    _run_exclusive_checks([c for c in selected if c.exclusive], results)
+    _run_exclusive_checks([c for c in selected if c.exclusive], results, deps)
 
     _step_summary(part, results, start)
     return await report_results_async(
-        results, lane_selector, start, hosted_attestation or signed_main
+        results, lane_selector, start, hosted_attestation or signed_main, deps
     )
 
 
-def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
-    return asyncio.run(main_async(argv, base_ref=base_ref))
+def main(
+    argv: list[str] | None = None,
+    *,
+    base_ref: str | None = None,
+    deps: LocalGateDeps | None = None,
+) -> int:
+    return asyncio.run(main_async(argv, base_ref=base_ref, deps=deps))
 
 
 if __name__ == "__main__":

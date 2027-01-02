@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Generic, NamedTuple, TypeVar, cast
+from typing import Generic, NamedTuple, Protocol, TypeVar, cast
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -70,11 +70,23 @@ def _validate_identifier(value: str, *, label: str) -> None:
         raise ValueError(f"invalid {label}: {value!r}")
 
 
+class _FrozenFlag(Protocol):
+    frozen: bool
+
+
+class _HasDataclassParams(Protocol):
+    # The stdlib sets this on every dataclass; the type checker does not model it.
+    __dataclass_params__: _FrozenFlag
+
+
 def _is_frozen_dataclass_type(cls: type[object]) -> bool:
     if not dataclasses.is_dataclass(cls):
         return False
-    params = getattr(cls, "__dataclass_params__", None)
-    return bool(getattr(params, "frozen", False))
+    try:
+        params = cast(_HasDataclassParams, cls).__dataclass_params__
+    except AttributeError:
+        return False
+    return bool(params.frozen)
 
 
 # stringly: edge

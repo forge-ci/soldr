@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # pyright: ignore[reportSysPathMutation]
@@ -88,9 +89,19 @@ def parse_host_arch(raw: str) -> _HostArch | None:
     return None
 
 
-def rustup_init_target_triple() -> str:
-    system = platform.system().lower()
-    machine = platform.machine().lower()
+class HostText(Protocol):
+    """`platform.system` or `platform.machine`: the host's name as text."""
+
+    def __call__(self) -> str: ...
+
+
+def rustup_init_target_triple(
+    *,
+    host_system: HostText = platform.system,
+    host_machine: HostText = platform.machine,
+) -> str:
+    system = host_system().lower()
+    machine = host_machine().lower()
     host_os = parse_host_os(system)
     host_arch = parse_host_arch(machine)
     triple = (
@@ -103,8 +114,14 @@ def rustup_init_target_triple() -> str:
     raise RuntimeError(f"unsupported platform for rustup bootstrap: {system}/{machine}")
 
 
-def rustup_init_url() -> str:
-    target = rustup_init_target_triple()
+def rustup_init_url(
+    *,
+    host_system: HostText = platform.system,
+    host_machine: HostText = platform.machine,
+) -> str:
+    target = rustup_init_target_triple(
+        host_system=host_system, host_machine=host_machine
+    )
     suffix = ".exe" if target.endswith("windows-msvc") else ""
     return f"https://static.rust-lang.org/rustup/dist/{target}/rustup-init{suffix}"
 
@@ -135,22 +152,47 @@ def download_rustup_init(
     return destination
 
 
+class Which(Protocol):
+    """`shutil.which`: the path of a command on PATH, or None."""
+
+    def __call__(self, name: str, /) -> str | None: ...
+
+
+class DownloadRustupInit(Protocol):
+    """`download_rustup_init`: fetch rustup-init into a directory and return it."""
+
+    def __call__(self, destination_dir: Path, /) -> Path: ...
+
+
+@dataclass(frozen=True)
+class BootstrapTools:
+    """The host lookups the bootstrap makes; each default is the real one.
+
+    Build the real set with no arguments.
+    """
+
+    which: Which = shutil.which
+    download_rustup_init: DownloadRustupInit = download_rustup_init
+
+
 async def ensure_rustup_available_async(
     soldr_root: Path,
     *,
     client: AsyncBootstrapToolsClient | None = None,
+    tools: BootstrapTools | None = None,
 ) -> str:
-    rustup = shutil.which("rustup")
+    tools = BootstrapTools() if tools is None else tools
+    rustup = tools.which("rustup")
     if rustup is not None:
         return rustup
 
     installer_dir = soldr_root / "cache"
     installer_dir.mkdir(parents=True, exist_ok=True)
-    installer = Path(download_rustup_init(installer_dir))
+    installer = Path(tools.download_rustup_init(installer_dir))
     active_client = client or AsyncBootstrapToolsClient()
     await active_client.rustup_init(installer, deadline_secs=600.0, echo=True)
 
-    rustup = shutil.which("rustup")
+    rustup = tools.which("rustup")
     if rustup is None:
         sys.exit("setup-soldr failed to bootstrap rustup on the runner")
 
@@ -161,8 +203,12 @@ def ensure_rustup_available(
     soldr_root: Path,
     *,
     client: AsyncBootstrapToolsClient | None = None,
+    tools: BootstrapTools | None = None,
 ) -> str:
-    return asyncio.run(ensure_rustup_available_async(soldr_root, client=client))
+    tools = BootstrapTools() if tools is None else tools
+    return asyncio.run(
+        ensure_rustup_available_async(soldr_root, client=client, tools=tools)
+    )
 
 
 # pyrighter: edge
@@ -173,7 +219,12 @@ def _parse_json_str_tuple(raw: str) -> tuple[str, ...]:
     return tuple(str(item) for item in loaded)
 
 
-async def main_async(client: AsyncBootstrapToolsClient | None = None) -> None:
+async def main_async(
+    client: AsyncBootstrapToolsClient | None = None,
+    *,
+    tools: BootstrapTools | None = None,
+) -> None:
+    tools = BootstrapTools() if tools is None else tools
     active_client = client or AsyncBootstrapToolsClient()
     cargo_home = Path(_env.require(EnvKey.CARGO_HOME))
     rustup_home = Path(_env.require(EnvKey.RUSTUP_HOME))
@@ -190,7 +241,9 @@ async def main_async(client: AsyncBootstrapToolsClient | None = None) -> None:
     ):
         path.mkdir(parents=True, exist_ok=True)
 
-    rustup = await ensure_rustup_available_async(soldr_root, client=active_client)
+    rustup = await ensure_rustup_available_async(
+        soldr_root, client=active_client, tools=tools
+    )
 
     channel = _env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_CHANNEL, "").strip() or "stable"
     profile = _env.get(EnvKey.SETUP_SOLDR_TOOLCHAIN_PROFILE, "").strip() or "minimal"
@@ -217,8 +270,8 @@ async def main_async(client: AsyncBootstrapToolsClient | None = None) -> None:
     _env.set_value(EnvKey.RUSTUP_TOOLCHAIN, channel)
     append_github_env(EnvKey.RUSTUP_TOOLCHAIN, channel)
 
-    cargo = shutil.which("cargo")
-    rustc = shutil.which("rustc")
+    cargo = tools.which("cargo")
+    rustc = tools.which("rustc")
     if cargo is None or rustc is None:
         sys.exit(
             "setup-soldr failed to expose cargo/rustc after rustup configured the toolchain"
@@ -233,8 +286,13 @@ async def main_async(client: AsyncBootstrapToolsClient | None = None) -> None:
             fh.write(f"toolchain={channel}\n")
 
 
-def main(client: AsyncBootstrapToolsClient | None = None) -> None:
-    asyncio.run(main_async(client=client))
+def main(
+    client: AsyncBootstrapToolsClient | None = None,
+    *,
+    tools: BootstrapTools | None = None,
+) -> None:
+    tools = BootstrapTools() if tools is None else tools
+    asyncio.run(main_async(client=client, tools=tools))
 
 
 if __name__ == "__main__":

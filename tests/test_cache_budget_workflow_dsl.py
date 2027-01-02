@@ -324,7 +324,7 @@ def test_basedpyright_strict_rejects_typo_and_str_gate_red_to_green(
     extra_paths: list[Path] = [SCRIPTS_DIR]
     if dsl_module == "ci_lint.workflow_dsl":
         mod = pytest.importorskip("ci_lint.workflow_dsl")
-        mod_file = getattr(mod, "__file__", None)
+        mod_file = mod.__file__
         assert isinstance(mod_file, str)
         extra_paths.append(Path(mod_file).resolve().parents[1])
 

@@ -63,6 +63,9 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     VolumeMount,
     VolumeName,
 )
+from _tools.async_docker_types import (  # noqa: E402  # pylint: disable=wrong-import-position
+    MountSource,
+)
 
 # --- baked-in configuration -------------------------------------------------
 
@@ -173,8 +176,10 @@ async def build_wheel_async(client: AsyncDockerClient, *, release: bool) -> int:
         command=("bash", "-lc", inner),
         remove=True,
         bind_mounts=(
-            BindMount(source=str(REPO_ROOT), target=ContainerPath("/work")),
-            BindMount(source=str(OUT_DIR), target=ContainerPath("/out")),
+            BindMount(
+                source=MountSource(str(REPO_ROOT)), target=ContainerPath("/work")
+            ),
+            BindMount(source=MountSource(str(OUT_DIR)), target=ContainerPath("/out")),
         ),
         volume_mounts=(
             VolumeMount(VolumeName(volumes.target), ContainerPath("/work/target")),

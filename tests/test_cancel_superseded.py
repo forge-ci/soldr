@@ -238,18 +238,17 @@ def test_main_strict_vs_best_effort_end_to_end(
             raise _http_error(403, 480)
         raise AssertionError(f"unexpected call: {method} {path}")
 
-    monkeypatch.setattr(cs, "api", fake_api)
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
     monkeypatch.setenv("GITHUB_RUN_ID", "500")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
 
-    assert cs.main([]) == 1
+    assert cs.main([], api_call=fake_api) == 1
     out_strict = capsys.readouterr().out
     assert "cancellation incomplete (failed, policy=strict)" in out_strict
     assert f"https://github.com/{REPO}/actions/runs/480" in out_strict
 
     summary_file.write_text("", encoding="utf-8")
-    assert cs.main(["--policy", "best-effort"]) == 0
+    assert cs.main(["--policy", "best-effort"], api_call=fake_api) == 0
     out_best = capsys.readouterr().out
     assert "cancellation incomplete (failed, policy=best-effort)" in out_best
     assert f"https://github.com/{REPO}/actions/runs/480" in out_best

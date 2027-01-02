@@ -37,13 +37,23 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 
 import pytest
 import yaml
 from conftest import load_script_module
 
 from soldr._process import run_captured
+
+
+class _CacheInfo(Protocol):
+    hits: int
+
+
+class _Memoized(Protocol):
+    # A `functools.lru_cache` wrapper; a missing `cache_info` fails the call below.
+    def cache_info(self) -> _CacheInfo: ...
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHECK_PY_POLICY = REPO_ROOT / ".github" / "scripts" / "check_pr_python_policy.py"
@@ -245,7 +255,7 @@ def _init_v3_repo(tmp_path: Path) -> _RepoState:
 
 
 def test_verify_owner_attestation_caches_globs_scopes_domains_and_restores_digest_fn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     proof_v3 = pytest.importorskip("ci_lint.proof_v3")
     globs = pytest.importorskip("ci_lint.globs")
@@ -288,10 +298,14 @@ def test_verify_owner_attestation_caches_globs_scopes_domains_and_restores_diges
         seen_anchors.append(kwargs.get("base_anchor"))
         return orig_resolve(*args, **kwargs)
 
-    monkeypatch.setattr(proof_v3, "resolve_proofs", _spy_resolve)
-
     failures = asyncio.run(
-        verifier.verify(state.root, state.base, emitted.head_sha, now=now)
+        verifier.verify(
+            state.root,
+            state.base,
+            emitted.head_sha,
+            now=now,
+            resolve_proofs=_spy_resolve,
+        )
     )
     assert failures == []
     # Scoped required_domains excludes unused `workflows` & `docs`.
@@ -301,9 +315,9 @@ def test_verify_owner_attestation_caches_globs_scopes_domains_and_restores_diges
     # Fast path skips resolving origin/main base_anchor when HEAD covers all domains.
     assert seen_anchors == [None]
     # `glob_to_regex` is memoized and actually hit cache.
-    assert hasattr(globs.glob_to_regex, "cache_info")
+    memoized = cast(_Memoized, globs.glob_to_regex)
     assert proof_v3.glob_to_regex is globs.glob_to_regex
-    assert globs.glob_to_regex.cache_info().hits > 0
+    assert memoized.cache_info().hits > 0
     # `compute_domain_digest` is cleanly restored after verification.
     assert proof_v3.compute_domain_digest is orig_compute
 

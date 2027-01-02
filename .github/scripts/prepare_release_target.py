@@ -17,6 +17,7 @@ import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -40,6 +41,7 @@ async def prepare_target_async(
     github_env: Path,
     attempts: int = 3,
     transport: AsyncCommandTransport | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     if attempts < 1:
         raise ValueError("attempts must be at least one")
@@ -72,7 +74,7 @@ async def prepare_target_async(
                 f"release target preparation failed on attempt {attempt}/{attempts}; "
                 f"retrying in {delay}s"
             )
-            time.sleep(delay)
+            sleep(delay)
 
     raise RuntimeError(
         f"soldr prepare failed for {target} after {attempts} attempts "
@@ -81,11 +83,20 @@ async def prepare_target_async(
 
 
 def prepare_target(
-    *, soldr: str, target: str, github_env: Path, attempts: int = 3
+    *,
+    soldr: str,
+    target: str,
+    github_env: Path,
+    attempts: int = 3,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     asyncio.run(
         prepare_target_async(
-            soldr=soldr, target=target, github_env=github_env, attempts=attempts
+            soldr=soldr,
+            target=target,
+            github_env=github_env,
+            attempts=attempts,
+            sleep=sleep,
         )
     )
 

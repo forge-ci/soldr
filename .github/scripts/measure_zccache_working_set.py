@@ -61,6 +61,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -466,16 +467,22 @@ def parse_status(stdout: str) -> dict | None:
         return None
 
 
+def _free_bytes(path: pathlib.Path) -> int:
+    return shutil.disk_usage(path).free
+
+
 def trial_trim(
     store: pathlib.Path,
     store_bytes: int,
     soldr: pathlib.Path,
     cap_bytes: int,
     scratch_root: pathlib.Path,
+    *,
+    free_bytes: Callable[[pathlib.Path], int] = _free_bytes,
 ) -> dict:
     """Trim a real copy of `store` and return what happened; never raises."""
     try:
-        free = shutil.disk_usage(scratch_root).free
+        free = free_bytes(scratch_root)
     except OSError as error:
         return {"skipped": f"scratch root unavailable: {error}"}
     if free < store_bytes + COPY_HEADROOM_BYTES:

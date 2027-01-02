@@ -35,9 +35,10 @@ import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from email.message import Message
 from enum import Enum
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import NamedTuple, Protocol, cast
 
 _SCRIPTS = Path(__file__).resolve().parent
 for _p in (_SCRIPTS, _SCRIPTS.parents[1] / "src"):
@@ -486,11 +487,8 @@ def _classify_fetch_error(
     return Unreadable(msg, kind=FetchFailureKind.SERVICE_OUTAGE)
 
 
-def _next_link_url(headers: object) -> str | None:
-    get_header = getattr(headers, "get", None)
-    if not callable(get_header):
-        return None
-    link_val = get_header("Link")
+def _next_link_url(headers: Message) -> str | None:
+    link_val = headers.get("Link")
     if not isinstance(link_val, str):
         return None
     match = _NEXT_LINK_RE.search(link_val)
@@ -1332,7 +1330,13 @@ def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> _
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+class MakeFetch(Protocol):
+    """`http_fetch`: a read-only GitHub REST fetcher for one token."""
+
+    def __call__(self, token: str, /) -> Fetch: ...
+
+
+def main(argv: list[str] | None = None, *, make_fetch: MakeFetch = http_fetch) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--repo",
@@ -1367,7 +1371,7 @@ def main(argv: list[str] | None = None) -> int:
         report = evaluate_audit(
             args.repo,
             spec,
-            http_fetch(cred.token),
+            make_fetch(cred.token),
             policy=policy,
             credential=cred.source,
             secrets=cred.secrets,

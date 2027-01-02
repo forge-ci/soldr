@@ -23,7 +23,7 @@ from collections.abc import Mapping, Sequence
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
 for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci", Path(__file__).resolve().parent):
@@ -213,16 +213,30 @@ def matrix_driver() -> Path:
     return Path("target") / "release" / f"soldr{suffix}"
 
 
-async def restore_version_manifests() -> None:
+class RestorePaths(Protocol):
+    """`git restore` of `paths` in the checkout; `check` as `restore_paths` takes it."""
+
+    async def __call__(
+        self, paths: tuple[RepoRelPath, ...], /, *, check: bool
+    ) -> None: ...
+
+
+async def _restore_in_checkout(paths: tuple[RepoRelPath, ...], *, check: bool) -> None:
+    await AsyncGitMutationClient(
+        Path.cwd(), AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
+    ).restore_paths(paths, check=check)
+
+
+async def restore_version_manifests(
+    restore: RestorePaths = _restore_in_checkout,
+) -> None:
     """Undo any manifest edits a previous step left behind.
 
     Best-effort exactly as the inline `|| true` was: on a fresh checkout
     there is nothing to restore and git exits non-zero, which is not a
     failure of this step.
     """
-    await AsyncGitMutationClient(
-        Path.cwd(), AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT)
-    ).restore_paths(
+    await restore(
         (
             RepoRelPath("Cargo.toml"),
             RepoRelPath("Cargo.lock"),
@@ -237,9 +251,10 @@ async def build_matrix_binary(
     target: str,
     *,
     transport: AsyncCommandTransport | None = None,
+    restore: RestorePaths = _restore_in_checkout,
 ) -> None:
     """Build the release binary for a matrix target through `soldr build`."""
-    await restore_version_manifests()
+    await restore_version_manifests(restore)
     client = AsyncSoldrClient(
         AsyncSoldrOptions(program=str(driver)), transport=transport
     )
@@ -307,6 +322,7 @@ async def build_dev_binary(
     target: str,
     *,
     transport: AsyncCommandTransport | None = None,
+    restore: RestorePaths = _restore_in_checkout,
 ) -> None:
     """Build the dev-channel `soldr` exactly like main CI's host driver.
 
@@ -316,7 +332,7 @@ async def build_dev_binary(
     and builds into the workspace `target/`; the binary lands in
     `target/<target>/debug/`.
     """
-    await restore_version_manifests()
+    await restore_version_manifests(restore)
     env = _env.snapshot()
     for key in ("CARGO_BUILD_JOBS", "SOLDR_JOBS", "SOLDR_RELEASE_CI"):
         env.pop(key, None)

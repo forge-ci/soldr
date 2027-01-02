@@ -34,11 +34,16 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
 import yaml
 from conftest import load_script_module
+
+if TYPE_CHECKING:
+    # Static names for annotations only; runtime copies are loaded inside each test.
+    import push_lint as push_lint_types
 
 from soldr._process import run_captured
 
@@ -296,34 +301,26 @@ def test_push_lint_red_to_green_blocks_on_failing_python_test_and_stamps_on_pass
             PYTHON_UNCHANGED=SimpleNamespace(path="python/all/unchanged"),
         ),
     )
-    monkeypatch.setattr(push_lint, "fetch_base_async", AsyncMock(return_value="b" * 40))
-    monkeypatch.setattr(
-        push_lint.rust_attestation,
-        "can_use_rust_unchanged",
-        AsyncMock(return_value=True),
-    )
-    monkeypatch.setattr(
-        push_lint.python_test_attestation,
-        "can_use_python_tests_unchanged",
-        AsyncMock(return_value=False),
-    )
-    monkeypatch.setattr(
-        push_lint,
-        "soldr_supports_attest_plan",
-        AsyncMock(side_effect=lambda _root, **_kw: False),
-    )
-    monkeypatch.setattr(push_lint.local_gate, "main_async", AsyncMock(return_value=0))
-    monkeypatch.setattr(push_lint, "check_rustfmt", AsyncMock(return_value=0))
-    monkeypatch.setattr(push_lint, "run_python_lint", AsyncMock(return_value=0))
+
+    def deps_with_python_tests(exit_code: int) -> push_lint_types.PushLintDeps:
+        # Every collaborator is a fake passed by value; nothing is patched on a module.
+        return push_lint.PushLintDeps(
+            run_local_gate=AsyncMock(return_value=0),
+            run_python_lint=AsyncMock(return_value=0),
+            run_python_tests=AsyncMock(return_value=exit_code),
+            supports_attest_plan=AsyncMock(side_effect=lambda _root, **_kw: False),
+            can_use_rust_unchanged=AsyncMock(return_value=True),
+            can_use_python_tests_unchanged=AsyncMock(return_value=False),
+            fetch_base=AsyncMock(return_value="b" * 40),
+            check_rustfmt=AsyncMock(return_value=0),
+        )
 
     # RED: simulated failing Python test -> non-zero exit, ZERO stamping!
-    monkeypatch.setattr(push_lint, "run_python_tests", AsyncMock(return_value=1))
-    assert push_lint.main() == 1
+    assert push_lint.main(deps_with_python_tests(1)) == 1
     assert stamped == []
 
     # GREEN: passing Python tests -> exit 0, stamps python/all/pytest!
-    monkeypatch.setattr(push_lint, "run_python_tests", AsyncMock(return_value=0))
-    assert push_lint.main() == 0
+    assert push_lint.main(deps_with_python_tests(0)) == 0
     assert stamped == [
         [
             "general/all/lint-policy",

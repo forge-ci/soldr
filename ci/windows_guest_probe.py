@@ -34,7 +34,8 @@ import sys
 import tarfile
 import time
 import uuid
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, is_dataclass, replace
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -73,6 +74,9 @@ from _tools import (  # noqa: E402
     Revision,
     RunId,
     SafeAbsolutePath,
+)
+from _tools.async_docker_types import (  # noqa: E402  # pylint: disable=wrong-import-position
+    MountSource,
 )
 from network_client import (  # noqa: E402  # pylint: disable=wrong-import-position
     BodyTooLarge,
@@ -338,16 +342,16 @@ class HostInfo:
     def json_keys(self) -> tuple[str, ...]:
         """kvm and free_bytes always; error fields only when set."""
         extras = (
-            "probe_error",
-            "preflight",
-            "export_error",
-            "diagnostic_error",
-            "cleanup_error",
+            ("probe_error", self.probe_error),
+            ("preflight", self.preflight),
+            ("export_error", self.export_error),
+            ("diagnostic_error", self.diagnostic_error),
+            ("cleanup_error", self.cleanup_error),
         )
         return (
             "kvm",
             "free_bytes",
-            *(name for name in extras if getattr(self, name) is not None),
+            *(name for name, value in extras if value is not None),
         )
 
 
@@ -511,6 +515,24 @@ class RunProgress:
 
 
 # stringly: edge
+def _named(obj: object):
+    """A record's own fields by declared name, nested records left as records.
+
+    ``vars`` is a shallow copy of the instance, so ``_json_default`` still
+    receives nested dataclasses and applies their own key selection. The
+    records have no slots, so every field is in the instance dict.
+    ProbeReport's JSON name for ``detail`` is ``reason``.
+    """
+    if not is_dataclass(obj) or isinstance(obj, type):
+        raise TypeError(f"not a record: {type(obj).__name__}")
+    renamed = isinstance(obj, ProbeReport)
+    return {
+        ("reason" if renamed and name == "detail" else name): value
+        for name, value in vars(obj).items()
+    }
+
+
+# stringly: edge
 def _json_default(obj: object) -> object:
     """``json.dumps`` hook turning the frozen records into JSON objects."""
     if isinstance(obj, Enum):
@@ -519,23 +541,18 @@ def _json_default(obj: object) -> object:
         return {"accelerated": obj.accelerated, "adapters": list(obj.adapters)}
     if not is_dataclass(obj) or isinstance(obj, type):
         raise TypeError(f"not JSON serializable: {type(obj).__name__}")
-    if isinstance(obj, (Emitting, HostInfo)):
-        keys = obj.json_keys()
-    else:
-        keys = tuple(item.name for item in fields(obj))
-    if isinstance(obj, ProbeReport):
-        return {
-            key: (obj.detail if key == "reason" else getattr(obj, key)) for key in keys
-        }
-    return {key: getattr(obj, key) for key in keys}
+    values = _named(obj)
+    keys = obj.json_keys() if isinstance(obj, (Emitting, HostInfo)) else tuple(values)
+    return {key: values[key] for key in keys}
 
 
 # stringly: edge
 def _summary_rows(record: Emitting | HostInfo) -> list[SummaryRow]:
     """The record's emitted keys as table rows."""
     rows: list[SummaryRow] = []
+    values = _named(record)
     for key in record.json_keys():
-        value = getattr(record, key)
+        value = values[key]
         if isinstance(value, Enum):
             value = value.value
         rows.append(SummaryRow(key=key, value=value))
@@ -810,29 +827,50 @@ def _make_gh_mutation_client(repository: str) -> AsyncGitHubMutationClient:
     )
 
 
-async def _live_cache_usage(repository: str | None) -> int | None:
+async def _live_cache_usage(
+    repository: str | None,
+    gh_read: Callable[[str], AsyncGitHubReadClient] = _make_gh_read_client,
+) -> int | None:
     """GitHub's live Actions-cache usage, or None when the API is unavailable."""
     if not repository:
         return None
     try:
-        client = _make_gh_read_client(repository)
+        client = gh_read(repository)
         return await client.get_cache_usage_bytes()
     except (OSError, ValueError, AsyncGitHubError):
         return None
 
 
-async def _delete_run_artifact_async(repository: str, run_id: str, name: str) -> int:
-    reader = _make_gh_read_client(repository)
-    mutator = _make_gh_mutation_client(repository)
+async def _delete_run_artifact_async(
+    repository: str,
+    run_id: str,
+    name: str,
+    *,
+    gh_read: Callable[[str], AsyncGitHubReadClient] = _make_gh_read_client,
+    gh_mutation: Callable[[str], AsyncGitHubMutationClient] = _make_gh_mutation_client,
+) -> int:
+    reader = gh_read(repository)
+    mutator = gh_mutation(repository)
     artifact_ids = await reader.list_run_artifact_ids(RunId(int(run_id)), name)
     for artifact_id in artifact_ids:
         await mutator.delete_artifact(artifact_id)
     return len(artifact_ids)
 
 
-def delete_run_artifact(repository: str, run_id: str, name: str) -> int:
+def delete_run_artifact(
+    repository: str,
+    run_id: str,
+    name: str,
+    *,
+    gh_read: Callable[[str], AsyncGitHubReadClient] = _make_gh_read_client,
+    gh_mutation: Callable[[str], AsyncGitHubMutationClient] = _make_gh_mutation_client,
+) -> int:
     """Delete this run's named artifact(s); return how many were removed."""
-    return asyncio.run(_delete_run_artifact_async(repository, run_id, name))
+    return asyncio.run(
+        _delete_run_artifact_async(
+            repository, run_id, name, gh_read=gh_read, gh_mutation=gh_mutation
+        )
+    )
 
 
 def _read_guest_result(path: Path) -> GuestResult | None:
@@ -939,7 +977,12 @@ async def _stage_payload(
     return archive
 
 
-async def _disk_measure(storage: Path, *, compress: bool = True) -> DiskMeasure:
+async def _disk_measure(
+    storage: Path,
+    *,
+    compress: bool = True,
+    make_archive: Callable[[], AsyncArchiveClient] = _make_archive_client,
+) -> DiskMeasure:
     images = [
         path
         for path in storage.rglob("*")
@@ -960,7 +1003,7 @@ async def _disk_measure(storage: Path, *, compress: bool = True) -> DiskMeasure:
         )
     # Measure a compressed stream, without creating a multi-GB cache artifact.
     try:
-        compressed = await _make_archive_client().measure_zstd_compressed_bytes(
+        compressed = await make_archive().measure_zstd_compressed_bytes(
             image, zstd_level=3
         )
     except AsyncArchiveError:
@@ -1100,7 +1143,12 @@ def _restore_timings(
     )
 
 
-async def _export_disk(storage: Path, destination: Path) -> DiskMeasure:
+async def _export_disk(
+    storage: Path,
+    destination: Path,
+    *,
+    make_archive: Callable[[], AsyncArchiveClient] = _make_archive_client,
+) -> DiskMeasure:
     """Write dockur's installed storage (minus setup media) as sparse tar.zst."""
     if not (storage / DOCKUR_INSTALLED_MARKER).exists():
         raise OSError(
@@ -1111,7 +1159,7 @@ async def _export_disk(storage: Path, destination: Path) -> DiskMeasure:
     # Docker created the storage files as root; read them with sudo, but
     # write the archive as the runner so normal cleanup can remove it.
     try:
-        await _make_archive_client().export_sparse_tar_zst(
+        await make_archive().export_sparse_tar_zst(
             storage,
             destination,
             excludes=("*.iso", "./tmp"),
@@ -1130,11 +1178,16 @@ async def _export_disk(storage: Path, destination: Path) -> DiskMeasure:
     )
 
 
-async def _extract_disk(archive: Path, storage: Path) -> float:
+async def _extract_disk(
+    archive: Path,
+    storage: Path,
+    *,
+    make_archive: Callable[[], AsyncArchiveClient] = _make_archive_client,
+) -> float:
     """Restore dockur storage from the exported tar.zst; return seconds."""
     began = time.monotonic()
     try:
-        await _make_archive_client().extract_sparse_tar_zst(
+        await make_archive().extract_sparse_tar_zst(
             archive,
             storage,
             deadline_secs=3600.0,
@@ -1172,10 +1225,8 @@ def _write_summary(report: ProbeReport, path: Path) -> None:
         for row in _summary_rows(record) if record is not None else ():
             shown = row.value if row.value is not None else "not measured"
             lines.append(f"| {prefix}{row.key} | {shown} |")
-    for capability in fields(report.capabilities):
-        lines.append(
-            f"| {capability.name} | {getattr(report.capabilities, capability.name)} |"
-        )
+    for name, value in _named(report.capabilities).items():
+        lines.append(f"| {name} | {value} |")
     lines.append("")
     lines.append(
         "This is one ephemeral evaluation boot, not a CI gate or a reusable activated image."
@@ -1189,23 +1240,27 @@ def _write_summary(report: ProbeReport, path: Path) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-async def _kvm_usable() -> bool:
-    device = Path("/dev/kvm")
+async def _kvm_usable(
+    *,
+    binary_host: Callable[[], AsyncBinaryHostClient] = _make_binary_host_client,
+    device: Path = Path("/dev/kvm"),
+    access: Callable[[Path, int], bool] = os.access,
+) -> bool:
     try:
         if not stat.S_ISCHR(device.stat().st_mode):
             return False
     except OSError:
         return False
-    if not os.access(device, os.R_OK | os.W_OK):
+    if not access(device, os.R_OK | os.W_OK):
         # The stock Ubuntu runner's KVM node may be root-only. The macOS
         # Recovery action enables the same device for its QEMU container.
         try:
-            await _make_binary_host_client().sudo_chmod_device(
+            await binary_host().sudo_chmod_device(
                 DeviceNodePath(str(device)), OctalMode("0666"), check=False
             )
         except AsyncBinaryHostError:
             pass
-    return os.access(device, os.R_OK | os.W_OK)
+    return access(device, os.R_OK | os.W_OK)
 
 
 def _host_created_at(path: Path, started: float) -> float | None:
@@ -1218,11 +1273,15 @@ def _host_created_at(path: Path, started: float) -> float | None:
 
 
 async def _prepare_scratch(
-    scratch: Path, *, privileged_root: Path = Path("/mnt")
+    scratch: Path,
+    *,
+    privileged_root: Path = Path("/mnt"),
+    make_dir: Callable[[Path], None] = lambda path: path.mkdir(parents=True),
+    binary_host: Callable[[], AsyncBinaryHostClient] = _make_binary_host_client,
 ) -> None:
     """Create the run-owned scratch directory on the runner's large /mnt disk."""
     try:
-        scratch.mkdir(parents=True)
+        make_dir(scratch)
     except PermissionError as exc:
         if scratch.parent != privileged_root:
             raise
@@ -1230,7 +1289,7 @@ async def _prepare_scratch(
         # its top level root-owned. Grant only this unique run directory to the
         # runner, so normal cleanup can remove every guest byte afterward.
         try:
-            await _make_binary_host_client().sudo_install_dir(
+            await binary_host().sudo_install_dir(
                 SafeAbsolutePath.from_path(scratch),
                 uid=os.getuid(),
                 gid=os.getgid(),
@@ -1245,18 +1304,23 @@ async def _prepare_scratch(
 
 
 async def _remove_scratch(
-    scratch: Path, run_id: str, *, privileged_root: Path = Path("/mnt")
+    scratch: Path,
+    run_id: str,
+    *,
+    privileged_root: Path = Path("/mnt"),
+    remove_tree: Callable[[Path], None] = shutil.rmtree,
+    binary_host: Callable[[], AsyncBinaryHostClient] = _make_binary_host_client,
 ) -> None:
     """Remove only this run's scratch, even if Docker made children root-owned."""
     try:
-        shutil.rmtree(scratch)
+        remove_tree(scratch)
     except PermissionError as exc:
         if scratch.parent != privileged_root or scratch.name != (
             f"soldr-windows-guest-{run_id}"
         ):
             raise
         try:
-            await _make_binary_host_client().sudo_rm_scratch_tree(
+            await binary_host().sudo_rm_scratch_tree(
                 SafeAbsolutePath.from_path(scratch), check=True
             )
         except AsyncBinaryHostError as sudo_exc:
@@ -1265,6 +1329,27 @@ async def _remove_scratch(
             raise OSError(
                 f"scratch still exists after privileged cleanup: {scratch}"
             ) from exc
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProbeDeps:
+    """Every outside effect the probe reaches. Defaults are the real ones."""
+
+    docker: Callable[[], AsyncDockerClient] = _make_docker_client
+    gh_read: Callable[[str], AsyncGitHubReadClient] = _make_gh_read_client
+    gh_mutation: Callable[[str], AsyncGitHubMutationClient] = _make_gh_mutation_client
+    sleep: Callable[[float], Awaitable[object]] = asyncio.sleep
+    wall_clock: Callable[[], float] = time.time
+    free_bytes: Callable[[Path], int] = lambda path: shutil.disk_usage(path).free
+    remove_tree: Callable[[Path], None] = shutil.rmtree
+    binary_host: Callable[[], AsyncBinaryHostClient] = _make_binary_host_client
+    kvm_usable: Callable[..., Awaitable[bool]] = _kvm_usable
+    prepare_scratch: Callable[..., Awaitable[None]] = _prepare_scratch
+    stage_payload: Callable[..., Awaitable[Path]] = _stage_payload
+    disk_measure: Callable[..., Awaitable[DiskMeasure]] = _disk_measure
+    export_disk: Callable[[Path, Path], Awaitable[DiskMeasure]] = _export_disk
+    extract_disk: Callable[[Path, Path], Awaitable[float]] = _extract_disk
+    host_created_at: Callable[[Path, float], float | None] = _host_created_at
 
 
 def _docker_run_request(
@@ -1291,9 +1376,11 @@ def _docker_run_request(
         stop_timeout_secs=120,
         env_vars=tuple(env_vars),
         bind_mounts=(
-            BindMount(source=str(storage), target=ContainerPath("/storage")),
-            BindMount(source=str(shared), target=ContainerPath("/shared")),
-            BindMount(source=str(oem), target=ContainerPath("/oem")),
+            BindMount(
+                source=MountSource(str(storage)), target=ContainerPath("/storage")
+            ),
+            BindMount(source=MountSource(str(shared)), target=ContainerPath("/shared")),
+            BindMount(source=MountSource(str(oem)), target=ContainerPath("/oem")),
         ),
     )
 
@@ -1309,12 +1396,13 @@ async def _guest_session(
     result_file: str,
     timeout_seconds: int,
     log_path: Path,
+    deps: ProbeDeps,
     poll_interval_secs: float = 10.0,
 ) -> GuestSession:
     """Boot dockur, record host times of guest markers, then stop it cleanly."""
-    docker = _make_docker_client()
+    docker = deps.docker()
     container = ContainerName(name)
-    started = time.time()
+    started = deps.wall_clock()
     await docker.run(
         _docker_run_request(name, guest_edition, storage, shared, oem),
         deadline_secs=120.0,
@@ -1327,9 +1415,9 @@ async def _guest_session(
     while time.monotonic() < deadline:
         for marker in markers:
             if seen[marker] is None and (shared / marker).is_file():
-                seen[marker] = _host_created_at(shared / marker, started)
+                seen[marker] = deps.host_created_at(shared / marker, started)
         if (shared / result_file).is_file():
-            result_seen = _host_created_at(shared / result_file, started)
+            result_seen = deps.host_created_at(shared / result_file, started)
             guest = _read_guest_result(shared / result_file)
             break
         state = await docker.inspect_raw(
@@ -1340,7 +1428,7 @@ async def _guest_session(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        await asyncio.sleep(min(poll_interval_secs, remaining))
+        await deps.sleep(min(poll_interval_secs, remaining))
     # SIGTERM makes dockur send ACPI shutdown and wait for Windows, so the
     # disk is consistent and dockur records windows.boot for a later restore.
     await docker.stop(
@@ -1408,11 +1496,11 @@ class ProbeArgs:
 
 
 async def _cold_body_async(
-    ctx: ProbeContext, progress: RunProgress, args: ProbeArgs
+    ctx: ProbeContext, progress: RunProgress, args: ProbeArgs, deps: ProbeDeps
 ) -> None:
     storage = ctx.storage
     storage.mkdir()
-    await _stage_payload(ctx.repo, ctx.artifact, ctx.shared, ctx.oem)
+    await deps.stage_payload(ctx.repo, ctx.artifact, ctx.shared, ctx.oem)
     progress.attempted_container = True
     session = await _guest_session(
         name=ctx.name,
@@ -1424,6 +1512,7 @@ async def _cold_body_async(
         result_file="guest-result.json",
         timeout_seconds=args.timeout_seconds,
         log_path=ctx.log_path,
+        deps=deps,
     )
     progress.guest = guest = session.guest
     shell_ready = session.marker("guest-shell-ready.txt")
@@ -1442,27 +1531,25 @@ async def _cold_body_async(
         replay_seconds=_between(session.result_seen, session.marker("tools-ready.txt")),
     )
     exported = None
-    export_dir = getattr(args, "export_dir", None)
+    export_dir = args.export_dir
     warm_ready = (
         guest is not None
         and bool(guest.capabilities.warm_task)
         and guest.capabilities.warm_task != NOT_MEASURED
     )
-    if (
-        _env.flag_value(str(getattr(args, "export_disk", "false")))
-        and export_dir
-        and warm_ready
-    ):
+    if _env.flag_value(args.export_disk) and export_dir and warm_ready:
         try:
-            await _prepare_scratch(Path(export_dir))
-            exported = await _export_disk(storage, Path(export_dir) / DISK_EXPORT_NAME)
+            await deps.prepare_scratch(Path(export_dir), binary_host=deps.binary_host)
+            exported = await deps.export_disk(
+                storage, Path(export_dir) / DISK_EXPORT_NAME
+            )
         except (OSError, subprocess.CalledProcessError) as exc:
             progress.host = replace(progress.host, export_error=str(exc)[:500])
     if exported is None:
-        progress.disk = await _disk_measure(storage)
+        progress.disk = await deps.disk_measure(storage)
     else:
         progress.disk = replace(
-            await _disk_measure(storage, compress=False),
+            await deps.disk_measure(storage, compress=False),
             emit=(
                 "image_bytes",
                 "allocated_bytes",
@@ -1476,7 +1563,7 @@ async def _cold_body_async(
 
 
 async def _restore_body_async(
-    ctx: ProbeContext, progress: RunProgress, args: ProbeArgs
+    ctx: ProbeContext, progress: RunProgress, args: ProbeArgs, deps: ProbeDeps
 ) -> None:
     storage = ctx.storage
     download = ctx.scratch / "download"
@@ -1484,7 +1571,7 @@ async def _restore_body_async(
     began = time.monotonic()
     if not ctx.repository:
         raise ValueError("restore mode requires a GitHub repository")
-    gh_reader = _make_gh_read_client(ctx.repository)
+    gh_reader = deps.gh_read(ctx.repository)
     await gh_reader.download_run_artifact(
         RunId(int(args.disk_run_id)), DISK_ARTIFACT, download
     )
@@ -1495,10 +1582,13 @@ async def _restore_body_async(
     progress.compressed_bytes = archive.stat().st_size
     storage.mkdir()
     progress.timings = replace(
-        progress.timings, restore_extract_seconds=await _extract_disk(archive, storage)
+        progress.timings,
+        restore_extract_seconds=await deps.extract_disk(archive, storage),
     )
     archive.unlink()
-    await _stage_payload(ctx.repo, ctx.artifact, ctx.shared, ctx.oem, fetch_tools=False)
+    await deps.stage_payload(
+        ctx.repo, ctx.artifact, ctx.shared, ctx.oem, fetch_tools=False
+    )
     progress.attempted_container = True
     session = await _guest_session(
         name=ctx.name,
@@ -1510,6 +1600,7 @@ async def _restore_body_async(
         result_file="warm-guest-result.json",
         timeout_seconds=args.timeout_seconds,
         log_path=ctx.log_path,
+        deps=deps,
     )
     progress.guest = session.guest
     restored = _restore_timings(
@@ -1526,8 +1617,8 @@ async def _restore_body_async(
     )
 
 
-async def _remove_container(name: str) -> str | None:
-    docker = _make_docker_client()
+async def _remove_container(name: str, deps: ProbeDeps) -> str | None:
+    docker = deps.docker()
     container = ContainerName(name)
     try:
         removal = await docker.remove(
@@ -1547,18 +1638,22 @@ async def _remove_container(name: str) -> str | None:
     return None
 
 
-async def run_probe_async(args: ProbeArgs) -> int:  # noqa: C901
-    mode = parse_probe_mode(getattr(args, "mode", "cold"))
-    repository = getattr(args, "repository", None) or _env.get(EnvKey.GITHUB_REPOSITORY)
+async def run_probe_async(args: ProbeArgs, deps: ProbeDeps) -> int:  # noqa: C901
+    mode = args.mode
+    repository = args.repository or _env.get(EnvKey.GITHUB_REPOSITORY)
     if mode is ProbeMode.DELETE_ARTIFACT:
         if not repository:
             raise ValueError("delete-artifact needs --repository or GITHUB_REPOSITORY")
         removed = await _delete_run_artifact_async(
-            repository, str(args.disk_run_id), DISK_ARTIFACT
+            repository,
+            str(args.disk_run_id),
+            DISK_ARTIFACT,
+            gh_read=deps.gh_read,
+            gh_mutation=deps.gh_mutation,
         )
         print(f"deleted {removed} {DISK_ARTIFACT} artifact(s)")
         return 0
-    guest_edition = getattr(args, "guest_edition", "server-core")
+    guest_edition = args.guest_edition
     if guest_edition not in GUEST_EDITIONS:
         raise ValueError(f"unsupported guest edition: {guest_edition}")
     repo, artifact, scratch = (
@@ -1606,13 +1701,15 @@ async def run_probe_async(args: ProbeArgs) -> int:  # noqa: C901
     )
     progress = RunProgress()
     try:
-        await _prepare_scratch(scratch)
-        progress.host = replace(progress.host, kvm=await _kvm_usable())
-        free_bytes = shutil.disk_usage(scratch).free
+        await deps.prepare_scratch(scratch, binary_host=deps.binary_host)
+        progress.host = replace(
+            progress.host, kvm=await deps.kvm_usable(binary_host=deps.binary_host)
+        )
+        free_bytes = deps.free_bytes(scratch)
         progress.host = replace(progress.host, free_bytes=free_bytes)
         if progress.host.kvm and free_bytes >= 32 * 1024**3:
             await (_restore_body_async if restore else _cold_body_async)(
-                ctx, progress, args
+                ctx, progress, args, deps
             )
         else:
             progress.host = replace(
@@ -1642,7 +1739,7 @@ async def run_probe_async(args: ProbeArgs) -> int:  # noqa: C901
         if progress.attempted_container:
             try:
                 if not ctx.log_path.is_file():
-                    docker = _make_docker_client()
+                    docker = deps.docker()
                     log = await docker.logs(
                         ContainerName(ctx.name),
                         timestamps=True,
@@ -1654,25 +1751,32 @@ async def run_probe_async(args: ProbeArgs) -> int:  # noqa: C901
                 progress.host = replace(progress.host, diagnostic_error=str(exc)[:500])
             # The random suffix makes this name exclusive to this run,
             # including when `docker run` created a container then failed.
-            if removal_error := await _remove_container(ctx.name):
+            if removal_error := await _remove_container(ctx.name, deps):
                 progress.host = replace(progress.host, cleanup_error=removal_error)
         # All multi-GB guest state is ephemeral and never enters the Actions cache.
         try:
             if scratch.exists():
-                await _remove_scratch(scratch, str(args.run_id))
+                await _remove_scratch(
+                    scratch,
+                    str(args.run_id),
+                    remove_tree=deps.remove_tree,
+                    binary_host=deps.binary_host,
+                )
         except (OSError, subprocess.CalledProcessError) as exc:
             progress.host = replace(progress.host, cleanup_error=str(exc)[:500])
     host = progress.host
     compressed = (
         progress.compressed_bytes if restore else progress.disk.compressed_bytes
     )
-    manifest_path = Path(
-        getattr(args, "budget_manifest", None) or repo / "ci" / "cache-ownership.json"
-    )
+    manifest_path = Path(args.budget_manifest or repo / "ci" / "cache-ownership.json")
     cache = cache_budget(
         compressed,
         _load_manifest(manifest_path),
-        await _live_cache_usage(repository) if compressed is not None else None,
+        (
+            await _live_cache_usage(repository, deps.gh_read)
+            if compressed is not None
+            else None
+        ),
     )
     if restore:
         report = make_restore_report(
@@ -1713,8 +1817,16 @@ async def run_probe_async(args: ProbeArgs) -> int:  # noqa: C901
     return 1 if host.cleanup_error else 0
 
 
-def run_probe(args: ProbeArgs) -> int:
-    return asyncio.run(run_probe_async(args))
+def run_probe(args: ProbeArgs, deps: ProbeDeps) -> int:
+    return asyncio.run(run_probe_async(args, deps))
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequiredArg:
+    """One argument a mode needs, with its parsed value (None when absent)."""
+
+    name: str
+    value: str | None
 
 
 def parse_cli() -> ProbeArgs:
@@ -1742,14 +1854,18 @@ def parse_cli() -> ProbeArgs:
     parser.add_argument("--repository", help="owner/repo (default GITHUB_REPOSITORY)")
     parser.add_argument("--budget-manifest", help="default ci/cache-ownership.json")
     args = parser.parse_args()
-    required: tuple[str, ...] = (
-        ("disk_run_id",)
-        if args.mode == "delete-artifact"
-        else ("repo", "artifact", "scratch", "output", "run_id")
-    )
-    if args.mode == "restore":
-        required += ("disk_run_id",)
-    missing = [name for name in required if getattr(args, name) in (None, "")]
+    needed = [RequiredArg(name="disk_run_id", value=args.disk_run_id)]
+    if args.mode != "delete-artifact":
+        needed = [
+            RequiredArg(name="repo", value=args.repo),
+            RequiredArg(name="artifact", value=args.artifact),
+            RequiredArg(name="scratch", value=args.scratch),
+            RequiredArg(name="output", value=args.output),
+            RequiredArg(name="run_id", value=args.run_id),
+        ]
+        if args.mode == "restore":
+            needed.append(RequiredArg(name="disk_run_id", value=args.disk_run_id))
+    missing = [arg.name for arg in needed if arg.value in (None, "")]
     if missing:
         parser.error(f"--mode {args.mode} requires: {', '.join(missing)}")
     return ProbeArgs(
@@ -1770,7 +1886,7 @@ def parse_cli() -> ProbeArgs:
 
 
 def main() -> int:
-    return run_probe(parse_cli())
+    return run_probe(parse_cli(), ProbeDeps())
 
 
 if __name__ == "__main__":

@@ -11,7 +11,6 @@ import urllib.error
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 from _script_loader import load_sibling_script, network_faults
 
@@ -134,14 +133,17 @@ class DownloadCataloguedAssetTests(unittest.TestCase):
         client = network_faults.canned_client(
             urllib.error.URLError(f"transport included {secret}")
         )
+        one_attempt = replace(script.TRANSFER, attempts=1)
         with (
             tempfile.TemporaryDirectory() as temp,
-            mock.patch.object(script, "TRANSFER", replace(script.TRANSFER, attempts=1)),
             contextlib.redirect_stderr(stderr),
             self.assertRaisesRegex(SystemExit, "all catalogue URLs failed") as raised,
         ):
             script.download_verified(
-                metadata.to_wire(), Path(temp) / metadata.filename, http=client
+                metadata.to_wire(),
+                Path(temp) / metadata.filename,
+                http=client,
+                transfer=one_attempt,
             )
 
         self.assertNotIn(secret, stderr.getvalue())

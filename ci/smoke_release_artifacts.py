@@ -65,9 +65,10 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 # Use regular-file capture without an installed Python dependency.
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -241,10 +242,20 @@ async def extract_archive(archive: Path, dest: Path) -> None:
         raise RuntimeError(f"failed to extract {archive}: {exc}") from exc
 
 
-def run(cmd: list[str | Path]) -> subprocess.CompletedProcess[str]:
+class RunCaptured(Protocol):
+    """`soldr._process.run_captured` as `run` calls it."""
+
+    def __call__(
+        self, argv: list[str], /, *, check: bool, capture_output: bool, text: bool
+    ) -> subprocess.CompletedProcess[str]: ...
+
+
+def run(
+    cmd: list[str | Path], *, capture: RunCaptured = run_captured
+) -> subprocess.CompletedProcess[str]:
     argv = [str(part) for part in cmd]
     print(f"+ {' '.join(argv)}", flush=True)
-    return run_captured(argv, check=True, capture_output=True, text=True)
+    return capture(argv, check=True, capture_output=True, text=True)
 
 
 def _probe_client() -> AsyncReleaseProbeClient:
@@ -256,7 +267,18 @@ async def authenticode_status(binary: Path) -> str:
     return (await _probe_client().authenticode_status(binary)).raw_label
 
 
-async def check_authenticode(extract: Path, wheel: Path) -> None:
+class AuthenticodeStatus(Protocol):
+    """`authenticode_status`: Windows' verdict label for one PE file."""
+
+    async def __call__(self, binary: Path, /) -> str: ...
+
+
+async def check_authenticode(
+    extract: Path,
+    wheel: Path,
+    *,
+    status_of: AuthenticodeStatus = authenticode_status,
+) -> None:
     """Fail unless every shipped Windows PE carries a Valid signature.
 
     The release build signs through Azure Artifact Signing on Linux, where
@@ -273,7 +295,7 @@ async def check_authenticode(extract: Path, wheel: Path) -> None:
                     binaries.append(local)
         unsigned: list[str] = []
         for path in binaries:
-            status = await authenticode_status(path)
+            status = await status_of(path)
             if status != "Valid":
                 unsigned.append(f"{path.name}: {status}")
     if unsigned:
@@ -402,15 +424,29 @@ def download_verified(
     destination.write_bytes(content)
 
 
-def stage_macos_wheel_runtime(wheel: Path, share_dir: Path) -> str:
+class DownloadVerified(Protocol):
+    """`download_verified`: fetch one input and reject any digest drift."""
+
+    def __call__(
+        self, url: str, destination: Path, expected_sha256: str, /
+    ) -> None: ...
+
+
+def stage_macos_wheel_runtime(
+    wheel: Path,
+    share_dir: Path,
+    *,
+    download: DownloadVerified = download_verified,
+    expected_sha256: str = MACOS_X64_PYTHON_SHA256,
+) -> str:
     """Stage pinned CPython and the exact uploaded wheel for guest execution."""
     if not re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl", wheel.name):
         sys.exit(f"ERROR: unsafe wheel basename for Recovery guest: {wheel.name!r}")
     share_dir.mkdir(parents=True, exist_ok=True)
-    download_verified(
+    download(
         MACOS_X64_PYTHON_URL,
         share_dir / MACOS_X64_PYTHON_ARCHIVE,
-        MACOS_X64_PYTHON_SHA256,
+        expected_sha256,
     )
     shutil.copy2(wheel, share_dir / wheel.name)
     return wheel.name
@@ -764,7 +800,44 @@ def parse_cli(parser: argparse.ArgumentParser, argv: list[str] | None) -> CliArg
     )
 
 
-async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
+class ExtractArchive(Protocol):
+    async def __call__(self, archive: Path, dest: Path, /) -> None: ...
+
+
+class CheckVersionOutput(Protocol):
+    async def __call__(self, binary: Path, expected: str, label: str, /) -> None: ...
+
+
+class RunCommand(Protocol):
+    """`run`: execute one extracted binary and return its captured result."""
+
+    def __call__(
+        self, cmd: list[str | Path], /
+    ) -> subprocess.CompletedProcess[str]: ...
+
+
+class CheckAuthenticodeArtifacts(Protocol):
+    async def __call__(self, extract: Path, wheel: Path, /) -> None: ...
+
+
+@dataclass(frozen=True)
+class SmokeDeps:
+    """Every call `_main_async` makes to another function of this module.
+
+    A test passes fakes here instead of patching module attributes.
+    """
+
+    extract_archive: ExtractArchive = extract_archive
+    check_authenticode: CheckAuthenticodeArtifacts = check_authenticode
+    check_version_output: CheckVersionOutput = check_version_output
+    run: RunCommand = run
+    is_windows: Callable[[], bool] = _is_windows_platform
+
+
+async def _main_async(  # noqa: C901
+    argv: list[str] | None = None, deps: SmokeDeps | None = None
+) -> int:
+    active = SmokeDeps() if deps is None else deps
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, help="rust target triple")
     parser.add_argument(
@@ -870,7 +943,7 @@ async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
     if not archive.is_file():
         sys.exit(f"missing archive: {archive}")
     extract = Path("extracted")
-    await extract_archive(archive, extract)
+    await active.extract_archive(archive, extract)
 
     for member in required_members(target):
         if not (extract / member).is_file():
@@ -881,11 +954,11 @@ async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
         if not pdbs:
             sys.exit(f"missing soldr PDB sidecar in {archive}")
         print(f"PDB sidecar present: {pdbs}")
-        if _is_windows_platform():
+        if active.is_windows():
             if args.allow_unsigned:
                 print("Authenticode verification skipped (--allow-unsigned)")
             else:
-                await check_authenticode(extract, wheels[0])
+                await active.check_authenticode(extract, wheels[0])
 
     soldr_bin = extract / f"soldr{suffix}"
     size = soldr_bin.stat().st_size
@@ -924,10 +997,10 @@ async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
             print(f"appended 'script' output to {args.github_output}")
         return 0
 
-    await check_version_output(soldr_bin, expected, f"{target} archive")
-    run([extract / f"soldr-daemon{suffix}", "--help"])
-    run([extract / f"crgx{suffix}", "--version"])
-    run([extract / f"cargo-chef{suffix}", "--version"])
+    await active.check_version_output(soldr_bin, expected, f"{target} archive")
+    active.run([extract / f"soldr-daemon{suffix}", "--help"])
+    active.run([extract / f"crgx{suffix}", "--version"])
+    active.run([extract / f"cargo-chef{suffix}", "--version"])
     if args.require_daemon_cache_smoke:
         from _tools import (
             AsyncSoldrClient,
@@ -956,8 +1029,8 @@ async def _main_async(argv: list[str] | None = None) -> int:  # noqa: C901
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    return asyncio.run(_main_async(argv))
+def main(argv: list[str] | None = None, *, deps: SmokeDeps | None = None) -> int:
+    return asyncio.run(_main_async(argv, deps))
 
 
 if __name__ == "__main__":

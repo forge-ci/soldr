@@ -21,6 +21,7 @@ import email.message
 import hashlib
 import io
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -241,27 +242,26 @@ def test_manifest_budget_is_self_consistent() -> None:
 
 
 def test_live_mode_skips_when_gh_is_unavailable(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     def boom(_args: list[str]) -> str:
         raise FileNotFoundError("gh")
 
-    monkeypatch.setattr(guard, "run_gh", AsyncMock(side_effect=boom))
-
-    code = guard.main(["--manifest", str(MANIFEST)])
+    code = guard.main(["--manifest", str(MANIFEST)], gh=AsyncMock(side_effect=boom))
     assert code == 0
     assert "skipped" in capsys.readouterr().out
 
 
 def test_required_live_mode_fails_when_gh_is_unavailable(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     def boom(_args: list[str]) -> str:
         raise FileNotFoundError("gh")
 
-    monkeypatch.setattr(guard, "run_gh", AsyncMock(side_effect=boom))
-
-    code = guard.main(["--manifest", str(MANIFEST), "--require-live"])
+    code = guard.main(
+        ["--manifest", str(MANIFEST), "--require-live"],
+        gh=AsyncMock(side_effect=boom),
+    )
     assert code == 1
     assert "required live cache listing unavailable" in capsys.readouterr().out
 
@@ -278,20 +278,18 @@ def test_numeric_cache_ids_from_gh_survive_normalization() -> None:
     assert ids == ["7258560456", "42", None]
 
 
-def test_apply_prune_deletes_every_candidate_by_id(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_apply_prune_deletes_every_candidate_by_id() -> None:
     calls: list[list[str]] = []
 
     def record(args: list[str]) -> str:
         calls.append(args)
         return ""
 
-    monkeypatch.setattr(guard, "run_gh", AsyncMock(side_effect=record))
     candidates = guard.normalize_entries(
         [{**entry("v0-rust-x", 1, ref="refs/pull/1/merge"), "id": 7258560456}]
     )
-    assert asyncio.run(guard.apply_prune(candidates, "zackees/soldr")) == []
+    fake_gh = AsyncMock(side_effect=record)
+    assert asyncio.run(guard.apply_prune(candidates, "zackees/soldr", gh=fake_gh)) == []
     assert calls == [["cache", "delete", "7258560456", "--repo", "zackees/soldr"]]
 
 
@@ -557,7 +555,7 @@ def test_cook_rollback_uses_main_lock_not_creation_time() -> None:
     assert guard.prune_candidates(entries) == []
 
 
-def test_main_lock_hash_uses_remote_raw_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_lock_hash_uses_remote_raw_bytes() -> None:
     lock_bytes = b"# exact source bytes\nversion = 4\n"
     response = json.dumps(
         {"encoding": "base64", "content": base64.b64encode(lock_bytes).decode()}
@@ -568,9 +566,12 @@ def test_main_lock_hash_uses_remote_raw_bytes(monkeypatch: pytest.MonkeyPatch) -
         calls.append(args)
         return response
 
-    monkeypatch.setattr(guard, "run_gh", AsyncMock(side_effect=fake_gh))
     assert (
-        asyncio.run(guard.fetch_main_lock_hash("zackees/soldr"))
+        asyncio.run(
+            guard.fetch_main_lock_hash(
+                "zackees/soldr", gh=AsyncMock(side_effect=fake_gh)
+            )
+        )
         == hashlib.sha256(lock_bytes).hexdigest()[:16]
     )
     assert calls == [["api", "repos/zackees/soldr/contents/Cargo.lock?ref=main"]]
@@ -1202,12 +1203,12 @@ def test_a_failed_pr_state_lookup_keeps_the_entries(capsys) -> None:
     assert "PR #9: state unknown; kept 1" in capsys.readouterr().out
 
 
-def test_fetch_pr_state_logs_and_returns_none_on_failure(monkeypatch, capsys) -> None:
+def test_fetch_pr_state_logs_and_returns_none_on_failure(capsys) -> None:
     def boom(_args: list[str]) -> str:
         raise guard.subprocess.CalledProcessError(1, ["gh"], "HTTP 502")
 
-    monkeypatch.setattr(guard, "run_gh", AsyncMock(side_effect=boom))
-    assert asyncio.run(guard.fetch_pr_state("zackees/soldr", 5)) is None
+    fake_gh = AsyncMock(side_effect=boom)
+    assert asyncio.run(guard.fetch_pr_state("zackees/soldr", 5, gh=fake_gh)) is None
     assert "state lookup failed" in capsys.readouterr().out
 
 
@@ -1253,7 +1254,7 @@ def test_an_entry_with_no_creation_time_is_never_swept() -> None:
     assert delete == [] and len(deferred) == 1
 
 
-def test_delete_ref_removes_only_that_closed_prs_entries(monkeypatch, capsys) -> None:
+def test_delete_ref_removes_only_that_closed_prs_entries(capsys) -> None:
     listing = [
         {**aged("keep-a", 1, ref="refs/pull/7/merge"), "id": 1},
         {**aged("keep-b", 1, ref="refs/pull/70/merge"), "id": 2},
@@ -1267,8 +1268,8 @@ def test_delete_ref_removes_only_that_closed_prs_entries(monkeypatch, capsys) ->
         calls.append(args)
         return json.dumps(listing) if args[:2] == ["cache", "list"] else ""
 
-    monkeypatch.setattr(guard, "run_gh", AsyncMock(side_effect=fake_gh))
-    assert guard.main(["--delete-ref", "refs/pull/7/merge"]) == 0
+    fake_run = AsyncMock(side_effect=fake_gh)
+    assert guard.main(["--delete-ref", "refs/pull/7/merge"], gh=fake_run) == 0
     deletes = [c for c in calls if c[:2] == ["cache", "delete"]]
     assert deletes == [
         ["cache", "delete", "1", "--repo", "zackees/soldr"],
@@ -1276,7 +1277,7 @@ def test_delete_ref_removes_only_that_closed_prs_entries(monkeypatch, capsys) ->
     ]
 
 
-def test_delete_ref_refusal_is_logged_and_exits_zero(monkeypatch, capsys) -> None:
+def test_delete_ref_refusal_is_logged_and_exits_zero(capsys) -> None:
     listing = [{**aged("keep-a", 1, ref="refs/pull/7/merge"), "id": 1}]
 
     def fake_gh(args: list[str]) -> str:
@@ -1284,8 +1285,8 @@ def test_delete_ref_refusal_is_logged_and_exits_zero(monkeypatch, capsys) -> Non
             return json.dumps(listing)
         raise guard.subprocess.CalledProcessError(1, ["gh"], "HTTP 403")
 
-    monkeypatch.setattr(guard, "run_gh", AsyncMock(side_effect=fake_gh))
-    assert guard.main(["--delete-ref", "refs/pull/7/merge"]) == 0
+    fake_run = AsyncMock(side_effect=fake_gh)
+    assert guard.main(["--delete-ref", "refs/pull/7/merge"], gh=fake_run) == 0
     assert "next janitor sweep" in capsys.readouterr().out
 
 
@@ -1766,12 +1767,11 @@ def test_run_gh_uses_in_process_rest_api_when_token_set(
             json.dumps({"active_caches_size_in_bytes": 123}).encode("utf-8")
         )
 
-    def forbid_subprocess(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("subprocess gh should not be spawned when GH_TOKEN is set")
+    async def forbid_subprocess(args: Sequence[str]) -> str:
+        raise AssertionError(f"subprocess gh should not be spawned: {args!r}")
 
     client = HttpClient(transport=cast(Any, fake_open))
-    gh = partial(guard.run_gh, http=client)
-    monkeypatch.setattr(guard, "_run_typed_cache_gh_args_async", forbid_subprocess)
+    gh = partial(guard.run_gh, http=client, spawn=forbid_subprocess)
 
     listed = json.loads(
         asyncio.run(
@@ -1859,9 +1859,7 @@ def test_github_api_request_does_not_retry_http_404() -> None:
     assert len(sent) == 1
 
 
-def test_apply_prune_treats_http_404_as_idempotent_success(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_apply_prune_treats_http_404_as_idempotent_success() -> None:
     """soldr#5666: concurrent cache eviction returning HTTP 404 is not a prune failure."""
     import subprocess
 
@@ -1885,7 +1883,10 @@ def test_apply_prune_treats_http_404_as_idempotent_success(
             )
         raise canned_failure(Reply(http_status=500))
 
-    monkeypatch.setattr(guard, "run_gh", AsyncMock(side_effect=fake_run_gh))
-    failures = asyncio.run(guard.apply_prune(candidates, "forge-ci/soldr"))
+    failures = asyncio.run(
+        guard.apply_prune(
+            candidates, "forge-ci/soldr", gh=AsyncMock(side_effect=fake_run_gh)
+        )
+    )
     assert len(failures) == 1
     assert "v0-rust-c (103)" in failures[0]

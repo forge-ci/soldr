@@ -50,7 +50,6 @@ beside its target and cache trees for postmortem diagnosis.
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import os
 import shutil
@@ -189,16 +188,17 @@ class CaseResult:
 
 # stringly: edge
 def _json_default(value: object) -> object:
-    """``json.dumps`` hook: records serialize as the dicts the report always had."""
+    """``json.dumps`` hook: records serialize as the dicts the report always had.
+
+    Every dataclass record is a shallow copy of its own fields, so a new record
+    type needs no entry here. Nested values go back through this hook.
+    """
     if isinstance(value, Enum):
         return value.value
     if isinstance(value, MemoryEvents):
         return {event.name: event.count for event in value.entries}
     if is_dataclass(value) and not isinstance(value, type):
-        return {
-            field.name: getattr(value, field.name)
-            for field in dataclasses.fields(value)
-        }
+        return dict(vars(value))
     raise TypeError(f"not JSON serializable: {type(value).__name__}")
 
 

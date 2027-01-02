@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import importlib.util
 import json
 import subprocess
@@ -248,28 +249,26 @@ def test_merge_group_uses_base_head_range_and_falls_back_to_head_parent(
         async_transport_from_completed_process_runner,
     )
 
-    monkeypatch.setattr(
-        MODULE,
-        "_git_client",
-        lambda: AsyncGitClient(
-            Path.cwd(),
-            AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT),
-            transport=async_transport_from_completed_process_runner(fake_run),
-        ),
+    git = AsyncGitClient(
+        Path.cwd(),
+        AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT),
+        transport=async_transport_from_completed_process_runner(fake_run),
     )
 
     payload_with_base = json.dumps(
         {"merge_group": {"base_sha": BASE_SHA, "head_sha": HEAD_SHA}}
     )
     paths = asyncio.run(
-        MODULE.changed_paths_for_event("merge_group", payload_with_base)
+        MODULE.changed_paths_for_event("merge_group", payload_with_base, git=git)
     )
     assert paths == [".claude/skills/foo/SKILL.md", "tests/test_foo.py"]
     assert calls[-1][-2:] == [f"{BASE_SHA}...{HEAD_SHA}", "--"]
 
     # Without base_sha, fall back to HEAD^1 HEAD.
     payload_no_base = json.dumps({"merge_group": {"head_sha": HEAD_SHA}})
-    paths = asyncio.run(MODULE.changed_paths_for_event("merge_group", payload_no_base))
+    paths = asyncio.run(
+        MODULE.changed_paths_for_event("merge_group", payload_no_base, git=git)
+    )
     assert paths == [".claude/skills/foo/SKILL.md", "tests/test_foo.py"]
     assert calls[-1][-3:] == ["HEAD^1", "HEAD", "--"]
 
@@ -287,18 +286,14 @@ def test_git_diff_failure_fails_closed_to_none_and_rust_changed_true(
         async_transport_from_completed_process_runner,
     )
 
-    monkeypatch.setattr(
-        MODULE,
-        "_git_client",
-        lambda: AsyncGitClient(
-            Path.cwd(),
-            AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT),
-            transport=async_transport_from_completed_process_runner(fail_run),
-        ),
+    git = AsyncGitClient(
+        Path.cwd(),
+        AsyncGitOptions(locks=OptionalLocks.GIT_DEFAULT),
+        transport=async_transport_from_completed_process_runner(fail_run),
     )
 
     payload = json.dumps({"merge_group": {"base_sha": BASE_SHA, "head_sha": HEAD_SHA}})
-    paths = asyncio.run(MODULE.changed_paths_for_event("merge_group", payload))
+    paths = asyncio.run(MODULE.changed_paths_for_event("merge_group", payload, git=git))
     assert paths is None
     outputs = MODULE.select("merge_group", paths)
     assert outputs.docs_only is False
@@ -318,21 +313,20 @@ def test_cli_writes_docs_only_and_rust_changed_outputs(
     async def _fake_changed(*_args: object) -> list[str]:
         return [".claude/hooks/tool_guard.py", "tests/test_foo.py"]
 
-    monkeypatch.setattr(MODULE, "changed_paths_for_event", _fake_changed)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "ci_path_policy.py",
-            "--event-name",
-            "merge_group",
-            "--event-path",
-            str(event_file),
-            "--github-output",
-            str(output_file),
-        ],
+    assert (
+        MODULE.main(
+            [
+                "--event-name",
+                "merge_group",
+                "--event-path",
+                str(event_file),
+                "--github-output",
+                str(output_file),
+            ],
+            changed=_fake_changed,
+        )
+        == 0
     )
-    assert MODULE.main() == 0
     assert output_file.read_text(encoding="utf-8").splitlines() == [
         "docs_only=false",
         "rust_changed=false",
@@ -448,9 +442,8 @@ def test_target_scope_defaults_frozen_and_helpers() -> None:
         "cross_shared": False,
         "selector_domains": [],
     }
-    attr = "macos"
-    with pytest.raises(AttributeError):
-        setattr(default, attr, True)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        default.macos = True
 
 
 @pytest.mark.parametrize(

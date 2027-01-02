@@ -55,6 +55,7 @@ import json
 import pathlib
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -506,7 +507,11 @@ def parse_cli(argv: list[str] | None = None) -> CliArgs:
     return CliArgs(repo_root=raw.repo_root, origin=raw.origin)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    fetch_catalogue: Callable[[str | None], LoadedCatalogue] = load_catalogue,
+) -> int:
     args = parse_cli(argv)
 
     repo_root: pathlib.Path = args.repo_root
@@ -532,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        catalogue = load_catalogue(args.origin)
+        catalogue = fetch_catalogue(args.origin)
     except CatalogueUnavailable as exc:
         # Not a failure: see the network policy in this module's docstring.
         print(f"check_dylint_driver_assets: skipped, cannot resolve catalogue ({exc})")
