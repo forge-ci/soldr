@@ -187,6 +187,9 @@ impl BrokerState {
                 );
             }
             prune_dead_or_zombie_route(&self.registry, &hello.service_name);
+            if let Some(handler) = self.live_verified_backend(&hello) {
+                return handler.handle_frame(frame, peer);
+            }
         }
         let router = HelloRouter::with_lifecycle_monitor(&self.loader, &self.registry)
             .with_spawn_coordinator(&self.spawn_coordinator)
@@ -336,6 +339,7 @@ impl Drop for OpenConnection {
     }
 }
 
+mod live_backend;
 mod start;
 pub(crate) use start::serve;
 
