@@ -11,6 +11,7 @@ use super::model::{
     CI_STAGE_REPORT_SCHEMA_VERSION,
 };
 use crate::core::{CodegenBackend, EnvKey, SoldrError, SoldrPaths, TargetSpec, TargetTriple};
+use crate::fetch::forge_index::PinSet;
 use crate::platform::sync::Mutex;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -128,20 +129,6 @@ impl ReceiptCollector {
     }
 }
 
-#[derive(Deserialize)]
-struct ForgePinRow {
-    host: String,
-    commit: String,
-    plugin: String,
-}
-
-fn lookup_forge_pin_sha256(host: &str, commit: &str) -> Option<String> {
-    let rows: Vec<ForgePinRow> = serde_json::from_str(crate::fetch::forge::PINS).ok()?;
-    rows.into_iter()
-        .find(|row| row.host == host && row.commit == commit)
-        .map(|row| row.plugin.to_ascii_lowercase())
-}
-
 /// Pure codegen receipt resolver mirroring `crate::codegen::configure` without
 /// performing network downloads.
 pub(super) fn resolve_codegen_receipt(
@@ -150,6 +137,7 @@ pub(super) fn resolve_codegen_receipt(
     target: &str,
     rustc_commit: Option<&str>,
     cache_enabled: bool,
+    pins: &PinSet,
 ) -> CodegenBackendReceipt {
     let llvm = |detail: String| CodegenBackendReceipt {
         backend: ResolvedCodegenBackend::Llvm,
@@ -183,7 +171,10 @@ pub(super) fn resolve_codegen_receipt(
     let Some(commit) = rustc_commit else {
         return llvm(format!("unknown rustc commit on {host}"));
     };
-    let Some(digest) = lookup_forge_pin_sha256(host, commit) else {
+    let Some(digest) = pins
+        .find(host, commit)
+        .map(|pin| pin.plugin.to_ascii_lowercase())
+    else {
         return llvm(format!(
             "no catalogued Forge plugin for rustc {commit} on {host}"
         ));
@@ -214,7 +205,20 @@ async fn probe_codegen_receipt(plan: &CiTestPlan, cache_enabled: bool) -> Codege
         .await
         .ok()
         .and_then(|info| info.commit_hash);
-    resolve_codegen_receipt(mode, host, target, rustc_commit.as_deref(), cache_enabled)
+    // A refused lock fails the build itself; the receipt only reports what
+    // that build would use, so it falls back to the built-in pins here.
+    let pins = std::env::current_dir()
+        .ok()
+        .and_then(|dir| crate::codegen::pin_set(&dir).ok())
+        .unwrap_or_else(PinSet::builtin);
+    resolve_codegen_receipt(
+        mode,
+        host,
+        target,
+        rustc_commit.as_deref(),
+        cache_enabled,
+        &pins,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]

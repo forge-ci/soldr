@@ -8,7 +8,9 @@
 //! records the backend in each code-generating unit's dep-info as an
 //! `env-dep` on `SOLDR_CODEGEN_IDENTITY`, which Cargo fingerprints for that
 //! unit alone.
-use crate::core::{CodegenBackend, CommandEnvExt, EnvKey, SoldrError, SoldrPaths, TargetTriple};
+use crate::core::{
+    CodegenBackend, CommandEnvExt, EnvKey, NormalizedPath, SoldrError, SoldrPaths, TargetTriple,
+};
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
@@ -165,7 +167,8 @@ pub(crate) async fn configure(
         return fallback(backend, "incompatible compiler host").map(drop);
     }
     let commit = info.commit_hash.as_deref().unwrap_or("unknown");
-    let Some(plugin) = crate::fetch::forge::resolve(paths, &host, commit).await? else {
+    let pins = pin_set(project_dir(command, args).as_path())?;
+    let Some(plugin) = crate::fetch::forge::resolve(paths, &pins, &host, commit).await? else {
         return fallback(
             backend,
             &format!("no installed or catalogued Forge plugin for rustc {commit} on {host}"),
@@ -192,6 +195,41 @@ pub(crate) async fn configure(
     );
     eprintln!("soldr: info: codegen backend=forge ({mode}, {host}, rustc {commit}, plugin sha256={digest})");
     Ok(())
+}
+
+/// Where lock-file discovery starts: the manifest's directory, else the
+/// directory Cargo runs in.
+fn project_dir(command: &Command, args: &[String]) -> NormalizedPath {
+    let cwd = command
+        .get_current_dir()
+        .map(NormalizedPath::new)
+        .or_else(|| NormalizedPath::current_dir().ok())
+        .unwrap_or_else(|| NormalizedPath::new("."));
+    match manifest_path(args).map(|manifest| cwd.join(manifest)) {
+        Some(manifest) => manifest
+            .as_path()
+            .parent()
+            .map_or_else(|| cwd.clone(), NormalizedPath::new),
+        None => cwd,
+    }
+}
+
+fn manifest_path(args: &[String]) -> Option<&str> {
+    let mut args = args.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        if arg == "--manifest-path" {
+            return args.next().map(String::as_str);
+        }
+        if let Some(value) = arg.strip_prefix("--manifest-path=") {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// The pins in force for a project.
+pub(crate) fn pin_set(dir: &Path) -> Result<crate::fetch::forge_index::PinSet, SoldrError> {
+    crate::fetch::forge_index::PinSet::discover(dir, EnvKey::SoldrForgeIndex.get_os().as_deref())
 }
 
 fn codegen_unit(args: &[String]) -> bool {

@@ -757,7 +757,7 @@ struct FingerprintInputs<'a> {
     rustflags: String,
     encoded_flags: String,
     codegen_backend: crate::core::CodegenBackend,
-    plugin_pins: &'static str,
+    plugin_pins: String,
     rustc_identity: String,
     /// Digest of every `.cargo/config.toml` (+ legacy `.cargo/config`)
     /// cargo would discover walking from the manifest dir up to the
@@ -807,7 +807,7 @@ pub(crate) fn compute_fingerprint(parsed: &ParsedRunArgs) -> Result<Blake3Digest
             .ok()
             .and_then(|v| crate::core::CodegenBackend::parse(&v))
             .unwrap_or_default(),
-        plugin_pins: crate::fetch::forge::PINS,
+        plugin_pins: crate::codegen::pin_set(&manifest_dir)?.text().to_owned(),
         rustc_identity,
         cargo_config_digest,
     };

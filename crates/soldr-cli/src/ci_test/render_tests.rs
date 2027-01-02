@@ -204,7 +204,14 @@ fn ci_stage_report_serialization_matches_contract_and_roundtrips() {
 fn resolve_codegen_receipt_handles_forge_pin_and_llvm_fallbacks() {
     let host = "x86_64-unknown-linux-gnu";
     let commit = "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf";
-    let forge = resolve_codegen_receipt(CodegenBackend::Auto, host, host, Some(commit), true);
+    let forge = resolve_codegen_receipt(
+        CodegenBackend::Auto,
+        host,
+        host,
+        Some(commit),
+        true,
+        &crate::fetch::forge_index::PinSet::builtin(),
+    );
     assert_eq!(forge.backend, ResolvedCodegenBackend::Forge);
     assert_eq!(
         forge.plugin_sha256.as_deref(),
@@ -212,8 +219,14 @@ fn resolve_codegen_receipt_handles_forge_pin_and_llvm_fallbacks() {
     );
     assert_eq!(forge.fallback_detail, None);
 
-    let explicit_llvm =
-        resolve_codegen_receipt(CodegenBackend::Llvm, host, host, Some(commit), true);
+    let explicit_llvm = resolve_codegen_receipt(
+        CodegenBackend::Llvm,
+        host,
+        host,
+        Some(commit),
+        true,
+        &crate::fetch::forge_index::PinSet::builtin(),
+    );
     assert_eq!(explicit_llvm.backend, ResolvedCodegenBackend::Llvm);
     assert_eq!(explicit_llvm.plugin_sha256, None);
     assert_eq!(
@@ -227,6 +240,7 @@ fn resolve_codegen_receipt_handles_forge_pin_and_llvm_fallbacks() {
         "aarch64-unknown-linux-gnu",
         Some(commit),
         true,
+        &crate::fetch::forge_index::PinSet::builtin(),
     );
     assert_eq!(cross.backend, ResolvedCodegenBackend::Llvm);
     assert!(cross

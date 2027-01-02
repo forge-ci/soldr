@@ -66,6 +66,7 @@ pub mod forge;
 /// On-demand builds via `forge-ci/forge` when the toolchain catalogue lookup
 /// misses. See module doc for the env-var contract and failure surface.
 pub mod forge_dispatch;
+pub mod forge_index;
 pub mod github;
 pub mod host_contract;
 pub mod llvm;

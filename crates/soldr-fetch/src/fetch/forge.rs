@@ -1,10 +1,9 @@
 //! Exact compiler ABI and content pins from soldr-toolchain#243.
+use super::forge_index::{Pin, PinSet};
 use super::{archive, manifest_lookup, toolchain_lower, trust::sha256_of};
 use crate::core::{SoldrError, SoldrPaths, TargetTriple};
 use std::path::PathBuf;
 
-/// Part of the run-trampoline fingerprint even before the first download.
-pub const PINS: &str = include_str!("forge-pins.json");
 const TOOL: &str = "rustc-codegen-forge";
 
 /// The plugin's file name inside a bundle, as the host's dynamic loader
@@ -20,24 +19,6 @@ fn lib(host: &str) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-#[derive(serde::Deserialize)]
-struct Pin {
-    /// Upstream Forge release the catalogue bundle was produced from.
-    /// Kept in the pin row so the asset name can never disagree with the
-    /// digests beside it (soldr#5147).
-    version: String,
-    host: String,
-    commit: String,
-    archive: String,
-    plugin: String,
-}
-
-fn pin(host: &str, commit: &str) -> Option<Pin> {
-    let pins: Vec<Pin> = serde_json::from_str(PINS).expect("Forge pins");
-    pins.into_iter()
-        .find(|p| p.host == host && p.commit == commit)
 }
 
 /// The soldr-toolchain catalogue name of a pin's bundle and its cache identity.
@@ -117,13 +98,14 @@ fn verify(path: PathBuf, digest: &str) -> Result<Plugin, SoldrError> {
 /// A corrupt installation is an error even in auto mode.
 pub async fn resolve(
     paths: &SoldrPaths,
+    pins: &PinSet,
     host: &str,
     commit: &str,
 ) -> Result<Option<Plugin>, SoldrError> {
-    let (Some(pin), Some(lib)) = (pin(host, commit), lib(host)) else {
+    let (Some(pin), Some(lib)) = (pins.find(host, commit), lib(host)) else {
         return Ok(None);
     };
-    let (version, name) = asset_name(&pin);
+    let (version, name) = asset_name(pin);
     let key = &pin.plugin;
     let dir = paths.bin.join(format!("{TOOL}-{key}"));
     for root in toolchain_lower::bin_candidates(paths, &dir)
@@ -141,7 +123,17 @@ pub async fn resolve(
     // Offline and restricted catalogues can omit a supported plugin.
     // Only absence permits auto fallback. Never ignore a conflicting pin.
     if rows.is_empty() {
-        return Ok(None);
+        // A committed lock names this exact plugin; another backend would be
+        // a silent change.
+        return match pins.lock() {
+            Some(lock) => Err(SoldrError::Catalogue {
+                message: format!(
+                    "{} pins {name}, which is not in the catalogue",
+                    lock.display()
+                ),
+            }),
+            None => Ok(None),
+        };
     }
     if rows.len() != 1 || rows[0].sha256 != pin.archive {
         return Err(SoldrError::Catalogue {
@@ -170,9 +162,11 @@ mod tests {
     fn exact_compiler_host_and_payload_are_required() {
         let host = "x86_64-unknown-linux-gnu";
         let commit = "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf";
-        assert!(pin(host, commit).is_some());
-        assert!(pin(host, &commit[..9]).is_none());
-        assert!(pin("x86_64-unknown-linux-musl", commit).is_none());
+        assert!(PinSet::builtin().find(host, commit).is_some());
+        assert!(PinSet::builtin().find(host, &commit[..9]).is_none());
+        assert!(PinSet::builtin()
+            .find("x86_64-unknown-linux-musl", commit)
+            .is_none());
         let dir =
             kernal_api::fs::TemporaryDirectory::in_directory(std::env::temp_dir(), "forge-test-")
                 .unwrap();
@@ -228,7 +222,7 @@ mod tests {
     /// back to LLVM, because the catalogue lookup would miss (soldr#5147).
     #[test]
     fn pins_name_one_release_for_every_host_and_compiler() {
-        let pins: Vec<Pin> = serde_json::from_str(PINS).unwrap();
+        let pins: Vec<Pin> = serde_json::from_str(include_str!("forge-pins.json")).unwrap();
         let version = &pins[0].version;
         assert_eq!(version, "v0.3.0");
         let hosts = [
@@ -246,11 +240,14 @@ mod tests {
         assert_eq!(pins.len(), hosts.len() * commits.len());
         for host in hosts {
             for commit in commits {
-                let row = pin(host, commit).expect("pin for every host and compiler");
+                let set = PinSet::builtin();
+                let row = set
+                    .find(host, commit)
+                    .expect("pin for every host and compiler");
                 assert_eq!(&row.version, version, "{host} {commit}");
                 assert_ne!(row.archive, row.plugin);
                 assert!(lib(host).is_some(), "{host} has a plugin file name");
-                let (cache, name) = asset_name(&row);
+                let (cache, name) = asset_name(row);
                 assert_eq!(cache, format!("{version}-{commit}-{host}"));
                 assert_eq!(
                     name,
