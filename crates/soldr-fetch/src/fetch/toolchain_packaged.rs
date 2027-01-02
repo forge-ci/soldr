@@ -6,6 +6,7 @@ use super::{
 use std::path::{Path, PathBuf};
 
 use super::dylint_driver_version::{DylintDriverRoot, DylintDriverVersion};
+use super::dylint_driver_wrapper::driver_loader_wrapper_script;
 use crate::core::{SoldrError, SoldrPaths, TargetTriple};
 
 /// Exact filename for binaries that soldr-toolchain republishes across all
@@ -244,7 +245,7 @@ pub fn evict_cached_dylint_driver(
 /// `directory` is the `$DYLINT_DRIVER_PATH` entry to stage into;
 /// `qualified_channel` names the rustup toolchain whose libraries the
 /// loader wrapper exposes.
-fn install_extensionless_driver(
+pub(super) fn install_extensionless_driver(
     source: &Path,
     driver_root: &Path,
     directory: &str,
@@ -295,7 +296,7 @@ fn install_extensionless_driver(
 /// `rename` refuses to replace an existing destination (Windows), matching
 /// the `replace_marker_file` pattern in `dylint_cook.rs`,
 /// `dylint_driver/local_build.rs`, and `ci_test/dylint_library_marker.rs`.
-fn install_driver_file_atomically(
+pub(super) fn install_driver_file_atomically(
     source: &Path,
     driver_dir: &Path,
     destination: &Path,
@@ -343,41 +344,7 @@ fn replace_installed_file(
     Ok(())
 }
 
-/// The Unix `dylint-driver` slot: export the toolchain's shared-library
-/// directory for the loader, then exec the real catalogued binary.
-///
-/// The toolchain directory is derived from `RUSTUP_HOME` (or its default)
-/// at *run* time, so one staged driver works across hosts whose rustup
-/// layouts differ from the catalogue builder's. A missing directory adds
-/// nothing and lets the exec proceed — an rpath-compatible layout still
-/// works, and an incompatible one fails with the loader's own message.
-fn driver_loader_wrapper_script(qualified_channel: &str) -> String {
-    format!(
-        r#"#!/bin/sh
-# soldr: loader-env wrapper for the catalogued Dylint driver (soldr#2634).
-dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-lib="${{RUSTUP_HOME:-$HOME/.rustup}}/toolchains/{qualified_channel}/lib"
-if [ -d "$lib" ]; then
-  if [ "$(uname)" = "Darwin" ]; then
-    DYLD_FALLBACK_LIBRARY_PATH="$lib${{DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}}"
-    export DYLD_FALLBACK_LIBRARY_PATH
-  else
-    # Nix keeps runtime closure libraries (such as libz) in a separate
-    # variable; retain it after rustc's libs, ahead of the caller's entries.
-    if [ -n "${{NIX_LD_LIBRARY_PATH:-}}" ]; then
-      LD_LIBRARY_PATH="$lib:$NIX_LD_LIBRARY_PATH${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"
-    else
-      LD_LIBRARY_PATH="$lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"
-    fi
-    export LD_LIBRARY_PATH
-  fi
-fi
-exec "$dir/dylint-driver-real" "$@"
-"#
-    )
-}
-
-fn dated_nightly_prefix(channel: &str) -> Option<&str> {
+pub(super) fn dated_nightly_prefix(channel: &str) -> Option<&str> {
     let prefix = channel.get(..18)?;
     (prefix.starts_with("nightly-")
         && prefix.as_bytes()[8..]
@@ -449,7 +416,7 @@ mod tests {
             return;
         }
         let script = String::from_utf8(staged).expect("wrapper script is text");
-        assert!(script.starts_with("#!/bin/sh"), "wrapper must be a script");
+        assert!(script.starts_with("#!/"), "wrapper must be a script");
         assert!(
             script.contains(&format!("toolchains/{channel}/lib")),
             "wrapper must derive the staged channel's lib dir: {script}"

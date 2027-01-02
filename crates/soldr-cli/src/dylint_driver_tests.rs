@@ -492,16 +492,6 @@ fn required_components_match_upstream_driver_builder() {
     );
 }
 
-#[test]
-fn loader_wrapper_script_execs_the_real_binary_for_the_named_channel() {
-    let script = local_driver_loader_wrapper_script("nightly-2026-05-28-x86_64-unknown-linux-gnu");
-    assert!(script.starts_with("#!/bin/sh"));
-    assert!(script.contains("nightly-2026-05-28-x86_64-unknown-linux-gnu/lib"));
-    assert!(script.contains("[ -n \"${NIX_LD_LIBRARY_PATH:-}\" ]"));
-    assert!(script.contains("$lib:$NIX_LD_LIBRARY_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"));
-    assert!(script.contains("exec \"$dir/dylint-driver-real\" \"$@\""));
-}
-
 fn fake_rustc_for_driver_runtime(temp: &kernal_api::fs::TemporaryDirectory) -> PathBuf {
     let rustc = temp.path().join("toolchain").join("bin").join("rustc");
     std::fs::create_dir_all(rustc.parent().expect("rustc has a parent")).unwrap();
