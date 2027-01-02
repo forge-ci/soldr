@@ -271,3 +271,26 @@ fn clippy_and_check_select_same_backend_as_nextest_without_touching_metadata_uni
         "metadata-only units must not stamp SOLDR_CODEGEN_IDENTITY"
     );
 }
+
+/// In a manylinux_2_28 container rustc cannot load the plugin and fails on
+/// every unit, so `auto` has to use LLVM there and `forge` has to say why.
+#[test]
+fn a_host_with_an_older_glibc_does_not_get_the_plugin() {
+    let plugin = crate::fetch::forge::Plugin {
+        path: PathBuf::new(),
+        digest: String::new(),
+        requires: crate::fetch::forge::GlibcVersion::parse("2.34"),
+    };
+    let loads = |backend, host| plugin_loads(backend, &plugin, host);
+    assert!(!loads(CodegenBackend::Auto, Some("2.28")).unwrap());
+    let error = loads(CodegenBackend::Forge, Some("2.28")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("needs glibc 2.34 and this host has 2.28"),
+        "{error}"
+    );
+    for host in [Some("2.34"), Some("2.41"), None] {
+        assert!(loads(CodegenBackend::Auto, host).unwrap(), "{host:?}");
+    }
+}

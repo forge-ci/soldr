@@ -1,7 +1,7 @@
 //! Exact compiler ABI and content pins from soldr-toolchain#243.
 use super::{archive, manifest_lookup, toolchain_lower, trust::sha256_of};
 use crate::core::{SoldrError, SoldrPaths, TargetTriple};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Part of the run-trampoline fingerprint even before the first download.
 pub const PINS: &str = include_str!("forge-pins.json");
@@ -47,22 +47,79 @@ fn asset_name(pin: &Pin) -> (String, String) {
     (version, name)
 }
 
-fn verify(path: &Path, digest: &str) -> Result<(), SoldrError> {
-    if sha256_of(&std::fs::read(path)?) != digest {
+/// A glibc release such as 2.34.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GlibcVersion {
+    major: u32,
+    minor: u32,
+}
+
+impl GlibcVersion {
+    /// Reads `2.34` or `2.34.1`; the patch level adds no symbol versions.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split('.');
+        Some(Self {
+            major: parts.next()?.parse().ok()?,
+            minor: parts.next()?.parse().ok()?,
+        })
+    }
+}
+
+impl std::fmt::Display for GlibcVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// The newest `GLIBC_x.y` symbol version that a library names, which is the
+/// oldest glibc that can load it. None for a library without glibc.
+fn required_glibc(library: &[u8]) -> Option<GlibcVersion> {
+    const PREFIX: &[u8] = b"GLIBC_";
+    library
+        .split(|byte| *byte == 0)
+        .filter_map(|name| name.strip_prefix(PREFIX))
+        .filter_map(|version| GlibcVersion::parse(std::str::from_utf8(version).ok()?))
+        .max()
+}
+
+/// An installed plugin whose content matches its pin.
+#[derive(Debug)]
+pub struct Plugin {
+    pub path: PathBuf,
+    pub digest: String,
+    /// The oldest glibc that can load it.
+    pub requires: Option<GlibcVersion>,
+}
+
+impl Plugin {
+    /// The glibc this plugin needs, if `host` is older. rustc fails on every
+    /// unit when it cannot load the plugin, so this has to be known first.
+    pub fn needs_newer_glibc_than(&self, host: GlibcVersion) -> Option<GlibcVersion> {
+        self.requires.filter(|required| *required > host)
+    }
+}
+
+fn verify(path: PathBuf, digest: &str) -> Result<Plugin, SoldrError> {
+    let content = std::fs::read(&path)?;
+    if sha256_of(&content) != digest {
         return Err(SoldrError::IntegrityVerification {
             message: format!("Forge plugin SHA-256 mismatch at {}", path.display()),
         });
     }
-    Ok(())
+    Ok(Plugin {
+        path,
+        digest: digest.to_owned(),
+        requires: required_glibc(&content),
+    })
 }
 
-/// Return the immutable plugin path and digest, or None for an unsupported compiler.
+/// Return the immutable plugin, or None for an unsupported compiler.
 /// A corrupt installation is an error even in auto mode.
 pub async fn resolve(
     paths: &SoldrPaths,
     host: &str,
     commit: &str,
-) -> Result<Option<(PathBuf, String)>, SoldrError> {
+) -> Result<Option<Plugin>, SoldrError> {
     let (Some(pin), Some(lib)) = (pin(host, commit), lib(host)) else {
         return Ok(None);
     };
@@ -75,8 +132,7 @@ pub async fn resolve(
     {
         let path = root.join(lib);
         if path.is_file() {
-            verify(&path, &pin.plugin)?;
-            return Ok(Some((path, pin.plugin)));
+            return verify(path, &pin.plugin).map(Some);
         }
     }
     toolchain_lower::record_lower_miss(paths, TOOL, &version, &dir);
@@ -104,8 +160,7 @@ pub async fn resolve(
         &[lib, "LICENSE-MIT", "LICENSE-APACHE", "manifest.json"],
     )
     .await?;
-    verify(&path, &pin.plugin)?;
-    Ok(Some((path, pin.plugin)))
+    verify(path, &pin.plugin).map(Some)
 }
 
 #[cfg(test)]
@@ -124,9 +179,32 @@ mod tests {
         let path = dir.path().join("librustc_codegen_forge.so");
         std::fs::write(&path, b"first").unwrap();
         let digest = sha256_of(b"first");
-        verify(&path, &digest).unwrap();
+        assert_eq!(verify(path.clone(), &digest).unwrap().path, path);
         std::fs::write(&path, b"other").unwrap();
-        assert!(verify(&path, &digest).is_err());
+        assert!(verify(path, &digest).is_err());
+    }
+
+    /// The published plugins need glibc 2.34, and manylinux_2_28 has 2.28.
+    #[test]
+    fn a_plugin_reports_the_glibc_that_an_older_host_lacks() {
+        let plugin = |content: &[u8]| Plugin {
+            path: PathBuf::new(),
+            digest: String::new(),
+            requires: required_glibc(content),
+        };
+        let glibc = |text: &str| GlibcVersion::parse(text).unwrap();
+        // Compared as numbers: 2.4 is older than 2.34.
+        let real = plugin(b"\x7fELF\0GLIBC_2.4\0GLIBC_2.34\0GLIBC_2.2.5\0GLIBC_PRIVATE\0");
+        assert_eq!(
+            real.needs_newer_glibc_than(glibc("2.28")),
+            Some(glibc("2.34"))
+        );
+        assert_eq!(real.needs_newer_glibc_than(glibc("2.34")), None);
+        assert_eq!(real.needs_newer_glibc_than(glibc("2.41")), None);
+        assert_eq!(
+            plugin(b"Mach-O").needs_newer_glibc_than(glibc("2.17")),
+            None
+        );
     }
 
     /// soldr-toolchain names the plugin inside each bundle as the host's
