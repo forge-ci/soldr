@@ -93,6 +93,7 @@ fn env_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 const ON: &str = "clippy_in_dylint = true";
+const OFF: &str = "clippy_in_dylint = false";
 
 fn names(plan: &CiTestPlan) -> Vec<&str> {
     plan.stages
@@ -118,9 +119,9 @@ fn work(plan: &CiTestPlan) -> String {
 }
 
 #[test]
-fn without_the_option_the_plan_is_the_two_pass_plan() {
+fn turned_off_the_plan_is_the_two_pass_plan() {
     let _lock = env_lock();
-    let today = freeze("", |_| ());
+    let today = freeze(OFF, |_| ());
     assert_eq!(
         names(&today),
         [
@@ -139,18 +140,15 @@ fn without_the_option_the_plan_is_the_two_pass_plan() {
     );
     assert_eq!(named(&today, "nextest-compile").depends_on, ["clippy"]);
     assert_eq!(clippy_pass_of(&today.stages), ClippyPass::Separate);
-    assert_eq!(
-        work(&today),
-        work(&freeze("clippy_in_dylint = false", |_| ()))
-    );
     let _separate = crate::EnvVarGuard::set(EnvKey::SoldrLintSeparateClippy, "1");
     assert_eq!(work(&today), work(&freeze(ON, |_| ())));
+    assert_eq!(work(&today), work(&freeze("", |_| ())));
 }
 
 #[test]
 fn one_stage_runs_both_and_every_edge_follows_it() {
     let _lock = env_lock();
-    let (today, plan) = (freeze("", |_| ()), freeze(ON, |_| ()));
+    let (today, plan) = (freeze(OFF, |_| ()), freeze(ON, |_| ()));
     let without_clippy: Vec<_> = names(&today)
         .into_iter()
         .filter(|name| *name != "clippy")

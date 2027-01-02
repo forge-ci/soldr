@@ -938,11 +938,15 @@ key, or an `extra` tool that cannot be found (the error names it) is a hard
 error. Applies to the `rust` and `all` suites. The first failing step stops the run.
 
 **Clippy inside Dylint.** Clippy and Dylint each compile the workspace. soldr's
-prebuilt Dylint driver (6.8.0 and newer) contains Clippy, so one pass can do both:
+prebuilt Dylint driver (6.8.0 and newer) contains Clippy, so one pass does both.
+This is the default when the workspace and its lint libraries pin the nightly
+that driver is built for (`nightly-2026-11-13`). Any other repository keeps two
+passes, and so does one that declares no lint library, whatever the key says,
+because Dylint then compiles nothing. To choose explicitly:
 
 ```toml
 [workspace.metadata.soldr.lint]
-clippy_in_dylint = true # default false: two passes; ignored without a lint library
+clippy_in_dylint = false # two passes; true asks for one on any nightly
 ```
 
 `soldr lint` then replaces a Clippy step and a Dylint step with one
@@ -951,7 +955,7 @@ platform, and Clippy covers at least the targets Dylint does. `dylint_targets`
 still limits the repository's lint libraries; Clippy checks every target it did
 before. Steps that do not match stay separate. The step proves both the Clippy
 and the Dylint gate. `SOLDR_LINT_SEPARATE_CLIPPY=1` restores two passes for one
-run, and removing the key restores them for the repository.
+run. soldr before 0.9.72 rejects the key, so leave it out where the default fits.
 
 `--only` and `--skip` still name the two passes: `--only dylint` runs Dylint
 alone, and only passes that are both selected are combined. `soldr test` follows

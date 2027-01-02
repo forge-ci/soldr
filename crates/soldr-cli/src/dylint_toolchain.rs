@@ -745,6 +745,11 @@ fn requested_rust_version(requested_channel: Option<&str>) -> Result<String, Sol
     })
 }
 
+/// The channel Dylint uses in the workspace at `root`, when one is named.
+pub(crate) fn lint_library_channel(root: &Path) -> Option<String> {
+    requested_toolchain_channel(None, root).ok()?.channel
+}
+
 /// The channel the precedence chain selected, plus which tier selected it.
 struct RequestedChannel {
     /// `None` only in the last tier, where there is no channel to name and the
