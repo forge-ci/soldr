@@ -488,14 +488,12 @@ async fn serve_loop(
             crate::daemon::rss_ceiling::ProcessRole::Broker,
         ))
     });
+    let watched = Arc::clone(&state);
     let leak_watchdog = tokio::spawn(crate::daemon::handle_leak::run_watchdog(
         "soldr broker",
         None,
         "open connections",
-        {
-            let state = Arc::clone(&state);
-            move || state.connections_open.load(Ordering::Relaxed)
-        },
+        move || watched.connections_open.load(Ordering::Relaxed),
     ));
     let mut connections = tokio::task::JoinSet::new();
     let mut accepts = AcceptGate::default();
