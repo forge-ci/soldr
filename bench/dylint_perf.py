@@ -73,7 +73,13 @@ FIXTURE_DIR = Path(__file__).resolve().parent / "dylint_fixture"
 APP_MAIN = FIXTURE_DIR / "app" / "src" / "main.rs"
 VIOLATION_FILE = FIXTURE_DIR / "app" / "src" / "violation.rs.disabled"
 
-DYLINT_CMD = ("soldr", "cargo", "dylint", "--all", "--workspace")
+DYLINT_CMD = (
+    "soldr",
+    "cargo",
+    "dylint",
+    "--all",
+    "--workspace",
+)  # ci-lint: allow GEN-039 measures this command
 
 # Where `ensure_soldr` puts the binary under test inside the container.
 SOLDR_BIN_DIR = "/target/debug"

@@ -397,7 +397,7 @@ class AsyncBenchManifest:
                         request.container.value,
                         request.soldr_bin.value,
                         "cargo",
-                        "dylint",
+                        "dylint",  # ci-lint: allow GEN-039 measures this command
                         "--all",
                         "--workspace",
                     ),

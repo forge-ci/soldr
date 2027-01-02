@@ -13,7 +13,7 @@ pub(crate) const CI_LINT_STEP_LABEL: &str = "ci: ci-lint";
 
 /// The ci.yml ref used when `ci.toml` declares no `linter` pin. Kept equal to
 /// soldr's own `ci.toml` pin when it is bumped.
-pub const DEFAULT_CI_YML_PIN: &str = "forge-ci/ci.yml@e6f98059226188eb5f8f4773bb7c8c0d25891f6e";
+pub const DEFAULT_CI_YML_PIN: &str = "forge-ci/ci.yml@a0ea5e46774d0337bea1b9efec030aa95482e61d";
 
 /// The `PY-002`/`PY-003` ratchet file that ci-lint documents. Its counts may
 /// only go down, and a file it does not list must have none.

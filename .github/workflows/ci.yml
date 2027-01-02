@@ -280,7 +280,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: forge-ci/ci.yml
-          ref: e6f98059226188eb5f8f4773bb7c8c0d25891f6e
+          ref: a0ea5e46774d0337bea1b9efec030aa95482e61d
           path: .ci-lint
           filter: blob:none
           persist-credentials: false
@@ -2405,7 +2405,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: forge-ci/ci.yml
-          ref: e6f98059226188eb5f8f4773bb7c8c0d25891f6e
+          ref: a0ea5e46774d0337bea1b9efec030aa95482e61d
           path: .ci-lint
           filter: blob:none
           persist-credentials: false
