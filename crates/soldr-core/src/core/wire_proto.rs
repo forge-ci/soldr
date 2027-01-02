@@ -549,6 +549,13 @@ pub struct WireHandleReport {
     /// so a reader compares two replies.
     #[prost(message, repeated, tag = "5")]
     pub suspects: Vec<WireHandleSuspect>,
+    /// The full resource report, rendered by the process that judged itself, so
+    /// that a client of another version shows it unchanged.
+    #[prost(string, optional, tag = "6")]
+    pub resources_text: Option<String>,
+    /// The same report as one JSON object.
+    #[prost(string, optional, tag = "7")]
+    pub resources_json: Option<String>,
 }
 
 /// Why a handle looks leaked.

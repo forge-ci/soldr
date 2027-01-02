@@ -392,7 +392,8 @@ pub(crate) use platform_imp::{
     process_configure_session_leader_command, process_cpu_ticks_for_pid,
     process_detach_standard_streams, process_force_terminate_child_process_group,
     process_native_jobserver_supported, process_peak_rss_bytes_for_pid,
-    process_redirect_standard_streams_to_log, process_set_priority_identity,
+    process_redirect_standard_streams_to_log, process_resource_snapshot,
+    process_set_priority_identity,
     process_tree_rss_bytes_for_pid, PROCESS_MAX_TREE_RSS_PROCESSES,
     PROCESS_PEAK_RSS_READABLE_AFTER_EXIT,
 };

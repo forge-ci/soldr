@@ -1,5 +1,7 @@
 //! Process spawning, containment, inspection, termination, and stdio.
 
+pub mod resources;
+
 pub use crate::{
     assign_child_to_windows_job, cancel_capture_reader, canonical_environment_pairs,
     capture_reader_done, compat_shell_command, configure_exact_trace, configure_process_command,

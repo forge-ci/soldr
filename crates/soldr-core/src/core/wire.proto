@@ -391,6 +391,11 @@ message WireHandleReport {
   // Handles that are leaked if they stay like this. Most are just closing, so
   // a reader compares two replies.
   repeated WireHandleSuspect suspects = 5;
+  // The full resource report, rendered by the process that judged itself, so
+  // that a client of another version shows it unchanged. Absent when the
+  // process keeps no history.
+  optional string resources_text = 6;
+  optional string resources_json = 7;
 }
 
 enum WireSuspectKind {

@@ -22,6 +22,7 @@ fn daemon(generation: u64, suspects: Vec<WireHandleSuspect>) -> Observed {
             leaked: 0,
             sees_closed_peers: true,
             suspects,
+            ..Default::default()
         }),
     }
 }
@@ -103,5 +104,21 @@ fn a_broker_that_predates_the_report_is_unknown() {
     let snapshot = crate::broker_cmd::BrokerAdminSnapshot::from_json_str(r#"{"broker_pid":7}"#)
         .expect("parse the snapshot");
     assert_eq!(snapshot.handles, None);
-    assert!(status_line(None).contains("unknown"));
+    assert!(status_text(None).contains("unknown"));
+}
+
+/// Both `status` commands show the verdict of the process itself, unchanged.
+#[test]
+fn status_shows_the_process_verdict_as_text_and_json() {
+    let handles = WireHandleReport {
+        resources_text: Some("resources: LEAKING - 218 sockets".to_owned()),
+        resources_json: Some(r#"{"verdict":"leaking"}"#.to_owned()),
+        ..Default::default()
+    };
+    assert_eq!(
+        status_text(Some(&handles)),
+        "resources: LEAKING - 218 sockets"
+    );
+    assert_eq!(resources_json(Some(&handles))["verdict"], "leaking");
+    assert!(resources_json(None).is_null());
 }
