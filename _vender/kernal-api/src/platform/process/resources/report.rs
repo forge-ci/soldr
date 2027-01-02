@@ -11,6 +11,8 @@ use super::{Reading, ResourceSnapshot};
 const PARTS: usize = 4;
 /// Fewer samples than this cannot show growth.
 const MIN_SAMPLES: usize = PARTS * 3;
+/// A rate per hour from less history than this is noise.
+const MIN_RATE_HISTORY: Duration = Duration::from_secs(60);
 
 /// Whether a process leaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,8 +68,9 @@ impl ResourceTrend {
     ) -> Self {
         let per_hour = |value: fn(&Sample) -> Option<u64>| {
             let oldest = samples.front()?;
-            let hours = now.at.saturating_duration_since(oldest.at).as_secs_f64() / 3600.0;
-            (hours > 0.0).then_some((value(&now)? as f64 - value(oldest)? as f64) / hours)
+            let history = now.at.saturating_duration_since(oldest.at);
+            let rise = value(&now)? as f64 - value(oldest)? as f64;
+            (history >= MIN_RATE_HISTORY).then(|| rise * 3600.0 / history.as_secs_f64())
         };
         Self {
             watched: now.at.saturating_duration_since(baseline.at),
@@ -147,18 +150,18 @@ pub(super) fn judge(
 ) -> ResourceReport {
     let handles = floor_growth(samples, |sample| sample.handles);
     let threads = floor_growth(samples, |sample| sample.threads);
-    let held = policy.persist_for.as_secs_f64();
+    let held = policy.persist_for;
     let mut evidence = Vec::new();
 
     if suspects.closed.lasting > 0 {
         evidence.push(format!(
-            "{} sockets whose peer closed were still open after {held:.0}s",
+            "{} sockets whose peer closed were still open after {held:?}",
             suspects.closed.lasting
         ));
     }
     if suspects.waiting.lasting > 0 {
         evidence.push(format!(
-            "{} connections got no request for {held:.0}s",
+            "{} connections got no request for {held:?}",
             suspects.waiting.lasting
         ));
     }
@@ -174,7 +177,7 @@ pub(super) fn judge(
 
     if suspects.half_closed.lasting > 0 {
         evidence.push(format!(
-            "{} sockets whose peer stopped sending were still open after {held:.0}s",
+            "{} sockets whose peer stopped sending were still open after {held:?}",
             suspects.half_closed.lasting
         ));
     }
@@ -194,7 +197,7 @@ pub(super) fn judge(
     } else {
         Verdict::Ok
     };
-    evidence.push(load_line(&snapshot, suspects, active_work));
+    evidence.push(load_line(policy, &snapshot, suspects, active_work));
     ResourceReport {
         verdict,
         evidence,
@@ -217,9 +220,9 @@ fn why_unknown(
     }
     if trend.watched < policy.persist_for {
         return Some(format!(
-            "watched for {:.0}s; a leak shows after {:.0}s",
-            trend.watched.as_secs_f64(),
-            policy.persist_for.as_secs_f64()
+            "watched for {}s; a leak shows after {:?}",
+            trend.watched.as_secs(),
+            policy.persist_for
         ));
     }
     let sees_closed = matches!(snapshot.closed_peers, Reading::Value(_));
@@ -232,7 +235,13 @@ fn why_unknown(
 
 /// `436 sockets, 6 active requests, 218 peers closed`: handles next to the work
 /// that should explain them.
-fn load_line(snapshot: &ResourceSnapshot, suspects: SuspectCounts, active_work: u64) -> String {
+fn load_line(
+    policy: &WatchPolicy,
+    snapshot: &ResourceSnapshot,
+    suspects: SuspectCounts,
+    active_work: u64,
+) -> String {
+    let work = &policy.work_name;
     let holding = match snapshot.handle_kinds {
         Reading::Value(kinds) => format!("{} sockets", kinds.sockets),
         Reading::Unsupported | Reading::Unavailable => {
@@ -244,7 +253,7 @@ fn load_line(snapshot: &ResourceSnapshot, suspects: SuspectCounts, active_work: 
         Reading::Unsupported => "unsupported".to_owned(),
         Reading::Unavailable => "unavailable".to_owned(),
     };
-    format!("{holding}, {active_work} active requests, {closed} peers closed")
+    format!("{holding}, {active_work} {work}, {closed} peers closed")
 }
 
 fn text<T: std::fmt::Display>(reading: Reading<T>) -> String {

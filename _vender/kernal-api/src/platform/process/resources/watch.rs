@@ -26,6 +26,9 @@ pub struct WatchPolicy {
     pub persist_for: Duration,
     /// What an operator should run when the verdict is not `ok`.
     pub next_command: String,
+    /// What [`Activity::active_work`] counts, in the plural. Name it exactly:
+    /// open connections include the leaked ones, active requests do not.
+    pub work_name: String,
 }
 
 impl WatchPolicy {
@@ -36,6 +39,7 @@ impl WatchPolicy {
             history: 360,
             persist_for: Duration::from_secs(120),
             next_command: next_command.into(),
+            work_name: "active requests".to_owned(),
         }
     }
 }

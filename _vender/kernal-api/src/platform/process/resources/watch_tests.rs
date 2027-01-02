@@ -206,3 +206,11 @@ fn a_very_large_leak_is_counted_in_full() {
     let report = watch.observe(start + Duration::from_secs(120), snapshot, &working(0));
     assert_eq!(report.leaked_sockets, quarter_of_the_limit);
 }
+
+#[test]
+fn a_rate_needs_enough_history() {
+    let after = |samples: u64| watch((0..samples).map(|n| (reading(20 + n, &[]), working(0))));
+    assert_eq!(after(4).trend.handles_per_hour, None);
+    let rate = after(13).trend.handles_per_hour.expect("two minutes");
+    assert!((rate - 360.0).abs() < 1.0, "one handle per 10 s: {rate}");
+}

@@ -218,15 +218,18 @@ impl Drop for Installed {
     }
 }
 
-/// Watch until the returned future is dropped. `active_work` counts the work in
-/// progress, which explains open handles. `exit_journal` is the root whose
+/// Watch until the returned future is dropped. `active_work` counts what explains
+/// the open handles, and `work_name` says what that is. `exit_journal` is the root whose
 /// lifecycle journal records a forced exit, so that the next client can name it.
 pub async fn run_watchdog(
     who: &'static str,
     exit_journal: Option<SoldrPaths>,
+    work_name: &str,
     active_work: impl Fn() -> u64 + Send + Sync + 'static,
 ) {
-    watch(who, Timing::new(), exit_journal.as_ref(), active_work).await;
+    let mut timing = Timing::new();
+    work_name.clone_into(&mut timing.policy.work_name);
+    watch(who, timing, exit_journal.as_ref(), active_work).await;
 }
 
 async fn watch(

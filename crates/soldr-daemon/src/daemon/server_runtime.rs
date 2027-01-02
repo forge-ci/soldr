@@ -495,7 +495,7 @@ async fn run_async_recording(
     });
 
     let handle_leak_handle = kernal_api::rt::tokio::spawn(
-        crate::daemon::handle_leak::run_watchdog("soldr-daemon", Some(paths.clone()), || {
+        crate::daemon::handle_leak::run_watchdog("soldr-daemon", Some(paths.clone()), "compiles in flight", || {
             crate::daemon::inflight_compiles::count() as u64
         }),
     );
