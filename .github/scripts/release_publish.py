@@ -8,7 +8,9 @@ token cannot perform the mutation (soldr#1252).
 
 Behavior is preserved exactly, including the check-first idempotency that makes
 a rerun after a partial success safe -- an existing tag is a skip, and an
-existing release is an asset re-upload with `--clobber` rather than a failure.
+existing draft keeps every file that already matches. Only missing, partial or
+wrong files are sent, one `gh` call per file, so a slow or dropped connection
+costs the files in flight and not the whole release.
 
 One thing genuinely changes. The inline steps passed `dist/*` to `gh`, relying
 on the shell to expand it; here the glob is expanded in Python. That closes a
@@ -59,6 +61,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     MutationOutcome,
     PartialOutputStatus,
     PipeDrainState,
+    ReleaseViewRecord,
     RepoSlug,
     TagName,
     TerminationReason,
@@ -163,11 +166,23 @@ TRANSIENT = re.compile(
 )
 
 
+# An upload may also fail because the connection dropped. GitHub answers 408
+# when a body stops arriving, and "already exists" when `gh` repeats a request
+# whose first try left a partial file; the next call replaces that file.
+UPLOAD_TRANSIENT = re.compile(
+    TRANSIENT.pattern + r"|HTTP 408|broken pipe|connection (was )?(lost|closed|aborted)"
+    r"|closed network connection|network is unreachable|no route to host"
+    r"|no such host|error connecting to|stream error|already.exists",
+    re.IGNORECASE,
+)
+
+
 def is_transient(
     completed: subprocess.CompletedProcess[str] | MutationOutcome,
+    pattern: re.Pattern[str] = TRANSIENT,
 ) -> bool:
     text = f"{completed.stderr or ''}\n{completed.stdout or ''}"
-    return completed.returncode != 0 and TRANSIENT.search(text) is not None
+    return completed.returncode != 0 and pattern.search(text) is not None
 
 
 def backoff_delay(attempt: int) -> float:
@@ -301,6 +316,8 @@ def release_recovery_summary(repo: str, tag: str, sha: str, run_id: str) -> str:
             f"--generate-notes --target {sha} --title {tag}",
             "fi",
             "```",
+            "Or start the release again for the same commit: it keeps the files "
+            "that are complete and sends the others.",
             "",
         ]
     )
@@ -324,17 +341,34 @@ def write_output(name: str, value: str) -> None:
         handle.write(f"{name}={value}\n")
 
 
+# Creating a draft makes GitHub write the release notes, so it gets more than
+# the limit of a short API call.
+CREATE_DEADLINE_SECS = 120.0
+
+
 @dataclass(frozen=True)
 class UploadRetry:
-    """Bounds for all attempts to upload the release assets together.
+    """Bounds for uploading the release assets, one `gh` call per file.
 
-    `budget_secs` must leave the publish job time for its other steps, which
-    took under six minutes in run 53209297544.
+    The upload goes on while rounds complete files. It stops after
+    `idle_rounds` rounds in a row that completed none, or when `budget_secs`
+    is used up. The budget must leave the publish job time for its other steps,
+    which took under six minutes in runs 53239545176 and 53249046772.
+
+    Releases v0.9.70 and v0.9.72 sent five files at a time at about 0.8 MB/s
+    together, so a healthy file can be as slow as 0.14 MB/s.
     """
 
-    attempts: int = 5
-    budget_secs: float = 1200.0
-    deadline: UploadDeadline = field(default_factory=UploadDeadline)
+    idle_rounds: int = 4
+    parallel: int = 5
+    budget_secs: float = 3000.0
+    deadline: UploadDeadline = field(
+        default_factory=lambda: UploadDeadline(
+            floor_secs=CREATE_DEADLINE_SECS,
+            cap_secs=1800.0,
+            slowest_bytes_per_sec=96 * 1024,
+        )
+    )
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
@@ -344,7 +378,7 @@ class _GhClients:
     """`mutate` retries by itself. `once` does not, and is for uploads only.
 
     Repeating `gh release create` would leave a second draft, so a failed
-    upload has to look for the draft again before its next attempt.
+    create has to look for the draft again before its next attempt.
     """
 
     read: AsyncGitHubReadClient
@@ -373,7 +407,10 @@ def _gh_clients(
 
     def once(deadline: UploadDeadline) -> AsyncGitHubMutationClient:
         return AsyncGitHubMutationClient(
-            replace(options, upload_deadline=deadline), transport=single
+            replace(
+                options, deadline_secs=CREATE_DEADLINE_SECS, upload_deadline=deadline
+            ),
+            transport=single,
         )
 
     return _GhClients(
@@ -445,56 +482,184 @@ async def ensure_tag(
     return 1
 
 
-async def _upload_once(
-    clients: _GhClients,
-    tag: TagName,
-    sha: str,
-    assets: tuple[Path, ...],
-    deadline: UploadDeadline,
-) -> MutationOutcome:
-    """Upload into the release if there is one, else create it with its assets."""
-    client = clients.once(deadline)
-    if await clients.read.release_exists(tag):
-        print(f"release {tag.value} already exists; uploading/replacing assets")
-        return await client.upload_release_assets(tag, assets, clobber=True)
-    return await client.create_release(
-        tag,
-        title=tag.value,
-        target_sha=GitRef(sha),
-        assets=assets,
-        draft=True,
-        generate_notes=True,
-    )
+@dataclass(frozen=True)
+class _LocalAsset:
+    """A file to release, with what GitHub must report once it has all of it."""
 
+    path: Path
+    size: int
+    sha256: str
 
-async def _upload_with_retry(
-    clients: _GhClients,
-    tag: TagName,
-    sha: str,
-    assets: tuple[Path, ...],
-    retry: UploadRetry,
-) -> MutationOutcome:
-    """Retry transient failures and timeouts while the budget allows another try."""
-    started = retry.clock()
-    attempt = 1
-    deadline = retry.deadline
-    while True:
-        outcome = await _settled(_upload_once(clients, tag, sha, assets, deadline))
-        if outcome.ok or not is_transient(outcome) or attempt >= retry.attempts:
-            return outcome
-        delay = backoff_delay(attempt)
-        left = retry.budget_secs - (retry.clock() - started) - delay
-        if left < retry.deadline.floor_secs:
-            print(f"no time left to retry the upload of {tag.value}", file=sys.stderr)
-            return outcome
-        attempt += 1
-        deadline = replace(retry.deadline, cap_secs=min(retry.deadline.cap_secs, left))
-        print(
-            f"upload failed ({gh_output_excerpt(outcome)}); "
-            f"attempt {attempt}/{retry.attempts} in {delay:.1f}s",
-            file=sys.stderr,
+    @classmethod
+    def read(cls, path: Path) -> _LocalAsset:
+        with path.open("rb") as handle:
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        return cls(path=path, size=path.stat().st_size, sha256=digest)
+
+    def is_on(self, release: ReleaseViewRecord) -> bool:
+        return any(
+            asset.complete and asset.size == self.size and asset.sha256 == self.sha256
+            for asset in release.assets
+            if asset.name == self.path.name
         )
-        await retry.sleep(delay)
+
+
+def _failed(reason: str) -> MutationOutcome:
+    return MutationOutcome(ok=False, returncode=1, stdout="", stderr=reason)
+
+
+def _say(text: str) -> None:
+    print(text, flush=True)
+
+
+@dataclass(frozen=True)
+class _Round:
+    """How many files GitHub lacked at the start of a round, and how it ended."""
+
+    missing: int
+    outcome: MutationOutcome
+
+
+@dataclass
+class _DraftUpload:
+    """Brings the draft release for `tag` to hold exactly the local files."""
+
+    clients: _GhClients
+    tag: TagName
+    sha: str
+    assets: tuple[_LocalAsset, ...]
+    retry: UploadRetry
+    created: bool = False
+    ends: float = 0.0
+
+    def _client(self) -> AsyncGitHubMutationClient | None:
+        """A client for one call that ends within the budget, if time is left."""
+        left = self.ends - self.retry.clock()
+        limit = self.retry.deadline
+        if left < limit.floor_secs:
+            return None
+        return self.clients.once(replace(limit, cap_secs=min(limit.cap_secs, left)))
+
+    async def _round(self) -> _Round:
+        """Look at the draft, then create it or send the files that it lacks.
+
+        A look at GitHub decides what is missing, never the answer to an upload:
+        an answer can get lost after the file has arrived.
+        """
+        everything = len(self.assets)
+        try:
+            release = await self.clients.read.find_release(self.tag)
+        except AsyncGitHubError as error:
+            return _Round(everything, _failed(str(error)))
+        if release is None:
+            client = self._client()
+            if client is None:
+                return _Round(everything, _failed("no time left to create the draft"))
+            if self.created:
+                # A second create would leave a second draft.
+                return _Round(
+                    everything,
+                    _failed(f"draft {self.tag.value} is temporarily unavailable"),
+                )
+            outcome = await _settled(
+                client.create_release(
+                    self.tag,
+                    title=self.tag.value,
+                    target_sha=GitRef(self.sha),
+                    assets=(),
+                    draft=True,
+                    generate_notes=True,
+                )
+            )
+            self.created = outcome.ok
+            return _Round(everything, outcome)
+        if not release.is_draft:
+            return _Round(
+                everything,
+                _failed(
+                    f"release {self.tag.value} is already published; "
+                    "nothing was uploaded"
+                ),
+            )
+        missing = [asset for asset in self.assets if not asset.is_on(release)]
+        total = sum(asset.size for asset in missing)
+        _say(
+            f"draft {self.tag.value} has {len(self.assets) - len(missing)} of "
+            f"{len(self.assets)} files; {total / 1e6:.1f} MB left to send"
+        )
+        if missing and self._client() is None:
+            return _Round(
+                len(missing),
+                _failed(
+                    f"no time left to upload {len(missing)} files of {self.tag.value}"
+                ),
+            )
+        return _Round(len(missing), await self._send(missing))
+
+    async def _send(self, missing: Sequence[_LocalAsset]) -> MutationOutcome:
+        """Send files side by side; a dropped one does not stop the others."""
+        slots = asyncio.Semaphore(self.retry.parallel)
+        failures: list[MutationOutcome] = []
+        refused: list[MutationOutcome] = []
+
+        async def send(asset: _LocalAsset) -> None:
+            async with slots:
+                client = None if refused else self._client()
+                if client is None:
+                    return
+                started = self.retry.clock()
+                outcome = await _settled(
+                    client.upload_release_assets(self.tag, (asset.path,), clobber=True)
+                )
+                secs = max(self.retry.clock() - started, 0.001)
+                size = asset.size / 1e6
+                if outcome.ok:
+                    _say(
+                        f"sent {asset.path.name}: {size:.1f} MB in {secs:.0f} s "
+                        f"({size / secs:.2f} MB/s)"
+                    )
+                    return
+                _say(
+                    f"failed {asset.path.name} ({size:.1f} MB) after {secs:.0f} s: "
+                    f"{gh_output_excerpt(outcome)}"
+                )
+                failures.append(outcome)
+                if not is_transient(outcome, UPLOAD_TRANSIENT):
+                    refused.append(outcome)
+
+        # Large files first, so that the last ones do not wait for a big one.
+        ordered = sorted(missing, key=lambda asset: asset.size, reverse=True)
+        await asyncio.gather(*(send(asset) for asset in ordered))
+        for outcome in (*refused, *failures):
+            return outcome
+        return MutationOutcome(ok=True, returncode=0, stdout="", stderr="")
+
+    async def run(self) -> MutationOutcome:
+        self.ends = self.retry.clock() + self.retry.budget_secs
+        fewest = len(self.assets) + 1
+        idle = 0
+        last = _failed(f"GitHub does not hold all files of {self.tag.value}")
+        while True:
+            created = self.created
+            result = await self._round()
+            outcome = result.outcome
+            if result.missing == 0:
+                return outcome
+            progress = result.missing < fewest or self.created != created
+            fewest = min(fewest, result.missing)
+            idle = 0 if progress else idle + 1
+            if not outcome.ok:
+                last = outcome
+                if not is_transient(outcome, UPLOAD_TRANSIENT):
+                    return outcome
+            if idle >= self.retry.idle_rounds:
+                _say(f"no file arrived in {idle} rounds; giving up")
+                return last
+            if outcome.ok and progress:
+                continue
+            delay = backoff_delay(idle + 1)
+            _say(f"next look at {self.tag.value} in {delay:.1f} s")
+            await self.retry.sleep(delay)
 
 
 async def create_draft_release(
@@ -508,12 +673,14 @@ async def create_draft_release(
     transport: AsyncCommandTransport | None = None,
     retry: UploadRetry | None = None,
 ) -> int:
-    """Create the draft release, or re-upload assets if it already exists."""
-    asset_paths = tuple(Path(item) for item in release_assets(dist))
-    clients = _gh_clients(repo, run, transport=transport)
-    outcome = await _upload_with_retry(
-        clients, TagName(tag), sha, asset_paths, retry or UploadRetry()
-    )
+    """Create the draft release if needed and send the files that it lacks."""
+    outcome = await _DraftUpload(
+        clients=_gh_clients(repo, run, transport=transport),
+        tag=TagName(tag),
+        sha=sha,
+        assets=tuple(_LocalAsset.read(Path(item)) for item in release_assets(dist)),
+        retry=retry or UploadRetry(),
+    ).run()
     if outcome.ok:
         write_output("created", "true")
         return 0

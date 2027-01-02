@@ -1141,8 +1141,9 @@ jobs:
     # These files go out to the internet, and the forge uplink sent 483 MB in
     # 20 minutes (run 53239545176). GitHub's own runners do not share it.
     runs-on: ubuntu-24.04
-    # Artifact download + attestation; observed max 0.6 min.
-    timeout-minutes: 30
+    # The upload may take UploadRetry.budget_secs (50 min) on a slow link; the
+    # other steps took under 6 min.
+    timeout-minutes: 60
 
     steps:
       # soldr#2763: this job runs a script out of .github/scripts, so it needs
@@ -1961,7 +1962,8 @@ jobs:
     if: ${{ fromJSON(needs.dev_gate.outputs.plan).run_dev }}
     # Uploads over the forge uplink timed out twice (run 52736518443).
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # One upload may take 20 minutes (UploadDeadline.cap_secs).
+    timeout-minutes: 30
     # Match production `publish` permissions: immutable-releases on this repo
     # rejects `POST /releases` with HTTP 403 when job-level `permissions:`
     # narrows away `attestations: write` / `id-token: write` (soldr#5646).

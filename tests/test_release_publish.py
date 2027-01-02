@@ -9,12 +9,14 @@ testable.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib.util
 import json
 import subprocess
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path
 
 import pytest
@@ -175,113 +177,224 @@ def test_a_tag_create_failure_exits_one(monkeypatch, tmp_path: Path) -> None:
 # --- create-draft ---------------------------------------------------------
 
 
-def test_a_new_release_is_created_as_a_draft(monkeypatch, tmp_path: Path) -> None:
-    output = tmp_path / "out.txt"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    dist = make_dist(tmp_path)
-    run = FakeGh([NO_RELEASE, Reply(0)])
-    calls = run.calls
+@dataclass(frozen=True)
+class Stored:
+    """A file as GitHub holds it."""
 
-    assert (
-        asyncio.run(
-            MODULE.create_draft_release(
-                REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run
-            )
+    size: int
+    sha256: str
+    complete: bool = True
+
+
+def stored(path: Path) -> Stored:
+    data = path.read_bytes()
+    return Stored(len(data), hashlib.sha256(data).hexdigest())
+
+
+@dataclass
+class FakeClock:
+    """Uploads and sleeps cost time here; nothing waits for real."""
+
+    now: float = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, secs: float) -> None:
+        self.now += secs
+
+
+class Fault(Enum):
+    """How one upload ends when it does not simply work."""
+
+    DROPPED = "the connection drops midway and a partial file stays"
+    LOST_ANSWER = "the file arrives but the answer does not"
+    TIMED_OUT = "our own deadline ends the call"
+    REFUSED = "GitHub does not allow it"
+    WRONG = "GitHub accepts it but holds something else"
+
+
+@dataclass(frozen=True)
+class Failing:
+    """The next upload of the file `name` ends with `fault`."""
+
+    name: str
+    fault: Fault
+
+
+@dataclass
+class FakeGitHub:
+    """One release, and the `gh release` commands that act on it."""
+
+    draft: bool | None = None  # None: there is no release
+    held: dict[str, Stored] = field(default_factory=dict)
+    faults: list[Failing] = field(default_factory=list)
+    views: list[Reply] = field(default_factory=list)  # answers before the real one
+    creates: list[Reply | Fault] = field(default_factory=list)
+    clock: FakeClock = field(default_factory=FakeClock)
+    upload_secs: float = 0.0
+    plans: list[AsyncInvocationPlan] = field(default_factory=list)
+
+    async def __call__(self, plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+        self.plans.append(plan)
+        answer = self.answer(plan.argv)
+        ended = answer if isinstance(answer, TerminationReason) else None
+        reply = answer if isinstance(answer, Reply) else Reply(0)
+        return AsyncCommandOutcome(
+            reason=ended or TerminationReason.COMPLETED,
+            returncode=None if ended else reply.code,
+            stdout=reply.stdout.encode(),
+            stderr=reply.stderr.encode(),
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.0,
         )
-        == 0
+
+    def answer(self, argv: Sequence[str]) -> Reply | TerminationReason:
+        match argv[2]:
+            case "view":
+                return self._view()
+            case "create":
+                return self._create()
+            case "upload":
+                return self._upload(Path(argv[-1]))
+            case verb:
+                raise AssertionError(f"unexpected gh release {verb}")
+
+    def _view(self) -> Reply:
+        if self.views:
+            return self.views.pop(0)
+        if self.draft is None:
+            return NO_RELEASE
+        assets = [
+            {
+                "name": name,
+                "size": file.size,
+                "digest": f"sha256:{file.sha256}",
+                "state": "uploaded" if file.complete else "starter",
+            }
+            for name, file in self.held.items()
+        ]
+        return Reply(0, stdout=json.dumps({"isDraft": self.draft, "assets": assets}))
+
+    def _create(self) -> Reply | TerminationReason:
+        assert self.draft is None, "a second create would leave a second draft"
+        step = self.creates.pop(0) if self.creates else Reply(0)
+        if step is Fault.TIMED_OUT:
+            self.draft = True
+            return TerminationReason.TIMED_OUT
+        assert isinstance(step, Reply)
+        self.draft = True if step.code == 0 else None
+        return step
+
+    def _upload(self, path: Path) -> Reply | TerminationReason:
+        assert self.draft is True, "only a draft may be changed"
+        self.clock.now += self.upload_secs
+        failing = next((item for item in self.faults if item.name == path.name), None)
+        if failing is not None:
+            self.faults.remove(failing)
+        fault = failing.fault if failing else None
+        whole = stored(path)
+        match fault:
+            case None:
+                self.held[path.name] = whole
+                return Reply(0)
+            case Fault.LOST_ANSWER:
+                self.held[path.name] = whole
+                return Reply(1, "read: connection reset by peer")
+            case Fault.DROPPED:
+                self.held[path.name] = replace(whole, size=0, sha256="", complete=False)
+                return Reply(1, "write: broken pipe")
+            case Fault.TIMED_OUT:
+                self.held.pop(path.name, None)
+                return TerminationReason.TIMED_OUT
+            case Fault.REFUSED:
+                return Reply(1, "HTTP 403: Resource not accessible")
+            case Fault.WRONG:
+                self.held[path.name] = replace(whole, sha256="0" * 64)
+                return Reply(0)
+
+    def verbs(self) -> list[str]:
+        return [plan.argv[2] for plan in self.plans]
+
+    def sent(self) -> list[str]:
+        return [Path(p.argv[-1]).name for p in self.plans if p.argv[2] == "upload"]
+
+
+def draft(dist: Path, github: FakeGitHub) -> int:
+    return asyncio.run(
+        MODULE.create_draft_release(
+            REPO,
+            TAG,
+            SHA,
+            run_id=RUN_ID,
+            dist=dist,
+            transport=github,
+            retry=MODULE.UploadRetry(clock=github.clock, sleep=github.clock.sleep),
+        )
     )
-    create = calls[1]
+
+
+def assert_holds(github: FakeGitHub, dist: Path) -> None:
+    for path in dist.iterdir():
+        assert github.held[path.name] == stored(path), path.name
+
+
+@pytest.fixture(name="output")
+def _output(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    path = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(path))
+    return path
+
+
+@pytest.fixture(name="summary")
+def _summary(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    path = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(path))
+    return path
+
+
+def test_a_new_release_is_created_as_a_draft(output: Path, tmp_path: Path) -> None:
+    dist = make_dist(tmp_path, ("one.whl", "two.whl", "three.tar.zst"))
+    github = FakeGitHub()
+    assert draft(dist, github) == 0
+    create = next(plan.argv for plan in github.plans if plan.argv[2] == "create")
     # Draft is the whole point: soldr#2469 step 4.2 verifies the asset set
     # before publication, which is impossible once a release is immutable.
     assert "--draft" in create
     assert "--generate-notes" in create
     assert create[create.index("--target") + 1] == SHA
+    assert create[-1] == TAG, "files are sent one by one, after the draft exists"
+    assert_holds(github, dist)
     assert output.read_text(encoding="utf-8").strip() == "created=true"
 
 
-def test_an_existing_release_re_uploads_with_clobber(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """Idempotency: a rerun after a partial success must not fail."""
-    output = tmp_path / "out.txt"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    dist = make_dist(tmp_path)
-    run = fake_runner([0, 0])  # view succeeds (present), upload succeeds
-    calls = run.calls
-
-    assert (
-        asyncio.run(
-            MODULE.create_draft_release(
-                REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run
-            )
-        )
-        == 0
-    )
-    upload = calls[1]
-    assert upload[:3] == ["gh", "release", "upload"]
-    assert "--clobber" in upload
-    assert output.read_text(encoding="utf-8").strip() == "created=true"
-
-
-def test_a_failed_re_upload_does_not_report_success(
-    monkeypatch, tmp_path: Path
+def test_a_failed_upload_does_not_report_success(
+    output: Path, summary: Path, tmp_path: Path
 ) -> None:
     """A partial asset set that reports success is the 0.9.0 wound."""
-    output = tmp_path / "out.txt"
-    summary = tmp_path / "summary.md"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    dist = make_dist(tmp_path)
-    run = fake_runner([0, 1])  # view succeeds, upload fails
-
-    assert (
-        asyncio.run(
-            MODULE.create_draft_release(
-                REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run
-            )
-        )
-        == 1
-    )
+    github = FakeGitHub(draft=True, faults=[Failing("b.whl", Fault.REFUSED)])
+    assert draft(make_dist(tmp_path), github) == 1
+    assert github.verbs().count("upload") <= 2, "a refusal is not retried"
     assert output.read_text(encoding="utf-8").strip() == "created=false"
     assert "Manual release recovery needed" in summary.read_text(encoding="utf-8")
 
 
 def test_a_failed_create_sets_created_false_and_emits_recovery(
-    monkeypatch, tmp_path: Path
+    output: Path, summary: Path, tmp_path: Path
 ) -> None:
-    output = tmp_path / "out.txt"
-    summary = tmp_path / "summary.md"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    dist = make_dist(tmp_path)
-    run = FakeGh([NO_RELEASE, Reply(1)])
-
-    assert (
-        asyncio.run(
-            MODULE.create_draft_release(
-                REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run
-            )
-        )
-        == 1
-    )
+    github = FakeGitHub(creates=[Reply(1)])
+    assert draft(make_dist(tmp_path), github) == 1
+    assert github.verbs() == ["view", "create"]
     assert output.read_text(encoding="utf-8").strip() == "created=false"
     text = summary.read_text(encoding="utf-8")
     assert f"gh run download {RUN_ID} --repo {REPO}" in text
     assert "--pattern 'release-soldr-*'" in text
-
-
-def test_every_asset_is_passed_to_gh(monkeypatch, tmp_path: Path) -> None:
-    """The shell used to expand `dist/*`; the script must pass them all."""
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out.txt"))
-    dist = make_dist(tmp_path, ("one.whl", "two.whl", "three.tar.zst"))
-    run = FakeGh([NO_RELEASE, Reply(0)])
-    calls = run.calls
-    asyncio.run(
-        MODULE.create_draft_release(REPO, TAG, SHA, run_id=RUN_ID, dist=dist, run=run)
-    )
-    create = calls[1]
-    for name in ("one.whl", "two.whl", "three.tar.zst"):
-        assert any(arg.endswith(name) for arg in create), name
+    # The draft may be there, so the advice must not create a second one.
+    assert f"gh release upload {TAG} dist/* --repo {REPO} --clobber" in text
 
 
 # --- workflow wiring ------------------------------------------------------
@@ -396,8 +509,6 @@ def test_ensure_tag_retries_a_transient_create() -> None:
 
 # --- uploads: run 53209297544 sent 1 GB under a 30 s limit -----------------
 
-UPLOADS = ("create", "upload")
-
 
 @dataclass
 class ScriptedGh:
@@ -428,49 +539,136 @@ class ScriptedGh:
         return [plan.argv[2] for plan in self.plans]
 
 
-@dataclass
-class FakeClock:
-    """Each look at the clock costs `step` seconds; a sleep costs its length."""
-
-    step: float = 0.0
-    now: float = 0.0
-
-    def __call__(self) -> float:
-        self.now += self.step
-        return self.now
-
-    async def sleep(self, secs: float) -> None:
-        self.now += secs
-
-
-def upload_retry(clock: FakeClock):
-    return MODULE.UploadRetry(clock=clock, sleep=clock.sleep)
-
-
-def draft(tmp_path: Path, gh: ScriptedGh, clock: FakeClock | None = None) -> int:
-    return asyncio.run(
-        MODULE.create_draft_release(
-            REPO,
-            TAG,
-            SHA,
-            run_id=RUN_ID,
-            dist=make_dist(tmp_path),
-            transport=gh,
-            retry=upload_retry(clock or FakeClock()),
-        )
+def test_a_resumed_draft_gets_only_the_files_it_lacks(tmp_path: Path) -> None:
+    """Three 0.9.72 attempts each sent all 25 files again, and none finished."""
+    dist = make_dist(tmp_path, ("good", "missing", "partial", "wrong-size", "wrong"))
+    good = stored(dist / "good")
+    github = FakeGitHub(
+        draft=True,
+        held={
+            "good": good,
+            "partial": replace(good, complete=False),
+            "wrong-size": replace(good, size=good.size + 1),
+            "wrong": replace(good, sha256="0" * 64),
+        },
     )
+    assert draft(dist, github) == 0
+    assert sorted(github.sent()) == ["missing", "partial", "wrong", "wrong-size"]
+    assert_holds(github, dist)
 
 
-@pytest.mark.parametrize("present", [NO_RELEASE, Reply(0)])
-def test_only_the_upload_gets_an_upload_deadline(
-    tmp_path: Path, present: Reply
+def test_a_complete_draft_is_left_as_it_is(tmp_path: Path) -> None:
+    dist = make_dist(tmp_path)
+    github = FakeGitHub(draft=True, held={p.name: stored(p) for p in dist.iterdir()})
+    assert draft(dist, github) == 0
+    assert github.verbs() == ["view"]
+
+
+def test_a_published_release_is_never_changed(output: Path, tmp_path: Path) -> None:
+    github = FakeGitHub(draft=False)
+    assert draft(make_dist(tmp_path), github) == 1
+    assert github.verbs() == ["view"]
+    assert output.read_text("utf-8").strip() == "created=false"
+
+
+@pytest.mark.parametrize("fault", [Fault.DROPPED, Fault.TIMED_OUT])
+def test_a_dropped_connection_costs_only_its_own_file(
+    tmp_path: Path, fault: Fault
 ) -> None:
-    gh = ScriptedGh([present, Reply(0)])
-    assert draft(tmp_path, gh) == 0
-    probe, upload = gh.plans
-    assert probe.policy.deadline_secs == 30.0
-    assert upload.argv[2] in UPLOADS
-    assert upload.policy.deadline_secs == UploadDeadline().floor_secs > 30.0
+    dist = make_dist(tmp_path, ("a", "b", "c", "d", "e", "f", "g"))
+    github = FakeGitHub(faults=[Failing("c", fault)] * 2)
+    assert draft(dist, github) == 0
+    assert sorted(github.sent()) == ["a", "b", "c", "c", "c", "d", "e", "f", "g"]
+    assert_holds(github, dist)
+
+
+def test_a_file_whose_answer_got_lost_is_not_sent_again(tmp_path: Path) -> None:
+    dist = make_dist(tmp_path)
+    github = FakeGitHub(draft=True, faults=[Failing("b.whl", Fault.LOST_ANSWER)])
+    assert draft(dist, github) == 0
+    assert sorted(github.sent()) == ["a.tar.zst", "b.whl"]
+
+
+def test_a_stuck_upload_stops_but_keeps_the_other_files(
+    tmp_path: Path, output: Path
+) -> None:
+    dist = make_dist(tmp_path)
+    github = FakeGitHub(draft=True, faults=[Failing("b.whl", Fault.DROPPED)] * 50)
+    assert draft(dist, github) == 1
+    # Two rounds count as progress: the first one, and the one that sees a.tar.zst.
+    assert github.sent().count("b.whl") == 2 + MODULE.UploadRetry().idle_rounds
+    assert github.sent().count("a.tar.zst") == 1
+    assert output.read_text("utf-8").strip() == "created=false"
+    # The next release attempt goes on where this one stopped.
+    github.faults.clear()
+    github.plans.clear()
+    assert draft(dist, github) == 0
+    assert github.sent() == ["b.whl"]
+
+
+def test_a_file_that_never_matches_is_a_failure(tmp_path: Path) -> None:
+    github = FakeGitHub(draft=True, faults=[Failing("b.whl", Fault.WRONG)] * 50)
+    assert draft(make_dist(tmp_path), github) == 1
+
+
+def test_slow_progress_does_not_use_up_the_attempts(tmp_path: Path) -> None:
+    """Every round completes one more file, so none of them counts as stuck."""
+    names = tuple(f"f{index}" for index in range(12))
+    dist = make_dist(tmp_path, names)
+    faults = [
+        Failing(name, Fault.DROPPED)
+        for index, name in enumerate(names)
+        for _ in range(index)
+    ]
+    github = FakeGitHub(faults=faults)
+    assert draft(dist, github) == 0
+    assert_holds(github, dist)
+
+
+def test_uploads_stop_within_the_budget(tmp_path: Path, output: Path) -> None:
+    retry = MODULE.UploadRetry()
+    github = FakeGitHub(draft=True, upload_secs=retry.budget_secs / 3)
+    assert draft(make_dist(tmp_path, ("a", "b", "c", "d", "e")), github) == 1
+    assert output.read_text("utf-8").strip() == "created=false"
+    uploads = [plan for plan in github.plans if plan.argv[2] == "upload"]
+    assert len(uploads) == 3
+    assert github.clock.now <= retry.budget_secs + 60
+
+
+def test_a_last_file_that_used_up_the_time_still_counts(tmp_path: Path) -> None:
+    github = FakeGitHub(draft=True, upload_secs=MODULE.UploadRetry().budget_secs - 1)
+    assert draft(make_dist(tmp_path, ("a",)), github) == 0
+
+
+def test_a_call_gets_no_more_than_the_time_that_is_left(tmp_path: Path) -> None:
+    dist = make_dist(tmp_path, ("a",))
+    with (dist / "a").open("wb") as handle:
+        handle.truncate(110_582_945)  # the largest file of v0.9.72
+    github = FakeGitHub(
+        draft=True, faults=[Failing("a", Fault.TIMED_OUT)], upload_secs=2500.0
+    )
+    assert draft(dist, github) == 0
+    first, second = (p for p in github.plans if p.argv[2] == "upload")
+    # Five files at a time shared 0.71 MB/s in the slowest stretch of v0.9.70.
+    assert first.policy.deadline_secs > 110_582_945 / (0.71e6 / 5)
+    assert 400 <= second.policy.deadline_secs <= 500
+
+
+def test_small_files_and_the_create_get_short_limits(tmp_path: Path) -> None:
+    github = FakeGitHub()
+    assert draft(make_dist(tmp_path), github) == 0
+    limits = {plan.argv[2]: plan.policy.deadline_secs for plan in github.plans}
+    assert limits == {"view": 30.0, "create": 120.0, "upload": 120.0}
+
+
+def test_the_speed_of_every_file_is_logged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist = make_dist(tmp_path, ("a",))
+    with (dist / "a").open("wb") as handle:
+        handle.truncate(20_000_000)
+    assert draft(dist, FakeGitHub(draft=True, upload_secs=100.0)) == 0
+    assert "sent a: 20.0 MB in 100 s (0.20 MB/s)" in capsys.readouterr().out
 
 
 def test_the_upload_deadline_grows_with_the_files(tmp_path: Path) -> None:
@@ -488,33 +686,50 @@ def test_the_upload_deadline_grows_with_the_files(tmp_path: Path) -> None:
     assert plan.render_mutation(request).policy.deadline_secs == release
 
 
-def test_all_upload_attempts_fit_in_the_publish_job() -> None:
+def test_the_whole_upload_fits_in_the_publish_job() -> None:
     workflow = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "auto-release.yml").read_text("utf-8")
     )
     job_secs = workflow["jobs"]["publish"]["timeout-minutes"] * 60
     retry = MODULE.UploadRetry()
     assert retry.deadline.cap_secs <= retry.budget_secs
-    # The other steps took under six minutes in run 53209297544.
+    # The other steps took under six minutes in runs 53239545176 and 53249046772.
     assert retry.budget_secs <= job_secs - 8 * 60
+    # v0.9.70 sent its files at 0.82 MB/s. Keep room for a link that is slower.
+    assert 1_105_000_000 / retry.budget_secs < 0.5e6
 
 
 def test_a_timed_out_create_resumes_into_the_draft_it_left(tmp_path: Path) -> None:
     """Running `gh release create` again would leave a second draft."""
-    gh = ScriptedGh([NO_RELEASE, TerminationReason.TIMED_OUT, Reply(0), Reply(0)])
-    assert draft(tmp_path, gh) == 0
-    assert gh.verbs() == ["view", "create", "view", "upload"]
-    assert "--clobber" in gh.plans[-1].argv
+    github = FakeGitHub(creates=[Fault.TIMED_OUT])
+    assert draft(make_dist(tmp_path), github) == 0
+    assert github.verbs().count("create") == 1
 
 
 def test_a_transient_create_failure_looks_for_the_draft_again(tmp_path: Path) -> None:
-    gh = ScriptedGh([NO_RELEASE, Reply(1, "HTTP 502"), Reply(0), Reply(0)])
-    assert draft(tmp_path, gh) == 0
-    assert gh.verbs() == ["view", "create", "view", "upload"]
+    github = FakeGitHub(creates=[Reply(1, "HTTP 502")])
+    assert draft(make_dist(tmp_path), github) == 0
+    assert github.verbs()[:4] == ["view", "create", "view", "create"]
+
+
+def test_a_draft_that_is_not_visible_yet_is_not_created_twice(tmp_path: Path) -> None:
+    github = FakeGitHub(views=[NO_RELEASE, NO_RELEASE])
+    assert draft(make_dist(tmp_path), github) == 0
+    assert github.verbs()[:4] == ["view", "create", "view", "view"]
 
 
 def test_the_default_client_does_not_repeat_a_create_by_itself(tmp_path: Path) -> None:
-    run = FakeGh([NO_RELEASE, Reply(1, "HTTP 502"), Reply(0), Reply(0)])
+    github = FakeGitHub(creates=[Reply(1, "HTTP 502")])
+    calls: list[str] = []
+
+    def run(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(args[2])
+        reply = github.answer(args)
+        assert isinstance(reply, Reply)
+        return subprocess.CompletedProcess(
+            list(args), reply.code, reply.stdout, reply.stderr
+        )
+
     clock = FakeClock()
     code = asyncio.run(
         MODULE.create_draft_release(
@@ -524,58 +739,17 @@ def test_the_default_client_does_not_repeat_a_create_by_itself(tmp_path: Path) -
             run_id=RUN_ID,
             dist=make_dist(tmp_path),
             run=run,
-            retry=upload_retry(clock),
+            retry=MODULE.UploadRetry(clock=clock, sleep=clock.sleep),
         )
     )
     assert code == 0
-    assert [call[2] for call in run.calls] == ["view", "create", "view", "upload"]
+    assert calls[:4] == ["view", "create", "view", "create"]
 
 
 def test_an_unclear_answer_about_the_release_creates_nothing(tmp_path: Path) -> None:
-    gh = ScriptedGh([Reply(1, "HTTP 403: Resource not accessible")])
-    assert draft(tmp_path, gh) == 1
-    assert gh.verbs() == ["view"]
-
-
-def test_a_timed_out_upload_reports_the_recovery_summary(
-    monkeypatch, tmp_path: Path, capsys
-) -> None:
-    """It was a traceback: no `created=false`, no annotation and no summary."""
-    output, summary = tmp_path / "out.txt", tmp_path / "summary.md"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    gh = ScriptedGh([NO_RELEASE, TerminationReason.TIMED_OUT])
-    # The first upload used up the time that the job allows for all of them.
-    assert draft(tmp_path, gh, FakeClock(step=1100.0)) == 1
-    assert output.read_text("utf-8").strip() == "created=false"
-    assert "timeout" in capsys.readouterr().out
-    text = summary.read_text("utf-8")
-    assert "Manual release recovery needed" in text
-    # The draft is there, so the advice must not create a second one.
-    assert f"gh release upload {TAG} dist/* --repo {REPO} --clobber" in text
-
-
-def test_a_retry_gets_no_more_than_the_time_that_is_left(tmp_path: Path) -> None:
-    gh = ScriptedGh([Reply(0), TerminationReason.TIMED_OUT, Reply(0), Reply(0)])
-    clock = FakeClock(step=800.0)
-    dist = make_dist(tmp_path)
-    with (dist / "a.tar.zst").open("wb") as handle:
-        handle.truncate(1_074_008_290)
-    code = asyncio.run(
-        MODULE.create_draft_release(
-            REPO,
-            TAG,
-            SHA,
-            run_id=RUN_ID,
-            dist=dist,
-            transport=gh,
-            retry=upload_retry(clock),
-        )
-    )
-    assert code == 0
-    first, second = (p for p in gh.plans if p.argv[2] == "upload")
-    assert first.policy.deadline_secs > 1000
-    assert 300 <= second.policy.deadline_secs <= 400
+    github = FakeGitHub(views=[Reply(1, "HTTP 403: Resource not accessible")])
+    assert draft(make_dist(tmp_path), github) == 1
+    assert github.verbs() == ["view"]
 
 
 # --- a tag must name the commit that is released --------------------------
