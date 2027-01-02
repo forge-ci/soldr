@@ -797,6 +797,18 @@ struct ChildPathOutcome {
     unrecorded_debug_warning: Option<profile_debug::UnrecordedDebugWarning>,
 }
 
+/// Whether the C compiler scoped to `target` (`CC_<triple>`) goes through the
+/// compile cache. cc-rs prefers it over the wrapped generic `CC`, so without
+/// this every C compile of `soldr build --target` runs again on a warm cache.
+///
+/// On a Windows host only Darwin targets do: caching the managed MinGW
+/// compiler took hours there (soldr#1409).
+fn target_compiler_is_cached(target: &str, host: crate::platform::host::facts::HostOs) -> bool {
+    host != crate::platform::host::facts::HostOs::Windows
+        || crate::core::TargetTriple::from_triple(target)
+            .is_ok_and(crate::core::TargetTriple::is_darwin)
+}
+
 async fn apply_child_path_and_target(
     command: &mut std::process::Command,
     spec: ChildPathSpec<'_>,
@@ -877,10 +889,8 @@ async fn apply_child_path_and_target(
         pyo3_plan.emit_diagnostic();
         pyo3_plan.apply_to_command(command)?;
     }
-    let native_cache_target = known_cargo_target.filter(|target| {
-        crate::core::TargetTriple::from_triple(target)
-            .is_ok_and(crate::core::TargetTriple::is_darwin)
-    });
+    let native_cache_target = known_cargo_target
+        .filter(|target| target_compiler_is_cached(target, crate::platform::host::facts::os()));
 
     let targets: Vec<_> = subcommand::cargo_args_targets(args).collect();
     if targets.len() > 1 {

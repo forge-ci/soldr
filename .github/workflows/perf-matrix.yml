@@ -589,12 +589,12 @@ jobs:
         if: steps.gate.outputs.selected == 'true'
         env:
           MIN_SPEEDUP:   ${{ matrix.min_speedup }}
-          # Minimum warm Rust hit rate for the C-floored `sqlite-link`
+          # Minimum warm Rust hit rate for the `sqlite-link`
           # cold-tar-untar-warm cell (see mode_for + the hit-rate gate
-          # below). soldr is RUSTC_WRAPPER-only, so the bundled-libsqlite3
-          # C compile is never cached and caps that fixture's speedup near
-          # ~1.2x — the Rust hit rate, not speedup, is what proves the
-          # restored cache still serves. Healthy runs sit at ~0.93-1.0.
+          # below). Its time is mostly the bundled-libsqlite3 C compile, so
+          # its speedup says whether that one compile hit the cache (~1.2x
+          # when it does not). The Rust hit rate, not speedup, is what proves
+          # the restored cache still serves. Healthy runs sit at ~0.93-1.0.
           MIN_HIT_RATE:  "0.80"
           REQ_FIXTURES:  ${{ needs.setup.outputs.fixtures }}
           REQ_SCENARIOS: ${{ needs.setup.outputs.scenarios }}
@@ -623,10 +623,9 @@ jobs:
           # `medium` fixture: a sub-MIN_SPEEDUP result there means the
           # restored cache stopped serving rustc hits (the #1146/#1148
           # "zero rustc hits" regression). For `sqlite-link` the warm build
-          # is FLOORED by the ~40s bundled-libsqlite3 C compile (cc-rs ->
-          # gcc, NOT wrapped by zccache, which is RUSTC_WRAPPER-only), so
-          # even a 100%-Rust-hit warm build tops out near ~1.2x
-          # (touch-no-change: 100% hits, still 1.16x). Speedup is the wrong
+          # depends on the ~40s bundled-libsqlite3 C compile (cc-rs -> gcc):
+          # when that one compile misses, even a 100%-Rust-hit warm build
+          # tops out near ~1.2x. Speedup is the wrong
           # metric there — that cell is gated on the Rust HIT RATE instead
           # (see the MIN_HIT_RATE block below) and speedup is informational.
           mode_for() {

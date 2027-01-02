@@ -13,4 +13,7 @@ deltas = [
     {soldr_commit = "pending", summary = "Decode and re-escape rustc env-dep values in OUT_DIR/CARGO_MANIFEST_* dep-info hit rebases (soldr#5214)", upstream_pr = "https://github.com/forge-ci/zccache/pull/2459"},
     {soldr_commit = "pending", summary = "Guard dylints UI harnesses and ci/lint.py against compiletest_rs 0.11.2 TERM=dumb ColorOutOfRange silent false-pass (soldr#5505)"},
     {soldr_commit = "pending", summary = "Do not store or coalesce a compile whose inputs changed while it ran; add miss_reason input_changed_during_compile (soldr#5971)"},
+    {soldr_commit = "pending", summary = "Key a C/C++ compiler by its file bytes as well as its --version text, so cc driver scripts with other baked-in flags never share objects"},
+    {soldr_commit = "pending", summary = "Key the environment variables that the nixpkgs cc wrapper and nixpkgs' patched gcc turn into compile flags (NIX_CFLAGS_COMPILE and its role and salt variants, NIX_HARDENING_ENABLE, NIX_STORE, ...)"},
+    {soldr_commit = "pending", summary = "Raise the compiler-hash snapshot format to 4 so C/C++ identities stored from --version text alone are dropped (forge-ci/zccache#2612)"},
 ]

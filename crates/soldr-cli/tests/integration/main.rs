@@ -90,6 +90,8 @@ mod cook_auto_gc;
 mod fjall_kv_metadata;
 #[path = "../cache_gc/out_dir_cross_worktree.rs"]
 mod out_dir_cross_worktree;
+#[path = "../cache_gc/target_cc_cache.rs"]
+mod target_cc_cache;
 #[path = "../cache_gc/windows_delete_semantics.rs"]
 mod windows_delete_semantics;
 

@@ -370,7 +370,7 @@ fn strip_ansi(text: &str) -> String {
 
 /// The rustup home the test process itself uses, so a soldr child with an
 /// isolated `HOME` still finds the pinned toolchain.
-fn caller_rustup_home() -> std::path::PathBuf {
+pub(crate) fn caller_rustup_home() -> std::path::PathBuf {
     if let Some(value) = soldr_cli::core::EnvKey::RustupHome
         .get_os()
         .filter(|value| !value.is_empty())
