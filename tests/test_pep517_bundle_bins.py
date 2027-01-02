@@ -19,13 +19,20 @@ import unittest
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional, Protocol
+from typing import Any, Callable
 from unittest import mock
 
+from _pep517_fakes import (
+    FakeHost,
+    fake_deps,
+    maturin_subcommand,
+    option_value,
+)
 from conftest import load_script_module
 
 from soldr import _ConfigSettings, _env
 from soldr._env import EnvKey
+from soldr._pep517_deps import Pep517Deps, RunStreaming
 
 SRC = Path(__file__).parents[1] / "src" / "soldr"
 WHEEL_NAME = "demo-0.1.0-cp310-abi3-linux_x86_64.whl"
@@ -479,15 +486,6 @@ class BinBuildCall:
     pyo3_python: str | None
 
 
-class _BuildHook(Protocol):
-    def __call__(
-        self,
-        wheel_directory: str,
-        config_settings: _ConfigSettings = None,
-        metadata_directory: Optional[str] = None,
-    ) -> str: ...
-
-
 class _BackendHarness(unittest.TestCase):
     """A loaded backend over a scratch project; `_build` runs one hook."""
 
@@ -507,51 +505,65 @@ class _BackendHarness(unittest.TestCase):
         self.out = self.scratch / "out"
         self.out.mkdir()
 
-        @contextlib.contextmanager
-        def no_op_build_lease(_environment: Any) -> Any:
-            yield
-
         # The backend finds its project by walking up from the working directory.
         previous_cwd = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous_cwd)
-        for patcher in (
-            mock.patch.object(self.backend, "_hold_build_lease", no_op_build_lease),
-            _env.patch(
-                {
-                    EnvKey.SOLDR_CACHE_DIR: str(self.scratch / "cache"),
-                    EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
-                    EnvKey.SOLDR_PEP517_WHEEL_CACHE: "off",
-                    EnvKey.SOLDR_PEP517_STATS: "off",
-                },
-                remove=[EnvKey.SOLDR_PEP517_PROFILE, EnvKey.PYO3_PYTHON],
-            ),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = _env.patch(
+            {
+                EnvKey.SOLDR_CACHE_DIR: str(self.scratch / "cache"),
+                EnvKey.SOLDR_PEP517_STABLE_TARGET_DIR: "0",
+                EnvKey.SOLDR_PEP517_WHEEL_CACHE: "off",
+                EnvKey.SOLDR_PEP517_STATS: "off",
+            },
+            remove=[EnvKey.SOLDR_PEP517_PROFILE, EnvKey.PYO3_PYTHON],
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.host = FakeHost("linux", "x86_64")
 
-    def _build(
-        self, hook: _BuildHook, config_settings: _ConfigSettings = None
-    ) -> list[BinBuildCall]:
-        calls: list[BinBuildCall] = []
-
-        def maturin(subcommand: str, *args: str, **_kwargs: Any) -> None:
-            self.assertEqual(subcommand, "build-wheel")
-            _write_wheel(self.out / WHEEL_NAME)
+    def _deps(
+        self,
+        run_streaming: RunStreaming | None = None,
+        *,
+        calls: list[BinBuildCall] | None = None,
+    ) -> Pep517Deps:
+        """Real prep_env over fakes. SOLDR_CACHE_DIR is set, so no root query runs."""
 
         def build_bin(entry: Any, command: list[str], env: dict[str, str]) -> Path:
-            calls.append(
-                BinBuildCall(
-                    entry, command, env.get("RUSTC_WRAPPER"), env.get("PYO3_PYTHON")
+            if calls is not None:
+                calls.append(
+                    BinBuildCall(
+                        entry,
+                        command,
+                        env.get("RUSTC_WRAPPER"),
+                        env.get("PYO3_PYTHON"),
+                    )
                 )
-            )
             path = self.scratch / entry.bin
             path.write_bytes(entry.bin.encode())
             return path
 
-        with mock.patch.object(self.backend, "_maturin_pep517", maturin):
-            with mock.patch.object(self.helper, "build_bundle_bin", build_bin):
-                result = hook(str(self.out), config_settings)
+        return fake_deps(
+            prep_env=self.backend._prep_env,
+            run_streaming=run_streaming or self._wheel_only,
+            build_bundle_bin=build_bin,
+            host_platform=lambda: self.host,
+        )
+
+    def _wheel_only(self, cmd: list[str], *, env: dict[str, str]) -> None:
+        """maturin for a wheel build: writes the wheel into `--out`."""
+        subcommand = maturin_subcommand(cmd)
+        if subcommand != "build-wheel":
+            raise AssertionError(f"unexpected maturin subcommand {subcommand!r}")
+        _write_wheel(Path(option_value(cmd, "--out")) / WHEEL_NAME)
+
+    def _build(
+        self, hook: Callable[..., str], config_settings: _ConfigSettings = None
+    ) -> list[BinBuildCall]:
+        """Run one internal hook with fakes; return the bin builds it made."""
+        calls: list[BinBuildCall] = []
+        result = hook(self._deps(calls=calls), str(self.out), config_settings, None)
         self.assertEqual(result, WHEEL_NAME)
         return calls
 
@@ -561,7 +573,7 @@ class BackendIntegrationTest(_BackendHarness):
 
     def test_wheel_bundles_each_bin_with_maturins_profile_and_interpreter(self) -> None:
         calls = self._build(
-            self.backend.build_wheel, {"--target": "x86_64-unknown-linux-gnu"}
+            self.backend._hook_build_wheel, {"--target": "x86_64-unknown-linux-gnu"}
         )
         self.assertEqual([call.entry.bin for call in calls], ["demo-cli", "helper"])
         command = calls[0].command
@@ -587,10 +599,10 @@ class BackendIntegrationTest(_BackendHarness):
         self,
     ) -> None:
         _env.set_value(EnvKey.SOLDR_PEP517_PROFILE, "none")
-        wheel_call = self._build(self.backend.build_wheel)[0]
+        wheel_call = self._build(self.backend._hook_build_wheel)[0]
         self.assertEqual(wheel_call.command[-1], "--release")
         self.assertEqual(wheel_call.pyo3_python, sys.executable)
-        editable_command = self._build(self.backend.build_editable)[0].command
+        editable_command = self._build(self.backend._hook_build_editable)[0].command
         self.assertNotIn("--release", editable_command)
         self.assertNotIn("--profile", editable_command)
 
@@ -602,7 +614,7 @@ class BackendIntegrationTest(_BackendHarness):
             ),
             encoding="utf-8",
         )
-        command = self._build(self.backend.build_wheel, {"profile": "release"})[
+        command = self._build(self.backend._hook_build_wheel, {"profile": "release"})[
             0
         ].command
         manifest = command[command.index("--manifest-path") + 1]
@@ -622,8 +634,9 @@ class BackendIntegrationTest(_BackendHarness):
         )
         sdist_name = "demo-0.1.0.tar.gz"
 
-        def maturin(subcommand: str, *_args: str, **_kwargs: Any) -> None:
-            self.assertEqual(subcommand, "write-sdist")
+        def maturin(cmd: list[str], *, env: dict[str, str]) -> None:
+            del env
+            self.assertEqual(maturin_subcommand(cmd), "write-sdist")
             root_cargo = '[workspace]\nmembers = [\n    "crates/demo",\n]\n'
             extension_cargo = '[package]\nname = "demo"\n'
             cli_cargo = '[package]\nname = "demo-cli"\n\n[[bin]]\nname = "demo-cli"\npath = "src/main.rs"\n'
@@ -638,8 +651,9 @@ class BackendIntegrationTest(_BackendHarness):
                     info.size = len(data)
                     archive.addfile(info, io.BytesIO(data))
 
-        with mock.patch.object(self.backend, "_maturin_pep517", maturin):
-            result = self.backend.build_sdist(str(self.out))
+        result = self.backend._hook_build_sdist(
+            self._deps(maturin), str(self.out), None
+        )
         self.assertEqual(result, sdist_name)
         with tarfile.open(self.out / sdist_name, "r:gz") as archive:
             extracted = archive.extractfile("demo-0.1.0/Cargo.toml")
@@ -678,14 +692,14 @@ class BackendIntegrationTest(_BackendHarness):
         )
         with mock.patch.dict(sys.modules, {"pep517_bundle_delegate": delegate}):
             with self.assertRaises(RuntimeError) as raised:
-                self.backend.build_wheel(str(self.out))
+                self.backend._hook_build_wheel(self._deps(), str(self.out), None, None)
         self.assertIn("bundle-bins", str(raised.exception))
 
     def test_projects_without_bundle_bins_are_untouched(self) -> None:
         (self.root / "pyproject.toml").write_text(
             "[project]\nname = 'demo'\n", encoding="utf-8"
         )
-        self.assertEqual(self._build(self.backend.build_wheel), [])
+        self.assertEqual(self._build(self.backend._hook_build_wheel), [])
         with zipfile.ZipFile(self.out / WHEEL_NAME) as archive:
             self.assertFalse(any(".data/" in name for name in archive.namelist()))
 
@@ -808,7 +822,6 @@ path = "src/main.rs"
 
 if __name__ == "__main__":
     unittest.main()
-
 
 MUSL_PYPROJECT = """\
 [tool.soldr.pep517]
@@ -1016,15 +1029,8 @@ class MuslBackendTest(_BackendHarness):
         )
 
     def test_host_wheel_builds_the_musl_bin_without_the_host_interpreter(self) -> None:
-        with (
-            mock.patch.object(self.helper.sys, "platform", "linux"),
-            mock.patch.object(
-                self.helper.os,
-                "uname",
-                return_value=os.uname_result(("Linux", "h", "6", "#1", "x86_64")),
-            ),
-        ):
-            calls = self._build(self.backend.build_wheel)
+        # The host is a fake: a Linux x86_64 machine, whatever this one is.
+        calls = self._build(self.backend._hook_build_wheel)
         musl, helper = calls[0], calls[1]
         self.assertEqual(musl.command[-2:], ["--target", "x86_64-unknown-linux-musl"])
         self.assertIn("--features", musl.command)

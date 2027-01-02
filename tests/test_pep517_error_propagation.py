@@ -17,9 +17,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from _pep517_fakes import fake_deps
 from conftest import load_script_module
 
 from soldr import _env
+from soldr._env import EnvMap
 
 BACKEND = Path(__file__).resolve().parents[1] / "src" / "soldr" / "__init__.py"
 
@@ -115,14 +117,10 @@ def test_a_failing_build_ends_the_hook_with_a_message_not_a_traceback(
             stderr=named,
         )
 
-    steps = backend._Pep517Steps(
-        prep_env=lambda *a, **k: {},
-        stats_mode=lambda env: backend._StatsMode.OFF,
-        run_streaming=failing,
-    )
+    deps = fake_deps(prep_env=lambda *a, **k: EnvMap(), run_streaming=failing)
 
     with pytest.raises(SystemExit) as excinfo:
-        backend._maturin_pep517("build-wheel", steps=steps)
+        backend._maturin_pep517("build-wheel", deps=deps)
 
     message = str(excinfo.value.code)
     assert "exit status 3" in message, message
@@ -151,14 +149,12 @@ def test_root_owner_refusal_keeps_the_cache_wrapper(backend, monkeypatch):
         )
 
     monkeypatch.delenv("RUSTC_WRAPPER", raising=False)
-    steps = backend._Pep517Steps(
-        prep_env=lambda *a, **k: {"RUSTC_WRAPPER": "soldr"},
-        stats_mode=lambda env: backend._StatsMode.OFF,
-        run_streaming=build,
+    deps = fake_deps(
+        prep_env=lambda *a, **k: EnvMap({"RUSTC_WRAPPER": "soldr"}), run_streaming=build
     )
 
     with pytest.raises(SystemExit):
-        backend._maturin_pep517("build-wheel", steps=steps)
+        backend._maturin_pep517("build-wheel", deps=deps)
 
     assert [env["RUSTC_WRAPPER"] for env in calls] == ["soldr"]
 
@@ -175,13 +171,11 @@ def test_other_refusals_keep_the_original_failure(backend, monkeypatch):
         )
 
     monkeypatch.delenv("RUSTC_WRAPPER", raising=False)
-    steps = backend._Pep517Steps(
-        prep_env=lambda *a, **k: {"RUSTC_WRAPPER": "soldr"},
-        stats_mode=lambda env: backend._StatsMode.OFF,
-        run_streaming=build,
+    deps = fake_deps(
+        prep_env=lambda *a, **k: EnvMap({"RUSTC_WRAPPER": "soldr"}), run_streaming=build
     )
 
     with pytest.raises(SystemExit):
-        backend._maturin_pep517("build-wheel", steps=steps)
+        backend._maturin_pep517("build-wheel", deps=deps)
 
     assert len(calls) == 1

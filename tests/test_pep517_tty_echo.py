@@ -7,7 +7,6 @@ import os
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from conftest import load_script_module
 
@@ -29,13 +28,10 @@ class QuietTtyEchoTest(unittest.TestCase):
         self.master, self.slave = pty.openpty()
         self.addCleanup(os.close, self.master)
         self.addCleanup(os.close, self.slave)
-        stdin = open(  # pylint: disable=consider-using-with
+        self.stdin = open(  # pylint: disable=consider-using-with
             self.slave, closefd=False, encoding="utf-8"
         )
-        self.addCleanup(stdin.close)
-        patcher = mock.patch.object(sys, "stdin", stdin)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.addCleanup(self.stdin.close)
         env = _env.patch(remove=[EnvKey.SOLDR_PEP517_TTY_ECHO])
         env.start()
         self.addCleanup(env.stop)
@@ -46,7 +42,7 @@ class QuietTtyEchoTest(unittest.TestCase):
     def test_echo_off_inside_then_restored_and_input_flushed(self) -> None:
         before = termios.tcgetattr(self.slave)
         self.assertTrue(before[3] & termios.ECHO)
-        with quiet_tty_echo():
+        with quiet_tty_echo(self.stdin):
             self.assertFalse(self.lflag() & termios.ECHO)
             self.assertTrue(self.lflag() & termios.ISIG)
             os.write(self.master, b"\x1b[I\x1b[B\n")
@@ -57,13 +53,13 @@ class QuietTtyEchoTest(unittest.TestCase):
 
     def test_opt_out_keeps_echo(self) -> None:
         _env.set_value(EnvKey.SOLDR_PEP517_TTY_ECHO, "1")
-        with quiet_tty_echo():
+        with quiet_tty_echo(self.stdin):
             self.assertTrue(self.lflag() & termios.ECHO)
 
     def test_restores_when_block_raises(self) -> None:
         before = termios.tcgetattr(self.slave)
         with self.assertRaises(RuntimeError):
-            with quiet_tty_echo():
+            with quiet_tty_echo(self.stdin):
                 raise RuntimeError("build failed")
         self.assertEqual(termios.tcgetattr(self.slave), before)
 
@@ -72,9 +68,8 @@ class QuietTtyEchoTest(unittest.TestCase):
         self.addCleanup(os.close, read_fd)
         self.addCleanup(os.close, write_fd)
         with open(read_fd, closefd=False, encoding="utf-8") as pipe_in:
-            with mock.patch.object(sys, "stdin", pipe_in):
-                with quiet_tty_echo():
-                    pass
+            with quiet_tty_echo(pipe_in):
+                pass
 
 
 if __name__ == "__main__":

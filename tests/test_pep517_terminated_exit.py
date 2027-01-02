@@ -14,6 +14,7 @@ from __future__ import annotations
 import signal
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -130,7 +131,8 @@ def test_termination_signals_include_the_ones_a_harness_sends(backend) -> None:
     numbers = backend._backend_termination_signals()
     assert signal.SIGTERM in numbers, "SIGTERM is the POSIX convention"
     assert signal.SIGINT in numbers, "a Ctrl-C may reach us rather than the child"
-    if hasattr(signal, "SIGBREAK"):
+    # CPython defines SIGBREAK on Windows only; the platform says so directly.
+    if sys.platform == "win32":
         assert signal.SIGBREAK in numbers, "SIGBREAK is what Windows harnesses send"
     # Nothing invented: every entry must be a real signal on this platform.
     for number in numbers:
@@ -157,20 +159,43 @@ def test_the_message_carries_the_termination_hint(backend) -> None:
 
 
 def test_handlers_are_installed_and_restored(backend) -> None:
-    """A diagnostic must not leave the caller's signal disposition changed."""
-    before = {n: signal.getsignal(n) for n in backend._backend_termination_signals()}
+    """A diagnostic must not leave the caller's signal disposition changed.
 
-    with backend._explain_backend_termination(["soldr"], {}, 0.0):
-        during = {
-            n: signal.getsignal(n) for n in backend._backend_termination_signals()
-        }
-        assert during != before, "the handler must actually be installed"
+    The installer is a recording fake, so no real handler is ever set: each
+    signal is given our handler, then given back the handler it replaced.
+    """
+    numbers = backend._backend_termination_signals()
 
-    after = {n: signal.getsignal(n) for n in backend._backend_termination_signals()}
-    assert after == before, "the previous handlers must be restored"
+    def prior(_number: int, _frame: object) -> None:
+        """Stands in for whatever disposition the caller had before."""
+
+    previous = dict.fromkeys(numbers, prior)
+
+    @dataclass(frozen=True)
+    class SignalCall:
+        number: int
+        handler: object
+
+    calls: list[SignalCall] = []
+
+    def install(number: int, handler: object) -> object:
+        calls.append(SignalCall(number, handler))
+        return previous[number]
+
+    with backend._explain_backend_termination(
+        ["soldr"], {}, 0.0, install_signal=install
+    ):
+        assert [call.number for call in calls] == numbers
+        assert all(callable(call.handler) for call in calls), (
+            "the handler must actually be installed"
+        )
+    restored = calls[len(numbers) :]
+    assert restored == [SignalCall(number, prior) for number in numbers], (
+        "the previous handlers must be restored"
+    )
 
 
-def test_a_refused_signal_never_breaks_the_build(backend, monkeypatch) -> None:
+def test_a_refused_signal_never_breaks_the_build(backend) -> None:
     """Installing the diagnostic is best-effort, always.
 
     `signal.signal` raises off the main thread, and a build backend is not
@@ -178,11 +203,12 @@ def test_a_refused_signal_never_breaks_the_build(backend, monkeypatch) -> None:
     fails because we tried to add one is not.
     """
 
-    def _refuse(_number, _handler):
+    def _refuse(_number: int, _handler: object) -> object:
         raise ValueError("signal only works in main thread")
 
-    monkeypatch.setattr(backend.signal, "signal", _refuse)
-    with backend._explain_backend_termination(["soldr"], {}, 0.0):
+    with backend._explain_backend_termination(
+        ["soldr"], {}, 0.0, install_signal=_refuse
+    ):
         pass
 
 
@@ -199,7 +225,9 @@ import importlib.util, signal, sys, time
 spec = importlib.util.spec_from_file_location("soldr_backend_child", sys.argv[1])
 backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
-with backend._explain_backend_termination(["soldr", "maturin", "pep517"], {}, 0.0):
+with backend._explain_backend_termination(
+    ["soldr", "maturin", "pep517"], {}, 0.0, install_signal=signal.signal
+):
     sys.stdout.write("READY\\n")
     sys.stdout.flush()
     time.sleep(30)
