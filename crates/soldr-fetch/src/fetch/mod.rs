@@ -89,10 +89,9 @@ pub mod toolchain_channels;
 mod toolchain_lower;
 pub use dylint_driver_version::{DylintDriverRoot, DylintDriverVersion};
 mod toolchain_packaged;
-pub use toolchain_packaged::{
-    driver_loader_wrapper_script, ensure_dylint_driver, evict_cached_dylint_driver,
-    refresh_dylint_driver_wrappers,
-};
+pub use toolchain_packaged::{ensure_dylint_driver, evict_cached_dylint_driver};
+mod dylint_driver_wrapper;
+pub use dylint_driver_wrapper::{driver_loader_wrapper_script, refresh_dylint_driver_wrappers};
 /// `xwin-cache` catalogue fetcher for blessed `*-pc-windows-msvc` cross-builds.
 pub mod xwin_cache;
 pub mod xwin_case_overlay;
