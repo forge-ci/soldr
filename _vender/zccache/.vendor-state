@@ -16,4 +16,5 @@ deltas = [
     {soldr_commit = "pending", summary = "Key a C/C++ compiler by its file bytes as well as its --version text, so cc driver scripts with other baked-in flags never share objects"},
     {soldr_commit = "pending", summary = "Key the environment variables that the nixpkgs cc wrapper and nixpkgs' patched gcc turn into compile flags (NIX_CFLAGS_COMPILE and its role and salt variants, NIX_HARDENING_ENABLE, NIX_STORE, ...)"},
     {soldr_commit = "pending", summary = "Raise the compiler-hash snapshot format to 4 so C/C++ identities stored from --version text alone are dropped (forge-ci/zccache#2612)"},
+    {soldr_commit = "pending", summary = "Compile rustc incremental units in place: the staged --remap-path-prefix made rustc discard every incremental session (zccache#2618)"},
 ]

@@ -119,6 +119,19 @@ pub(in crate::daemon::server) enum StagedPlanOutcome<T> {
     Error(StagedPlanError),
 }
 
+/// Whether rustc was asked to keep an incremental session (`-C incremental=<dir>`).
+fn rustc_is_incremental(args: &[String]) -> bool {
+    args.iter().enumerate().any(|(index, arg)| {
+        let value = match arg.as_str() {
+            "-C" | "--codegen" => args.get(index + 1).map(String::as_str),
+            other => other
+                .strip_prefix("--codegen=")
+                .or_else(|| other.strip_prefix("-C")),
+        };
+        value.is_some_and(|value| value.starts_with("incremental="))
+    })
+}
+
 fn planning_error(reason: StagedPlanReason, source: io::Error) -> StagedPlanError {
     StagedPlanError { reason, source }
 }
@@ -282,6 +295,11 @@ impl StagedCompilePlan {
         cwd: &Path,
     ) -> StagedPlanOutcome<Self> {
         if !staged_lane_enabled(crate::compiler::CompilerFamily::Rustc) {
+            return StagedPlanOutcome::Unsupported(StagedPlanReason::LaneDisabled);
+        }
+        // zccache#2618: staging adds `--remap-path-prefix <private root>` to rustc's tracked command
+        // line. The root is new on every compile, so rustc would discard its incremental session.
+        if rustc_is_incremental(args) {
             return StagedPlanOutcome::Unsupported(StagedPlanReason::LaneDisabled);
         }
         if emit_to_stdout(args) {
