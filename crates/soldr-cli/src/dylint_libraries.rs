@@ -179,12 +179,26 @@ pub(crate) fn enclosing_workspace_toolchain_state(
     Ok(None)
 }
 
+const NO_LIBRARIES: &str = "No libraries were found.";
+
+/// Detect a `--with-clippy` run in which Dylint found no library. It compiles
+/// nothing then, so Clippy did not run either (soldr#6015).
+pub(crate) fn clippy_skipped_reason(output: Option<&str>) -> Option<String> {
+    output?.contains(NO_LIBRARIES).then(|| {
+        format!(
+            "{}: Dylint found no lint library, so Clippy did not run; \
+             use `soldr cargo clippy` in a workspace without lint libraries",
+            soldr_core::cargo_args::DYLINT_WITH_CLIPPY
+        )
+    })
+}
+
 /// Detect a hollow `cargo-dylint` exit-0 run where Dylint reported
 /// `"No libraries were found."` even though this workspace declares Dylint
 /// libraries (soldr#4175).
 pub(crate) fn hollow_pass_reason(workspace_root: &Path, output: Option<&str>) -> Option<String> {
     let text = output?;
-    if !text.contains("No libraries were found.") {
+    if !text.contains(NO_LIBRARIES) {
         return None;
     }
     let libraries = match library_directories(workspace_root) {
@@ -635,6 +649,14 @@ mod tests {
         assert!(crate::dylint_toolchain::is_fully_qualified_nightly(
             "nightly-2026-11-13-x86_64-unknown-linux-gnu"
         ));
+    }
+
+    #[test]
+    fn a_combined_pass_without_libraries_is_not_a_clippy_pass() {
+        let reason = clippy_skipped_reason(Some("Warning: No libraries were found."));
+        assert!(reason.unwrap().contains("Clippy did not run"));
+        assert_eq!(clippy_skipped_reason(Some("Finished `dev` profile")), None);
+        assert_eq!(clippy_skipped_reason(None), None);
     }
 
     #[test]

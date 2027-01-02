@@ -8,6 +8,7 @@
 
 use crate::cargo_metadata_soldr::{DylintTarget, LintConfig, LintStep};
 use crate::core::{CommandEnvExt as _, EnvKey, NormalizedPath, SoldrError};
+use crate::dylint_libraries::LibraryToolchainState;
 use crate::fetch::DylintDriverVersion;
 use crate::lint_cmd::attest_plan::scope::RustLintTool;
 use crate::lint_steps::PlannedStep;
@@ -201,12 +202,16 @@ pub(crate) enum ClippyPass {
     InDylint,
 }
 
-/// What this repository's `soldr lint` uses.
-pub(crate) fn clippy_pass(config: &LintConfig) -> ClippyPass {
+/// What `soldr lint` uses in the workspace at `root`.
+pub(crate) fn clippy_pass(config: &LintConfig, root: &Path) -> ClippyPass {
     let combined = config.clippy_in_dylint
         && config.steps.contains(&LintStep::Clippy)
         && config.steps.contains(&LintStep::Dylint)
-        && !EnvKey::SoldrLintSeparateClippy.flag();
+        && !EnvKey::SoldrLintSeparateClippy.flag()
+        // Dylint compiles nothing without a lint library, so Clippy would
+        // not run either.
+        && crate::dylint_libraries::toolchain_state(root)
+            .is_ok_and(|state| !matches!(state, LibraryToolchainState::NoLibraries));
     if combined {
         ClippyPass::InDylint
     } else {

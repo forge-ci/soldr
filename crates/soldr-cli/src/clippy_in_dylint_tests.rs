@@ -161,3 +161,34 @@ fn a_driver_that_ignores_the_switch_is_not_trusted() {
     put_driver(drivers.path(), host, "an upstream build");
     assert!(!has_clippy_driver(drivers.path(), CHANNEL));
 }
+
+/// soldr#6015: Dylint exits 0 without compiling when it has no library, so a
+/// combined pass there would report a Clippy pass that never ran.
+#[test]
+fn a_workspace_without_lint_libraries_keeps_its_clippy_pass() {
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _clean =
+        [EnvKey::RustupToolchain, EnvKey::SoldrLintSeparateClippy].map(crate::EnvVarGuard::remove);
+    let driver = crate::fetch::known_tools::DYLINT_DRIVER_NIGHTLY;
+    for option in ["", "clippy_in_dylint = true"] {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            format!("[workspace]\nmembers = []\n[workspace.metadata.soldr.lint]\n{option}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("rust-toolchain.toml"),
+            format!("[toolchain]\nchannel = \"{driver}\"\n"),
+        )
+        .unwrap();
+        let (config, _) = crate::cargo_metadata_soldr::lint_config_from(dir.path()).unwrap();
+        assert_eq!(
+            clippy_pass(&config, dir.path()),
+            ClippyPass::Separate,
+            "{option:?}"
+        );
+    }
+}

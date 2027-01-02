@@ -409,10 +409,12 @@ impl LintPlan {
             has_builtin_ci,
         )?;
         // `--only` and `--skip` name the two passes, so they choose first.
-        Ok(match crate::clippy_in_dylint::clippy_pass(&config) {
-            ClippyPass::InDylint => crate::clippy_in_dylint::fold_lint_steps(selected),
-            ClippyPass::Separate => selected,
-        })
+        Ok(
+            match crate::clippy_in_dylint::clippy_pass(&config, ws_root) {
+                ClippyPass::InDylint => crate::clippy_in_dylint::fold_lint_steps(selected),
+                ClippyPass::Separate => selected,
+            },
+        )
     }
 
     fn append_repo_extras(

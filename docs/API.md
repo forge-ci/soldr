@@ -942,7 +942,7 @@ prebuilt Dylint driver (6.8.0 and newer) contains Clippy, so one pass can do bot
 
 ```toml
 [workspace.metadata.soldr.lint]
-clippy_in_dylint = true # default false: two passes
+clippy_in_dylint = true # default false: two passes; ignored without a lint library
 ```
 
 `soldr lint` then replaces a Clippy step and a Dylint step with one
